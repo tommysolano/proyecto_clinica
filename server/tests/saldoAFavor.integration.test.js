@@ -135,6 +135,83 @@ test('se usa en la siguiente venta, no más de lo que tiene, y las anulaciones v
   assert.equal(await saldoDisponible(clinicId, patient._id), 0);
 });
 
+test('el saldo a favor es OBLIGATORIO: primero el saldo, lo que falte con otros métodos', async () => {
+  const { clinicId, userId, patient, servicio } = await seed();
+  // Deja 50 a favor.
+  const v1 = await vender(clinicId, userId, {
+    patient: String(patient._id),
+    items: [{ product: String(servicio._id), quantity: 1, unitPrice: 100 }],
+    payments: [{ method: 'efectivo', amount: 150 }],
+  });
+  assert.equal(v1.statusCode, 201, JSON.stringify(v1.payload));
+  assert.equal(await saldoDisponible(clinicId, patient._id), 50);
+
+  // Cobrar todo en efectivo ignorando el saldo: no.
+  const sinSaldo = await vender(clinicId, userId, {
+    patient: String(patient._id),
+    items: [{ product: String(servicio._id), quantity: 1, unitPrice: 100 }],
+    payments: [{ method: 'efectivo', amount: 100 }],
+  });
+  assert.equal(sinSaldo.statusCode, 400);
+  assert.match(sinSaldo.payload.message || sinSaldo.payload.error || '', /obligatorio/i);
+  // Ni usando solo una parte del saldo, ni con el método clásico (sin `payments`).
+  const parcial = await vender(clinicId, userId, {
+    patient: String(patient._id),
+    items: [{ product: String(servicio._id), quantity: 1, unitPrice: 100 }],
+    payments: [{ method: 'anticipo', amount: 20 }, { method: 'efectivo', amount: 80 }],
+  });
+  assert.equal(parcial.statusCode, 400);
+  const clasico = await vender(clinicId, userId, {
+    patient: String(patient._id),
+    items: [{ product: String(servicio._id), quantity: 1, unitPrice: 100 }],
+    paymentMethod: 'credito', creditDays: 30,
+  });
+  assert.equal(clasico.statusCode, 400);
+
+  // Todo el saldo + el resto con otro método: sí.
+  const ok = await vender(clinicId, userId, {
+    patient: String(patient._id),
+    items: [{ product: String(servicio._id), quantity: 1, unitPrice: 100 }],
+    payments: [{ method: 'anticipo', amount: 50 }, { method: 'efectivo', amount: 50 }],
+  });
+  assert.equal(ok.statusCode, 201, JSON.stringify(ok.payload));
+  assert.equal(await saldoDisponible(clinicId, patient._id), 0);
+
+  // Sin saldo, ya se cobra normal.
+  const normal = await vender(clinicId, userId, {
+    patient: String(patient._id),
+    items: [{ product: String(servicio._id), quantity: 1, unitPrice: 100 }],
+    payments: [{ method: 'efectivo', amount: 100 }],
+  });
+  assert.equal(normal.statusCode, 201, JSON.stringify(normal.payload));
+});
+
+test('con saldo de sobra paga todo con saldo; con saldo y entregando de más, el excedente real queda a favor', async () => {
+  const { clinicId, userId, patient, servicio } = await seed();
+  await vender(clinicId, userId, {
+    patient: String(patient._id),
+    items: [{ product: String(servicio._id), quantity: 1, unitPrice: 100 }],
+    payments: [{ method: 'efectivo', amount: 130 }],
+  });
+  assert.equal(await saldoDisponible(clinicId, patient._id), 30);
+  // Total 100: 30 de saldo + 200 en efectivo → quedan 130 a favor.
+  const v = await vender(clinicId, userId, {
+    patient: String(patient._id),
+    items: [{ product: String(servicio._id), quantity: 1, unitPrice: 100 }],
+    payments: [{ method: 'anticipo', amount: 30 }, { method: 'efectivo', amount: 200 }],
+  });
+  assert.equal(v.statusCode, 201, JSON.stringify(v.payload));
+  assert.equal(await saldoDisponible(clinicId, patient._id), 130);
+  // Saldo 130 > total 100: se paga todo con saldo, sin otro método.
+  const w = await vender(clinicId, userId, {
+    patient: String(patient._id),
+    items: [{ product: String(servicio._id), quantity: 1, unitPrice: 100 }],
+    payments: [{ method: 'anticipo', amount: 100 }],
+  });
+  assert.equal(w.statusCode, 201, JSON.stringify(w.payload));
+  assert.equal(await saldoDisponible(clinicId, patient._id), 30);
+});
+
 test('un cobro con anticipo de un paciente suma a su saldo y se revierte al anularlo', async () => {
   const { clinicId, userId, patient } = await seed();
   const r = await H.runController(payments.create, H.mockReq(clinicId, userId, {

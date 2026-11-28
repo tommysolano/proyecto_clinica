@@ -166,6 +166,28 @@ async function toWhatsappVoiceBuffer(buffer, mimeType) {
   }
 }
 
+// Instagram recibe MP3 en lugar del Ogg usado por WhatsApp.
+async function toInstagramAudioBuffer(buffer, mimeType) {
+  if (!Buffer.isBuffer(buffer) || !buffer.length || !String(mimeType || '').startsWith('audio/')) return { ok: false, error: 'El audio no es v?lido' };
+  const ffmpeg = resolveFfmpegPath();
+  if (!ffmpeg) return { ok: false, error: 'No se puede convertir el audio en este servidor (falta ffmpeg).' };
+  const id = crypto.randomBytes(8).toString('hex');
+  const inPath = path.join(os.tmpdir(), 'instagram_' + id + '_in');
+  const outPath = path.join(os.tmpdir(), 'instagram_' + id + '_out.mp3');
+  try {
+    await fs.promises.writeFile(inPath, buffer);
+    const result = await runFfmpeg(ffmpeg, ['-y', '-i', inPath, '-vn', '-ac', '1', '-c:a', 'libmp3lame', '-b:a', '64k', '-f', 'mp3', outPath]);
+    if (!result.ok) return { ok: false, error: 'No se pudo convertir el audio para Instagram: ' + result.error };
+    const output = await fs.promises.readFile(outPath);
+    if (!output.length) return { ok: false, error: 'La conversi?n del audio qued? vac?a.' };
+    return { ok: true, buffer: output, mimeType: 'audio/mpeg' };
+  } catch (e) {
+    return { ok: false, error: 'No se pudo convertir el audio para Instagram: ' + e.message };
+  } finally {
+    await Promise.all([fs.promises.unlink(inPath).catch(() => {}), fs.promises.unlink(outPath).catch(() => {})]);
+  }
+}
+
 /** Compatibilidad con los callers antiguos que todavía envían data URLs. */
 async function toWhatsappVoice(dataUrl) {
   const parsed = parseDataUrl(dataUrl);
@@ -176,4 +198,4 @@ async function toWhatsappVoice(dataUrl) {
   return { ...rest, dataUrl: `data:${result.mimeType};base64,${buffer.toString('base64')}` };
 }
 
-module.exports = { toWhatsappVoice, toWhatsappVoiceBuffer, probeAudioDurationSec, isOggOpus, resolveFfmpegPath };
+module.exports = { toInstagramAudioBuffer, toWhatsappVoice, toWhatsappVoiceBuffer, probeAudioDurationSec, isOggOpus, resolveFfmpegPath };

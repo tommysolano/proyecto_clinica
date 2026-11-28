@@ -176,3 +176,28 @@ test('Messenger: "plantilla" con cabecera de imagen manda el adjunto y luego el 
     mock.restore();
   }
 });
+
+
+test('Instagram convierte audio local Ogg a MP3 antes de enviarlo', async () => {
+  const { spawnSync } = require('node:child_process');
+  const { resolveFfmpegPath } = require('../utils/audioTranscode');
+  const chatMedia = require('../utils/chatMedia');
+  const mediaStore = require('../utils/mediaStore');
+  const { clinicId } = await H.seedClinic();
+  const conv = await seedChannel(clinicId, 'instagram');
+  const generated = spawnSync(resolveFfmpegPath(), ['-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-c:a', 'libopus', '-f', 'ogg', 'pipe:1']);
+  assert.equal(generated.status, 0);
+  const original = await chatMedia.storeBufferMedia({ clinicId, buffer: generated.stdout, mimeType: 'audio/ogg', name: 'voz.ogg' });
+  const mock = installFetchMock(async () => ({ ok: true, json: async () => ({ message_id: 'mid_audio' }) }));
+  try {
+    const result = await messaging.send({ clinicId, channel: 'instagram', conversation: conv, to: conv.phone, body: '', mediaUrl: 'https://example.com/api/public/media/' + original.id, mediaType: 'audio', background: false });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    const url = mock.calls[0].body.message.attachment.payload.url;
+    assert.notEqual(url, 'https://example.com/api/public/media/' + original.id);
+    const converted = await mediaStore.loadAttachment(url.split('/').pop());
+    assert.equal(converted.mimeType, 'audio/mpeg');
+    const probe = spawnSync(resolveFfmpegPath(), ['-i', 'pipe:0', '-f', 'null', '-'], { input: converted.buffer });
+    assert.equal(probe.status, 0);
+    assert.match(probe.stderr.toString(), /Audio: mp3/);
+  } finally { mock.restore(); }
+});

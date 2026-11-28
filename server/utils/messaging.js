@@ -773,8 +773,21 @@ async function sendToProvider({ clinicId, channel, conv, body, templateInfo, acc
     // cabecera multimedia de la plantilla (si tiene) se manda como adjunto real,
     // igual que ya hacían los números QR de WhatsApp con `templateInfo.headerMedia`.
     const hm = templateInfo?.headerMedia;
-    const effectiveMediaUrl = mediaUrl || hm?.url || null;
+    let effectiveMediaUrl = mediaUrl || hm?.url || null;
     const effectiveMediaType = mediaUrl ? mediaType : hm?.type;
+    // Tambi?n convierte las notas guardadas que se vuelven a intentar.
+    const localAudio = channel === 'instagram' && effectiveMediaType === 'audio'
+      && String(effectiveMediaUrl || '').match(/^(https?:\/\/[^/]+)?\/api\/public\/media\/([a-f\d]{24})(?:[?#].*)?$/i);
+    if (localAudio) {
+      const doc = await require('../models/ChatGalleryImage').findOne({ _id: localAudio[2], clinic: clinicId }).select('_id').lean();
+      const source = doc && await require('./mediaStore').loadAttachment(doc._id);
+      if (!source) return { ok: false, error: 'No se encontr? el audio original para Instagram.' };
+      const converted = await require('./audioTranscode').toInstagramAudioBuffer(source.buffer, source.mimeType);
+      if (!converted.ok) return { ok: false, error: converted.error };
+      const stored = await require('./chatMedia').storeBufferMedia({ clinicId, buffer: converted.buffer, mimeType: converted.mimeType, name: 'audio-instagram.mp3', kind: 'attachment' });
+      if (!stored) return { ok: false, error: 'No se pudo guardar el audio para Instagram.' };
+      effectiveMediaUrl = (localAudio[1] || '') + '/api/public/media/' + stored.id;
+    }
     const quickReplies = messageButtons.filter((button) => button.type === 'quick_reply');
     const bodyWithCtas = appendButtonFallback(body, messageButtons);
     if (!effectiveMediaUrl && !bodyWithCtas) {
