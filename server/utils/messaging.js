@@ -775,16 +775,16 @@ async function sendToProvider({ clinicId, channel, conv, body, templateInfo, acc
     const hm = templateInfo?.headerMedia;
     let effectiveMediaUrl = mediaUrl || hm?.url || null;
     const effectiveMediaType = mediaUrl ? mediaType : hm?.type;
-    // Tambi?n convierte las notas guardadas que se vuelven a intentar.
+    // También convierte las notas guardadas que se vuelven a intentar.
     const localAudio = channel === 'instagram' && effectiveMediaType === 'audio'
       && String(effectiveMediaUrl || '').match(/^(https?:\/\/[^/]+)?\/api\/public\/media\/([a-f\d]{24})(?:[?#].*)?$/i);
     if (localAudio) {
       const doc = await require('../models/ChatGalleryImage').findOne({ _id: localAudio[2], clinic: clinicId }).select('_id').lean();
       const source = doc && await require('./mediaStore').loadAttachment(doc._id);
-      if (!source) return { ok: false, error: 'No se encontr? el audio original para Instagram.' };
+      if (!source) return { ok: false, error: 'No se encontró el audio original para Instagram.' };
       const converted = await require('./audioTranscode').toInstagramAudioBuffer(source.buffer, source.mimeType);
       if (!converted.ok) return { ok: false, error: converted.error };
-      const stored = await require('./chatMedia').storeBufferMedia({ clinicId, buffer: converted.buffer, mimeType: converted.mimeType, name: 'audio-instagram.mp3', kind: 'attachment' });
+      const stored = await require('./chatMedia').storeBufferMedia({ clinicId, buffer: converted.buffer, mimeType: converted.mimeType, name: 'audio-instagram.m4a', kind: 'attachment' });
       if (!stored) return { ok: false, error: 'No se pudo guardar el audio para Instagram.' };
       effectiveMediaUrl = (localAudio[1] || '') + '/api/public/media/' + stored.id;
     }
