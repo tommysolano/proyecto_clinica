@@ -38,6 +38,19 @@ test('error 131053 de audio indica el problema de audio, no de video', async () 
   assert.doesNotMatch(fresh.errorMessage, /video|H\.265/i);
 });
 
+test('el detalle original de Meta se conserva cuando el audio falla con 131053', async () => {
+  const { clinicId } = await H.seedClinic();
+  const msg = await seedOut(clinicId, 'wamid.AUDIO_DETAILS', 'sent');
+  msg.mediaType = 'audio';
+  await msg.save();
+  const details = 'Ogg Opus audio has an invalid granule position';
+  await messaging.updateMessageStatus({ clinicId, externalId: msg.externalId, status: 'failed',
+    errorCode: '131053', errorMessage: 'Mensaje genérico', providerErrorMessage: details });
+  const fresh = await Message.findById(msg._id).lean();
+  assert.equal(fresh.providerErrorMessage, details);
+  assert.ok(fresh.errorMessage.includes(details), 'el motivo no se sustituye por una explicación genérica');
+});
+
 test('un "sent" tardío NO retrocede un mensaje ya "read"', async () => {
   const { clinicId } = await H.seedClinic();
   const msg = await seedOut(clinicId, 'wamid.A', 'sent');

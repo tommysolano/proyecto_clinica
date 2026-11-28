@@ -85,6 +85,21 @@ test('normaliza audio real y rechaza un Ogg dañado aunque tenga el MIME correct
   assert.equal(bad.ok, false);
 });
 
+test('al subir una nota con reloj desplazado se guardan duración y tiempos desde cero', async () => {
+  const { makeOffsetOgg, oggPages } = require('./_audioTimelineFixture');
+  const chat = require('../controllers/chatController');
+  const { clinicId, userId } = await H.seedClinic();
+  const original = makeOffsetOgg();
+  const upload = await H.runController(chat.uploadSavedReplyMedia, H.mockReq(clinicId, userId, {
+    name: 'voz.ogg', dataUrl: `data:audio/ogg;base64,${original.toString('base64')}`,
+  }));
+  assert.equal(upload.statusCode, 201, JSON.stringify(upload.payload));
+  assert.ok(upload.payload.duration >= 2.9 && upload.payload.duration <= 3.1, `duración real de 3 s, no 129 s: ${upload.payload.duration}`);
+  const saved = await require('../utils/mediaStore').loadAttachment(upload.payload.id);
+  const first = oggPages(saved.buffer)[2];
+  assert.equal(first.granule, BigInt(first.packets * 960));
+});
+
 test('el endpoint público sirve el FINAL del audio cuando se le pide', async () => {
   const buffer = await notaDeVoz(2);
   const stored = await chatMedia.storeBufferMedia({

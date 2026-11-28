@@ -4089,6 +4089,7 @@ function normalizeMetaStatus(status) {
     timestamp: status.timestamp,
     errorCode: err.code || err.error_subcode,
     errorMessage: metaErrorText(err),
+    providerErrorMessage: String(err.error_data?.details || err.message || err.title || '').slice(0, 1000),
     // Cómo COBRÓ Meta este mensaje (lo manda en el estado 'sent'/'delivered').
     // Se guarda tal cual para auditar el gasto por plantilla.
     pricing: p.category || p.type || p.pricing_model || p.billable !== undefined

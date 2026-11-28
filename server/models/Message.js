@@ -133,6 +133,9 @@ const messageSchema = new mongoose.Schema(
     quoteResult: { type: String, trim: true, default: '' },
     errorCode: { type: String, trim: true, default: '' },
     errorMessage: { type: String, trim: true, default: '' },
+    // Detalle original del proveedor, antes de traducirlo para la burbuja.
+    // 131053 cubre varios fallos: no se debe perder error_data.details.
+    providerErrorMessage: { type: String, trim: true, default: '' },
     statusTimestamps: {
       sentAt: { type: Date },
       deliveredAt: { type: Date },

@@ -80,6 +80,23 @@ test('rechaza el webhook con firma inválida', async () => {
   assert.equal(await Message.countDocuments(), 0);
 });
 
+test('webhook de audio fallido conserva error_data.details de Meta', async () => {
+  const { clinicId } = await seedWhatsapp();
+  const conv = await Conversation.create({ clinic: clinicId, channel: 'whatsapp', phone: '593999000111' });
+  const msg = await Message.create({ clinic: clinicId, conversation: conv._id, direction: 'out',
+    mediaType: 'audio', externalId: 'wamid.AUDIO_DETAILS', deliveryStatus: 'sent' });
+  const details = 'Ogg Opus audio has an invalid granule position';
+  const response = await postWebhook({ entry: [{ changes: [{ field: 'messages', value: {
+    metadata: { phone_number_id: '111222333' },
+    statuses: [{ id: msg.externalId, status: 'failed', errors: [{ code: 131053, title: 'Media upload error', error_data: { details } }] }],
+  } }] }] });
+  assert.equal(response.statusCode, 200, JSON.stringify(response.payload));
+  const updated = await Message.findById(msg._id).lean();
+  assert.equal(updated.deliveryStatus, 'failed');
+  assert.equal(updated.providerErrorMessage, details);
+  assert.ok(updated.errorMessage.includes(details));
+});
+
 test('ingesta texto entrante: conversación + mensaje + atribución click-to-WhatsApp', async () => {
   const { clinicId } = await seedWhatsapp();
   const r = await postWebhook(messagePayload({

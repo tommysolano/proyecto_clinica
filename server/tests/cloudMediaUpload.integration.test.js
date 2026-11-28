@@ -91,17 +91,12 @@ test('metaUploadMime: los TEXTOS no soportados por Meta (CSV, JSON, XML…) se d
 });
 
 test('Cloud audio: reconvierte, especifica Opus y no reutiliza una subida antigua', async () => {
-  const { spawnSync } = require('child_process');
-  const { resolveFfmpegPath } = require('../utils/audioTranscode');
-  const gen = spawnSync(resolveFfmpegPath(), [
-    '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1',
-    '-c:a', 'libopus', '-f', 'ogg', 'pipe:1',
-  ]);
-  assert.equal(gen.status, 0, String(gen.stderr));
+  const { makeOffsetOgg, oggPages } = require('./_audioTimelineFixture');
+  const originalAudio = makeOffsetOgg();
   const { clinicId } = await H.seedClinic();
   const audio = await ChatGalleryImage.create({
     clinic: clinicId, name: 'voz.ogg', mimeType: 'audio/ogg',
-    dataUrl: `data:audio/ogg;base64,${gen.stdout.toString('base64')}`,
+    dataUrl: `data:audio/ogg;base64,${originalAudio.toString('base64')}`,
     metaMediaIds: { '123': { id: 'MEDIA_ANTERIOR', at: new Date() } },
   });
   const calls = [];
@@ -116,6 +111,10 @@ test('Cloud audio: reconvierte, especifica Opus y no reutiliza una subida antigu
     assert.equal(r.ok, true, JSON.stringify(r));
     assert.equal(calls[0].opts.body.get('type'), 'audio/ogg; codecs=opus');
     assert.equal(calls[0].opts.body.get('file').type, 'audio/ogg; codecs=opus');
+    const uploaded = Buffer.from(await calls[0].opts.body.get('file').arrayBuffer());
+    const firstAudioPage = oggPages(uploaded)[2];
+    assert.equal(firstAudioPage.granule, BigInt(firstAudioPage.packets * 960),
+      'los paquetes Opus de 20 ms deben comenzar en cero, sin desfase negativo');
     assert.equal(JSON.parse(calls[1].opts.body).audio.id, 'MEDIA_NUEVA');
   } finally { global.fetch = original; }
 });

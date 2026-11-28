@@ -1494,6 +1494,7 @@ async function updateMessageStatus({
   timestamp,
   errorCode,
   errorMessage,
+  providerErrorMessage,
   pricing = null,
 }) {
   const deliveryStatus = mapProviderStatus(status);
@@ -1554,8 +1555,10 @@ async function updateMessageStatus({
   }
   msg.statusTimestamps = currentTimestamps;
   if (errorCode) msg.errorCode = String(errorCode);
+  if (providerErrorMessage) msg.providerErrorMessage = String(providerErrorMessage).slice(0, 1000);
   if (String(errorCode) === '131053' && msg.mediaType === 'audio') {
     msg.errorMessage = 'WhatsApp no pudo procesar el audio y el contacto no lo recibió. Intenta reenviarlo; si vuelve a fallar, graba una nota nueva.';
+    if (providerErrorMessage) msg.errorMessage += ` Detalle de WhatsApp: ${String(providerErrorMessage).slice(0, 300)}`;
   } else if (errorMessage) msg.errorMessage = String(errorMessage);
   await msg.save();
 

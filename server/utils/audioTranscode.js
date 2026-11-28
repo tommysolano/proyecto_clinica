@@ -135,7 +135,12 @@ async function toWhatsappVoiceBuffer(buffer, mimeType) {
     // Voz mono con Opus y tramas de 20 ms; la duración se mide del archivo final.
     const r = await runFfmpeg(ffmpeg, [
       '-y', '-i', inPath,
-      '-vn', '-ac', '1', '-ar', '16000',
+      // El navegador puede dejar un origen distinto de cero y pequeños saltos
+      // entre páginas. Conservar esos PTS producía un origen temporal negativo
+      // al reconvertir (47976 muestras para 50 paquetes de 960) en la nota
+      // rechazada por WhatsApp con 131053.
+      // Reconstruir el reloj desde las muestras también corrige la duración.
+      '-vn', '-af', 'asetpts=N/SR/TB', '-ac', '1', '-ar', '16000',
       '-c:a', 'libopus', '-b:a', '32k',
       '-compression_level', '10', '-frame_duration', '20', '-application', 'voip',
       '-map_metadata', '-1',
