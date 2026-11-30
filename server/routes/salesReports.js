@@ -26,6 +26,9 @@ router.get('/summary', c.summary);
 // Reporte de UN producto (estilo Contífico): se abre desde Bodegas → Existencias.
 router.get('/product', c.productReport);
 router.get('/product.xlsx', requireRole('admin', 'contabilidad'), c.productReportExcel);
+// Costos de venta por mes y categoría (estilo Contífico): costos y márgenes, solo contabilidad.
+router.get('/costos-venta', requireRole('admin', 'contabilidad'), c.costosVenta);
+router.get('/costos-venta.xlsx', requireRole('admin', 'contabilidad'), c.costosVentaExcel);
 router.get('/report', c.report);
 // La exportación es una acción sensible (se lleva la información fuera): admin/contabilidad.
 router.get('/report.xlsx', requireRole('admin', 'contabilidad'), c.exportReportExcel);

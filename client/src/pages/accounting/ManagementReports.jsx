@@ -28,7 +28,8 @@ const TABS = [
   { key: 'VENDEDOR', label: 'Ventas por vendedor', url: '/accounting-reports/sales/by-seller', xlsx: '/accounting-reports/sales/by-seller.xlsx', file: 'ventas_por_vendedor' },
   { key: 'CAJERO', label: 'Ventas por cajero', url: '/accounting-reports/sales/by-cashier', xlsx: '/accounting-reports/sales/by-cashier.xlsx', file: 'ventas_por_cajero' },
   { key: 'COSTO', label: 'Costo de venta', url: '/accounting-reports/sales/cost', xlsx: '/accounting-reports/sales/cost.xlsx', file: 'costo_venta' },
-  { key: 'COSTO_CAT', label: 'Costo por categoría', url: '/accounting-reports/sales/cost-by-category', xlsx: '/accounting-reports/sales/cost-by-category.xlsx', file: 'costo_por_categoria' },
+  // Costo por categoría: su propia pantalla (mes + categoría + producto + bodega, como Contífico).
+  { key: 'COSTO_CAT', label: 'Costo por categoría', link: '/accounting/costos-venta' },
   { key: 'AR', label: 'Cuentas por cobrar', url: '/accounting-reports/ar-aging', xlsx: '/accounting-reports/ar-aging.xlsx', file: 'cartera_cobrar' },
   { key: 'AP', label: 'Cuentas por pagar', url: '/accounting-reports/ap-aging', xlsx: '/accounting-reports/ap-aging.xlsx', file: 'cartera_pagar' },
   { key: 'ANT', label: 'Anticipos', url: '/accounting-reports/advances', xlsx: '/accounting-reports/advances.xlsx', file: 'anticipos' },
@@ -349,16 +350,6 @@ export default function ManagementReports() {
         </div>
       );
     }
-    if (tab === 'COSTO_CAT') return (
-      <ReportBlock title="Costo por categoría (pulsa una fila para ver lo vendido de esa categoría)">
-        <Table
-          head={['Categoría', 'Cantidad', 'Ingresos', 'Costo', 'Utilidad', 'Margen']}
-          rows={rows.map((r) => [r.category, r.qty, `$${fmt(r.revenue)}`, `$${fmt(r.cost)}`, `$${fmt(r.grossProfit)}`, `${r.margin}%`])}
-          onRowClick={(i) => abrirDetalle('category', rows[i].category, rows[i].category)}
-          empty="No hubo ventas en el rango elegido."
-        />
-      </ReportBlock>
-    );
     if (tab === 'AR' || tab === 'AP') return (
       <div className="space-y-3">
         {/* Lo confirmado y lo estimado NUNCA se presentan como una sola cifra conciliada. */}
@@ -424,7 +415,7 @@ export default function ManagementReports() {
     <div className="space-y-4">
       <h1 className="text-2xl font-bold text-slate-800 tracking-tight flex items-center gap-2"><HiOutlineChartBar className="text-emerald-600" /> Reportes Gerenciales</h1>
       <div className="flex gap-2 flex-wrap">
-        {tabs.map((t) => <button key={t.key} onClick={() => { setTab(t.key); setData(null); }} className={`px-3 py-2 rounded-lg text-xs ${tab === t.key ? 'bg-emerald-600 text-white' : 'bg-white border'}`}>{t.label}</button>)}
+        {tabs.map((t) => <button key={t.key} onClick={() => { if (t.link) return navigate(t.link); setTab(t.key); setData(null); }} className={`px-3 py-2 rounded-lg text-xs ${tab === t.key ? 'bg-emerald-600 text-white' : 'bg-white border'}`}>{t.label}</button>)}
       </div>
       <div className="bg-white p-3 rounded-xl shadow-sm flex gap-2 items-end flex-wrap">
         <div><label className="text-xs text-slate-500 block">Desde</label><DateInput value={startDate} onChange={(e) => setStart(e.target.value)} className="border border-slate-200 rounded-xl px-3.5 py-2.5" /></div>

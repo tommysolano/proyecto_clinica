@@ -147,6 +147,7 @@ const CreditCards = pagina(() => import('./pages/accounting/CreditCards'));
 const CardSettlements = pagina(() => import('./pages/accounting/CardSettlements'));
 const SalesReports = pagina(() => import('./pages/accounting/SalesReports'));
 const ProductSalesReport = pagina(() => import('./pages/accounting/ProductSalesReport'));
+const CostosVentaReport = pagina(() => import('./pages/accounting/CostosVentaReport'));
 const CashClosing = pagina(() => import('./pages/accounting/CashClosing'));
 const CashClosingDetail = pagina(() => import('./pages/accounting/CashClosingDetail'));
 const CashIncome = pagina(() => import('./pages/accounting/CashIncome'));
@@ -736,6 +737,8 @@ function AppRoutes() {
                   ['sales-reports', SalesReports],
                   // Reporte de ventas de UN producto (se abre desde Bodegas → Existencias).
                   ['product-sales', ProductSalesReport],
+                  // Costos de venta por mes y categoría (como el de Contífico).
+                  ['costos-venta', CostosVentaReport],
                   ['audit-logs', AuditLogs],
                 ].map(([path, Comp]) => (
                   <Route

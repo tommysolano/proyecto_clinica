@@ -230,6 +230,7 @@ const MENU_GROUPS = [
       { path: '/accounting/sales-reports', label: 'Rep. Ventas', roles: ['admin', 'contabilidad'] },
       { path: '/accounting/financial-reports', label: 'Rep. Financieros', roles: ['admin', 'contabilidad'] },
       { path: '/accounting/management-reports', label: 'Rep. Gerenciales', roles: ['admin', 'contabilidad'] },
+      { path: '/accounting/costos-venta', label: 'Costos de Venta', roles: ['admin', 'contabilidad'] },
       { path: '/accounting/sri-reports', label: 'Rep. SRI', roles: ['admin', 'contabilidad'] },
       { path: '/accounting/sri-declarations', label: 'Declaraciones SRI', roles: ['admin', 'contabilidad'] },
       { path: '/accounting/sri-annexes', label: 'Anexos SRI (RDEP / Accionistas)', roles: ['admin', 'contabilidad'] },

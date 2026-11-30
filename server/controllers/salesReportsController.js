@@ -250,6 +250,80 @@ exports.productReportExcel = async (req, res) => {
   }
 };
 
+/* ============================== COSTOS DE VENTA (estilo Contífico) ============================== */
+
+/**
+ * GET /sales-reports/costos-venta — costo de lo vendido en un mes, por producto, filtrable por
+ * categoría, producto y bodega. Ventas de toda la EMPRESA (catálogo compartido). Ver
+ * services/costosVentaReport (de dónde sale el costo de cada línea).
+ */
+async function datosCostosVenta(req) {
+  const { buildCostosVenta } = require('../services/costosVentaReport');
+  const clinicas = await catalogoEmpresa(req);
+  const data = await buildCostosVenta(clinicas, req.query);
+  const Product = require('../models/Product');
+  const Warehouse = require('../models/Warehouse');
+  const InventoryCategory = require('../models/InventoryCategory');
+  const valido = (v) => v && mongoose.isValidObjectId(v);
+  const [producto, bodega, categoria] = await Promise.all([
+    valido(req.query.product) ? Product.findById(req.query.product).select('code name').lean() : null,
+    valido(req.query.warehouse) ? Warehouse.findById(req.query.warehouse).select('code name').lean() : null,
+    valido(req.query.category) ? InventoryCategory.findById(req.query.category).select('name').lean() : null,
+  ]);
+  return { ...data, filtros: { producto, bodega, categoria: categoria || (req.query.category === 'sin' ? { name: 'Sin categoría' } : null) } };
+}
+
+exports.costosVenta = async (req, res) => {
+  try {
+    res.json(await datosCostosVenta(req));
+  } catch (e) { fail(res, e); }
+};
+
+exports.costosVentaExcel = async (req, res) => {
+  try {
+    const d = await datosCostosVenta(req);
+    const meta = [
+      ['Reporte', `Costos de Venta - ${d.periodo.etiqueta}`],
+      ['Categoría', d.filtros.categoria?.name || 'Todas'],
+      ['Producto', d.filtros.producto ? `${d.filtros.producto.code ? `${d.filtros.producto.code} - ` : ''}${d.filtros.producto.name}` : 'Todos'],
+      ['Bodega', d.filtros.bodega ? `${d.filtros.bodega.code ? `${d.filtros.bodega.code} - ` : ''}${d.filtros.bodega.name}` : 'Todas'],
+    ];
+    const wb = XL.newWorkbook();
+    XL.addSheet(wb, {
+      title: 'Costos de venta',
+      meta,
+      autoTotals: false,
+      columns: [
+        { header: 'Categoría', key: 'categoria', width: 26 },
+        { header: 'Código', key: 'codigo', width: 14 },
+        { header: 'Nombre', key: 'nombre', width: 36 },
+        { header: 'Unidad', key: 'unidad', width: 10 },
+        { header: 'PVP Promedio', key: 'pvpPromedio', number: true },
+        { header: 'Costo Venta Prom', key: 'costoPromedio', number: true },
+        { header: 'Margen Unitario', key: 'margenUnitario', number: true },
+        { header: '%Costo Unitario', key: 'pctCostoUnitario', number: true },
+        { header: 'Cantidad', key: 'cantidad', number: true },
+        { header: 'Total Ventas', key: 'ventas', money: true },
+        { header: 'Total Costo', key: 'costo', money: true },
+        { header: 'Margen Total', key: 'margen', money: true },
+        { header: '%Costo', key: 'pctCosto', number: true },
+        { header: 'Costo estimado', key: 'estimadoTxt', width: 14 },
+      ],
+      rows: d.productos.map((p) => ({ ...p, estimadoTxt: p.estimado ? 'Sí' : '' })),
+      totals: { cantidad: d.totales.cantidad, ventas: d.totales.ventas, costo: d.totales.costo, margen: d.totales.margen, pctCosto: d.totales.pctCosto },
+      notes: [
+        'Ventas sin IVA, con descuento, de ventas completadas. %Costo = costo / ventas × 100.',
+        'Costo: salida de kardex de la venta; ventas importadas de Contífico, su costo promedio de ese día.',
+        ...(d.hayEstimados ? ['«Costo estimado» = parte del costo no estaba valorada en el kardex y se tomó el último costo promedio conocido del producto.'] : []),
+      ],
+    });
+    await XL.sendWorkbook(res, wb, `costos_venta_${d.periodo.etiqueta.replace(/\s+/g, '_')}.xlsx`);
+  } catch (e) {
+    if (res.headersSent) return res.end();
+    fail(res, e);
+  }
+};
+
 /* ============================== REPORTE DETALLADO (motor único) ============================== */
 
 /**
