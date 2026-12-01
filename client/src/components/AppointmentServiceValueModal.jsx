@@ -11,6 +11,7 @@ import { useAuth } from '../context/AuthContext';
 import { doctorOptionLabel } from '../utils/roles';
 import { listaSinCobroParaEditar, todosSinCobro } from '../utils/serviciosSinCobro';
 import { HiOutlineCheck, HiOutlineLockClosed, HiOutlineXMark, HiOutlinePlus } from 'react-icons/hi2';
+import ServiceAttendantsPicker, { atendientesDeLaCita, atendientesParaEnviar, faltaAtendiente } from './ServiceAttendantsPicker';
 
 /**
  * CORREGIR EL SERVICIO Y EL VALOR de una cita, también después de atenderla.
@@ -149,17 +150,43 @@ export default function AppointmentServiceValueModal({
   const sinCobroVigente = sinCobro.filter((e) => serviciosVisita.some((s) => s.id === String(e.serviceItem)));
   const nadaSeCobra = porServicio ? todosSinCobro(serviciosVisita, sinCobroVigente) : canje || cortesia;
 
+  /**
+   * QUIÉN ATIENDE CADA SERVICIO (dic-2026). En una cita cuya atención ya se
+   * repartió por servicio, el servicio que se añade aquí tiene que decir quién lo
+   * atiende. Lo de los doctores que ya cerraron su turno no se puede quitar.
+   */
+  const yaRepartida = (apt?.serviceAttendants || []).length > 0;
+  const [atendientes, setAtendientes] = useState(() => atendientesDeLaCita(apt));
+  const cerrados = new Set(
+    (apt?.turns || [])
+      .filter((t) => t.kind === 'doctor' && t.status === 'completado')
+      .map((t) => String(t.user?._id || t.user))
+  );
+  const bloqueados = {};
+  for (const a of apt?.serviceAttendants || []) {
+    const ids = (a.doctors || []).map((d) => String(d?._id || d)).filter((d) => cerrados.has(d));
+    if (ids.length) bloqueados[String(a.serviceItem?._id || a.serviceItem)] = ids;
+  }
+
   const paciente = apt?.patient
     ? `${apt.patient.firstName || ''} ${apt.patient.lastName || ''}`.trim() || 'Paciente'
     : 'Paciente';
 
   const guardar = async () => {
+    if (yaRepartida) {
+      const falta = faltaAtendiente(serviciosVisita, atendientes);
+      if (falta) {
+        toast.error(falta);
+        return;
+      }
+    }
     setBusy(true);
     try {
       const { data } = await api.patch(`/appointments/${apt._id}/service-value`, {
         serviceItem: servicio?._id || null,
         // La lista COMPLETA, no un "añade este": quitar uno es mandarla sin él.
         additionalServices: extras.map((s) => s._id),
+        ...(yaRepartida ? { serviceAttendants: atendientesParaEnviar(serviciosVisita, atendientes) } : {}),
         agreedValue: nadaSeCobra ? 0 : valor === '' ? null : Number(valor),
         // Con varios servicios manda la lista por servicio y el servidor deduce
         // la marca de la visita; con uno, las casillas de siempre.
@@ -262,6 +289,25 @@ export default function AppointmentServiceValueModal({
             estos incluidos.
           </p>
         </div>
+
+        {yaRepartida && serviciosVisita.length > 0 && (
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1.5">
+              ¿Quién atiende cada servicio?
+            </label>
+            <ServiceAttendantsPicker
+              servicios={serviciosVisita}
+              value={atendientes}
+              onChange={setAtendientes}
+              doctors={doctors}
+              nombreDe={(id) => {
+                const t = (apt?.turns || []).find((x) => String(x.user?._id || x.user) === String(id));
+                return t?.user?.name || '';
+              }}
+              bloqueados={bloqueados}
+            />
+          </div>
+        )}
 
         <AppointmentPurchaseFields purchase={purchase} />
 

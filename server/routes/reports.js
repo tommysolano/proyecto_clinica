@@ -31,5 +31,8 @@ router.get('/patient-adherence/:patientId', requireRole('admin', 'marketing'), c
 // Tiempos de los doctores (Fénix): cuánto tarda cada atención, el promedio y qué
 // está haciendo cada doctor ahora mismo.
 router.get('/doctor-times', requireRole('admin', 'marketing', 'call_center'), ctrl.doctorTimes);
+// Métricas por doctor y por servicio (dic-2026).
+router.get('/doctor-services', requireRole('admin', 'contabilidad', 'marketing'), ctrl.doctorServices);
+router.get('/doctor-services.xlsx', requireRole('admin', 'contabilidad', 'marketing'), ctrl.doctorServicesExcel);
 
 module.exports = router;

@@ -99,6 +99,8 @@ const CommissionMarketingDetail = pagina(() => import('./pages/CommissionMarketi
 const Settings = pagina(() => import('./pages/Settings'));
 const Reports = pagina(() => import('./pages/Reports'));
 const DoctorTimes = pagina(() => import('./pages/DoctorTimes'));
+// Métricas por doctor y por servicio (dic-2026).
+const DoctorServicesReport = pagina(() => import('./pages/DoctorServicesReport'));
 const Discounts = pagina(() => import('./pages/Discounts'));
 const Rooms = pagina(() => import('./pages/Rooms'));
 const Blocks = pagina(() => import('./pages/Blocks'));
@@ -802,6 +804,14 @@ function AppRoutes() {
                   element={
                     <RoleRoute roles={['admin', 'marketing', 'call_center']}>
                       <DoctorTimes />
+                    </RoleRoute>
+                  }
+                />
+                <Route
+                  path="/doctor-services"
+                  element={
+                    <RoleRoute roles={['admin', 'contabilidad', 'marketing']}>
+                      <DoctorServicesReport />
                     </RoleRoute>
                   }
                 />

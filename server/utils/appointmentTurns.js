@@ -299,6 +299,16 @@ function fijarDoctorDeLaCita(apt, userId, { por = null } = {}) {
   }
   apt.turns = cola.map((t, i) => ({ ...(t.toObject ? t.toObject() : t), order: i }));
   sincronizarEspejo(apt, { colaReescrita: true });
+  /**
+   * QUIÉN ATIENDE CADA SERVICIO (dic-2026): los servicios del doctor que se
+   * cambia pasan al nuevo (o se quedan sin doctor si se quita). Si la cita aún
+   * no decía nada y queda un solo doctor, todos sus servicios son de él.
+   */
+  const SA = require('./serviceAttendants');
+  const anterior = posicionOriginal >= 0 ? orden[posicionOriginal].user : null;
+  if (anterior) SA.reemplazarDoctor(apt, anterior, userId, { por });
+  const doctoresEnCola = new Set((apt.turns || []).filter((t) => t.kind === 'doctor' && t.user).map((t) => String(t.user)));
+  if (userId && doctoresEnCola.size === 1) SA.asignarTodoA(apt, userId, { por, soloLosQueFaltan: true });
   return apt;
 }
 

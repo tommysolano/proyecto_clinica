@@ -659,3 +659,138 @@ exports.doctorTimes = async (req, res) => {
     res.status(500).json({ message: 'Error al calcular los tiempos de los doctores', error: error.message });
   }
 };
+
+/**
+ * MÉTRICAS POR DOCTOR Y POR SERVICIO (dic-2026). Cada servicio de la cita cuenta
+ * para el doctor que lo atendió; un servicio de varios doctores se le cuenta a
+ * cada uno con su valor completo y dice con quién lo trabajó. Ver
+ * utils/metricasDoctores.js y utils/valorAtendido.js.
+ */
+async function datosDoctorServicios(req) {
+  const mongoose = require('mongoose');
+  const { sucursalesVisibles, alcanzaSucursal } = require('../utils/clinicScope');
+  const { parseLocalDate } = require('../utils/appointmentDate');
+  const { anotarValorAtendido } = require('../utils/valorAtendido');
+  const { construirMetricas } = require('../utils/metricasDoctores');
+  const { filtroCitasConDoctor } = require('../utils/appointmentTurns');
+  const err = (status, message) => Object.assign(new Error(message), { status });
+
+  let sedes = sucursalesVisibles(req);
+  const pedida = req.query.clinic;
+  if (pedida && pedida !== 'all' && mongoose.Types.ObjectId.isValid(String(pedida))) {
+    if (!alcanzaSucursal(req, pedida)) throw err(403, 'No tienes acceso a esa sucursal');
+    sedes = [new mongoose.Types.ObjectId(String(pedida))];
+  }
+  const dia = (ymd, fin) => {
+    const d = parseLocalDate(ymd);
+    if (!d || Number.isNaN(d.getTime())) return null;
+    if (fin) d.setHours(23, 59, 59, 999); else d.setHours(0, 0, 0, 0);
+    return d;
+  };
+  const desde = dia(req.query.startDate, false);
+  const hasta = dia(req.query.endDate || req.query.startDate, true);
+  if (!desde || !hasta) throw err(400, 'Elige el rango de fechas');
+  if (desde > hasta) throw err(400, 'La fecha inicial es posterior a la final');
+  if ((hasta - desde) / 86400000 > 370) throw err(400, 'El rango no puede pasar de un año');
+  const doctor = req.query.doctor && mongoose.Types.ObjectId.isValid(String(req.query.doctor)) ? String(req.query.doctor) : null;
+
+  const query = {
+    date: { $gte: desde, $lte: hasta },
+    status: { $in: ['asistida', 'completada'] },
+    ...(sedes === null ? {} : { clinic: { $in: sedes } }),
+  };
+  if (doctor) {
+    const oid = new mongoose.Types.ObjectId(doctor);
+    query.$or = [{ 'serviceAttendants.doctors': oid }, filtroCitasConDoctor([oid])];
+  }
+  const citas = await Appointment.find(query)
+    .select('date startTime status clinic patient doctor turns serviceItem serviceName additionalServices serviceAttendants agreedValue advancePayment advanceAmount isCanje isCortesia')
+    .populate('patient', 'firstName lastName')
+    .populate('doctor', 'name')
+    .populate('turns.user', 'name')
+    .populate('serviceAttendants.doctors', 'name')
+    .lean();
+  await anotarValorAtendido(citas);
+  const out = construirMetricas(citas, { doctor });
+  return { ...out, desde, hasta, doctor };
+}
+
+exports.doctorServices = async (req, res) => {
+  try {
+    res.json(await datosDoctorServicios(req));
+  } catch (e) {
+    res.status(e.status || 500).json({ message: e.status ? e.message : 'Error al armar las métricas por doctor' });
+  }
+};
+
+exports.doctorServicesExcel = async (req, res) => {
+  try {
+    const XL = require('../utils/excelReport');
+    const d = await datosDoctorServicios(req);
+    const fecha = (x) => new Date(x).toLocaleDateString('es-EC', { timeZone: 'America/Guayaquil' });
+    const dinero = (n) => `$${(Number(n) || 0).toFixed(2)}`;
+    const wb = XL.newWorkbook();
+    const meta = [['Reporte', 'Métricas por doctor y servicio'], ['Período', `${fecha(d.desde)} – ${fecha(d.hasta)}`]];
+    XL.addSheet(wb, {
+      title: 'Por doctor',
+      meta,
+      autoTotals: false,
+      columns: [
+        { header: 'Doctor', key: 'doctor', width: 30 },
+        { header: 'Citas', key: 'citas', number: true },
+        { header: 'Servicios atendidos', key: 'servicios', number: true },
+        { header: 'Con otros doctores', key: 'compartidos', number: true },
+        { header: 'Valor atendido', key: 'valor', money: true },
+      ],
+      rows: d.doctores,
+      notes: [
+        'Un servicio atendido por varios doctores se le cuenta a CADA uno con su valor completo: la suma de los doctores puede pasar del total de la clínica.',
+        `Total de la clínica (cada servicio una vez): ${d.totales.citas} citas, ${d.totales.servicios} servicios, ${dinero(d.totales.valor)}.`,
+        'Valor atendido: lo facturado en la cita; las sesiones prepagadas valen en la cita donde se usan.',
+      ],
+    });
+    XL.addSheet(wb, {
+      title: 'Por servicio',
+      meta,
+      autoTotals: false,
+      columns: [
+        { header: 'Doctor', key: 'doctor', width: 30 },
+        { header: 'Servicio', key: 'servicio', width: 40 },
+        { header: 'Cantidad', key: 'cantidad', number: true },
+        { header: 'Valor', key: 'valor', money: true },
+        { header: 'Veces con otros doctores', key: 'compartidos', number: true },
+        { header: 'Con quién', key: 'conQuienTxt', width: 40 },
+      ],
+      rows: d.doctores.flatMap((doc) => doc.porServicio.map((p) => ({ doctor: doc.doctor, ...p, conQuienTxt: p.conQuien.join(', ') }))),
+    });
+    XL.addSheet(wb, {
+      title: 'Detalle',
+      meta,
+      autoTotals: false,
+      columns: [
+        { header: 'Doctor', key: 'doctor', width: 30 },
+        { header: 'Fecha', key: 'fechaTxt', width: 12 },
+        { header: 'Hora', key: 'hora', width: 8 },
+        { header: 'Paciente', key: 'paciente', width: 32 },
+        { header: 'Servicio', key: 'servicio', width: 40 },
+        { header: 'Valor', key: 'valor', money: true },
+        { header: 'Trabajado con', key: 'conOtrosTxt', width: 36 },
+        { header: 'Prepagado', key: 'prepagoTxt', width: 44 },
+      ],
+      rows: d.doctores.flatMap((doc) => doc.detalle.map((x) => ({
+        doctor: doc.doctor,
+        ...x,
+        fechaTxt: fecha(x.fecha),
+        conOtrosTxt: x.sinDetalle ? '(cita anterior: sin detalle por servicio)' : x.conOtros.join(', '),
+        prepagoTxt: [
+          ...x.prepagoDejado.map((p) => `Dejó prepagado ${p.sesiones} sesiones de ${p.producto} = ${dinero(p.total)}`),
+          ...x.sesionesPrepagadas.map((p) => `${p.n ? `Sesión ${p.n} de ${p.de}` : 'Sesión'} prepagada`),
+        ].join(' · '),
+      }))),
+    });
+    await XL.sendWorkbook(res, wb, 'metricas_doctores.xlsx');
+  } catch (e) {
+    if (res.headersSent) return res.end();
+    res.status(e.status || 500).json({ message: e.status ? e.message : 'Error al exportar las métricas por doctor' });
+  }
+};

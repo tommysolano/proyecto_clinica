@@ -1264,6 +1264,17 @@ function DetalleCitas({ citas }) {
                   : c.cortesia ? <span className="text-violet-700 font-medium">Cortesía</span>
                   : c.valor === null || c.valor === undefined ? <span className="text-slate-400">sin valor</span>
                   : money(c.valor)}
+                {/* Sesiones prepagadas (dic-2026): la cita vale lo atendido en ella. */}
+                {(c.prepagoDejado || []).map((p, i) => (
+                  <span key={`d${i}`} className="block text-[10px] text-indigo-700 whitespace-normal">
+                    Dejó prepagado {p.sesiones} {p.sesiones === 1 ? 'sesión' : 'sesiones'} de {p.producto} = {money(p.total)}
+                  </span>
+                ))}
+                {(c.sesionesPrepagadas || []).map((p, i) => (
+                  <span key={`s${i}`} className="block text-[10px] text-indigo-700 whitespace-normal">
+                    {p.n ? `Sesión ${p.n} de ${p.de}` : 'Sesión'} prepagada{p.vendidaEl ? ` el ${new Date(p.vendidaEl).toLocaleDateString('es-EC', { timeZone: 'America/Guayaquil' })}` : ''}
+                  </span>
+                ))}
               </td>
               <td className="px-2 py-1.5 text-slate-500">{c.atribucion === 'anuncio' ? 'Anuncio' : 'Servicio'}</td>
               <td className="px-2 py-1.5">

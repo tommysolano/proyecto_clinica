@@ -441,7 +441,9 @@ exports.analytics = async (req, res) => {
       .populate('clinic', 'name nombreComercial')
       .lean();
     // Valor de la cita = lo FACTURADO desde la facturación electrónica (ver utils/valorFacturado).
-    await anotarFacturado(citas);
+    // Dic-2026: lo ATENDIDO en la cita (ver utils/valorAtendido): las sesiones prepagadas
+    // cuentan en la cita donde se usan, no todas en la que se pagaron.
+    await require('../utils/valorAtendido').anotarValorAtendido(citas);
 
     const convIds = [...new Set(citas.map((c) => String(c.conversation)))];
     const convs = convIds.length
@@ -569,7 +571,7 @@ exports.analytics = async (req, res) => {
       }
 
       const grupo = ESTADO_GRUPO[c.status] || 'pendientes';
-      const valorCita = totalFacturadoDeCita(c);
+      const valorCita = c._atendido ? c._atendido.total : totalFacturadoDeCita(c);
       const valor = Number(valorCita) || 0;
       const servicioProg = programaId
         ? clavesDeLaCita(c).map((k) => servicioDelPrograma.get(`${programaId}|${k}`)).find(Boolean)
@@ -583,7 +585,7 @@ exports.analytics = async (req, res) => {
         isCortesia: !!c.isCortesia,
         generaIngresos,
         sinValor: valorCita === null,
-        facturada: c._facturado?.ventas > 0,
+        facturada: c._facturado?.ventas > 0 || (c._atendido?.sesionesPrepagadas || []).length > 0,
       };
       sumar(programaId ? resumen.get(programaId) : sinPrograma, datosCita);
       if (!programaId) {
@@ -624,6 +626,9 @@ exports.analytics = async (req, res) => {
         estado: c.status,
         grupo,
         valor: valorCita,
+        // Sesiones prepagadas (dic-2026): lo que dejó pagado aquí y las que usó de otra visita.
+        prepagoDejado: c._atendido?.prepagoDejado || [],
+        sesionesPrepagadas: c._atendido?.sesionesPrepagadas || [],
         canje: !!c.isCanje,
         cortesia: !!c.isCortesia,
         generaIngresos,

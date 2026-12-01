@@ -13,6 +13,7 @@ import { useAuth } from '../context/AuthContext';
 import { doctorOptionLabel, doctorTypeLabel, nombreConTratamiento, roleSatisfies } from '../utils/roles';
 import { pendingSerums, serumProgress } from '../utils/serumProgress';
 import SesionesPrepagadasBadge from './SesionesPrepagadasBadge';
+import ServiceAttendantsPicker, { atendientesDeLaCita, atendientesParaEnviar, faltaAtendiente, doctoresDeLosServicios } from './ServiceAttendantsPicker';
 import {
   HiOutlineBeaker,
   HiOutlineHeart,
@@ -455,6 +456,55 @@ export default function AssignAttentionModal({
       .filter((s) => s.id && s.id !== String(servicio?._id || '')),
   ];
   const porServicio = serviciosVisita.length > 1;
+  /**
+   * QUIÉN ATIENDE CADA SERVICIO (dic-2026). Por cada servicio de la visita, su
+   * doctor (o varios) o enfermería. Los doctores de la cola SALEN de aquí: se
+   * añaden y se quitan solos (ver el efecto de abajo).
+   */
+  const [atendientes, setAtendientes] = useState(() => {
+    const guardados = atendientesDeLaCita(apt);
+    if (Object.keys(guardados).length) return guardados;
+    // Cita sin la lista (anterior o agendada con UN doctor): todo a ese doctor.
+    const docs = cola.filter((p) => p.kind === 'doctor').map((p) => p.user);
+    if (docs.length !== 1) return {};
+    const todo = {};
+    for (const s of serviciosVisita) todo[s.id] = { kind: 'doctor', doctors: [docs[0]], varios: false };
+    return todo;
+  });
+  // Doctores que ya cerraron su turno: no se les quita el servicio que atendieron.
+  const cerradosIds = useMemo(
+    () => new Set(completados.filter((t) => t.kind === 'doctor').map((t) => String(t.user?._id || t.user))),
+    [completados]
+  );
+  const bloqueadosPorServicio = useMemo(() => {
+    const out = {};
+    for (const a of apt?.serviceAttendants || []) {
+      const ids = (a.doctors || []).map((d) => String(d?._id || d)).filter((d) => cerradosIds.has(d));
+      if (ids.length) out[String(a.serviceItem?._id || a.serviceItem)] = ids;
+    }
+    return out;
+  }, [apt, cerradosIds]);
+  const conServicios = serviciosVisita.length > 0;
+  const claveServicios = serviciosVisita.map((s) => s.id).join(',');
+  const claveDoctoresServicios = doctoresDeLosServicios(serviciosVisita, atendientes).join(',');
+  const hayServicioDeEnfermeria = serviciosVisita.some((s) => atendientes[s.id]?.kind === 'enfermeria');
+  const nadieEscogido = !cola.length && !claveDoctoresServicios && !hayServicioDeEnfermeria;
+  useEffect(() => {
+    if (!conServicios) return;
+    const deServicios = claveDoctoresServicios ? claveDoctoresServicios.split(',') : [];
+    setCola((c) => {
+      // Fuera los doctores que ya no atienden ningún servicio; dentro los nuevos.
+      let nueva = c.filter((p) => p.kind !== 'doctor' || deServicios.includes(p.user));
+      const faltan = deServicios.filter((d) => !cerradosIds.has(d) && !nueva.some((p) => p.kind === 'doctor' && p.user === d));
+      nueva = [...nueva, ...faltan.map((d) => ({ kind: 'doctor', user: d, key: `doc-${d}` }))];
+      // Un servicio de enfermería necesita un paso de enfermería en la cola.
+      if (hayServicioDeEnfermeria && !nueva.some((p) => p.kind === ENFERMERIA)) {
+        nueva = [...nueva, { kind: ENFERMERIA, user: '', users: [], serviceName: '', nurseInstructions: '', hidroterapia: false, key: `enf-${(contador.current += 1)}` }];
+      }
+      const igual = nueva.length === c.length && nueva.every((p, i) => p === c[i]);
+      return igual ? c : nueva;
+    });
+  }, [claveDoctoresServicios, claveServicios, conServicios, hayServicioDeEnfermeria, cerradosIds]);
   const sinCobroVigente = sinCobro.filter((e) => serviciosVisita.some((s) => s.id === String(e.serviceItem)));
   const nadaSeCobra = porServicio ? todosSinCobro(serviciosVisita, sinCobroVigente) : canje || cortesia;
   // Lo que ya pagó por teléfono. Se precarga igual que el importe: recepción
@@ -504,6 +554,16 @@ export default function AssignAttentionModal({
      * estaba prohibido. Se avisa, porque la cita se queda sin dueño, pero se
      * deja hacer.
      */
+    // Cada servicio dice quién lo atiende (dic-2026): sin eso no se guarda. La
+    // excepción es «Guardar sin asignar» (nadie en la cola ni en los servicios):
+    // recibir al paciente o quitar a quien se puso por error sigue valiendo.
+    if (conServicios && !nadieEscogido) {
+      const falta = faltaAtendiente(serviciosVisita, atendientes);
+      if (falta) {
+        toast.error(falta);
+        return;
+      }
+    }
     if (!cola.length && !confirm('Vas a dejar la cita sin nadie asignado. ¿Continuar?')) return;
     /**
      * Y si al guardar FALTA un doctor que ya estaba en la cola, se pregunta
@@ -572,6 +632,8 @@ export default function AssignAttentionModal({
         ),
         // El servicio de la cita, tal como quede aquí (vacío = quitarlo).
         serviceItem: servicio?._id || null,
+        // Quién atiende cada servicio (dic-2026).
+        ...(conServicios && !nadieEscogido ? { serviceAttendants: atendientesParaEnviar(serviciosVisita, atendientes) } : {}),
         observation: observacion.trim(),
         reason: motivo.trim(),
         // Solo se mandan si este rol puede fijarlos: así una asignación hecha por
@@ -745,11 +807,40 @@ export default function AssignAttentionModal({
           </p>
         </div>
 
+        {/* QUIÉN ATIENDE CADA SERVICIO (dic-2026): obligatorio; los doctores de
+            la cola salen de aquí. */}
+        {conServicios && (
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1.5">
+              ¿Quién atiende cada servicio?
+            </label>
+            <ServiceAttendantsPicker
+              servicios={serviciosVisita}
+              value={atendientes}
+              onChange={setAtendientes}
+              doctors={doctors}
+              nombreDe={(id) => {
+                const t = (apt?.turns || []).find((x) => String(x.user?._id || x.user) === String(id));
+                return t?.user?.name || '';
+              }}
+              bloqueados={bloqueadosPorServicio}
+            />
+            <p className="text-[11px] text-slate-400 mt-1">
+              Un doctor con varios servicios pasa una sola vez. Los enfermeros se añaden abajo, como siempre.
+            </p>
+          </div>
+        )}
+
         {/* Cola de atención: doctores y enfermería, mezclados y en orden */}
         <div>
           <label className="block text-sm font-medium text-slate-700 mb-1.5">
             Por quién pasa, en orden
           </label>
+          {conServicios && (
+            <p className="text-[11px] text-slate-400 -mt-1 mb-1.5">
+              Los doctores salen de los servicios de arriba; aquí se ordenan y se añaden los enfermeros.
+            </p>
+          )}
 
           {cola.length === 0 && (
             <p className="text-xs text-slate-400 italic mb-2">
@@ -809,10 +900,13 @@ export default function AssignAttentionModal({
                       className="p-1 text-slate-400 hover:text-emerald-600 bg-transparent border-none cursor-pointer disabled:opacity-30">
                       <HiOutlineArrowDown className="w-4 h-4" />
                     </button>
-                    <button type="button" title="Quitar" onClick={() => quitar(idx)}
-                      className="p-1 text-slate-400 hover:text-red-600 bg-transparent border-none cursor-pointer">
-                      <HiOutlineTrash className="w-4 h-4" />
-                    </button>
+                    {/* El doctor se quita desde su servicio (dic-2026). */}
+                    {(esEnf || !conServicios) && (
+                      <button type="button" title="Quitar" onClick={() => quitar(idx)}
+                        className="p-1 text-slate-400 hover:text-red-600 bg-transparent border-none cursor-pointer">
+                        <HiOutlineTrash className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
 
                   {/* Quién y qué, solo en los pasos de enfermería: al doctor se
@@ -1267,17 +1361,21 @@ export default function AssignAttentionModal({
                 bajar el desplegable que en escribir el apellido. Se queda vacío
                 después de elegir —es un «añadir a la cola», no un valor— y por
                 eso el `value` va fijo en ''. */}
-            <div className="flex-1 min-w-0">
-              <SearchableSelect
-                options={disponibles}
-                value=""
-                onChange={(v) => v && agregarDoctor(v)}
-                getLabel={doctorOptionLabel}
-                getSearchText={(d) => `${d.name || ''} ${d.specialty || ''} ${doctorOptionLabel(d)}`}
-                placeholder="+ Añadir doctor…"
-                searchPlaceholder="Buscar por nombre o especialidad…"
-              />
-            </div>
+            {/* Con servicios, los doctores se escogen en cada servicio (dic-2026);
+                solo una cita sin servicio los añade aquí. */}
+            {!conServicios && (
+              <div className="flex-1 min-w-0">
+                <SearchableSelect
+                  options={disponibles}
+                  value=""
+                  onChange={(v) => v && agregarDoctor(v)}
+                  getLabel={doctorOptionLabel}
+                  getSearchText={(d) => `${d.name || ''} ${d.specialty || ''} ${doctorOptionLabel(d)}`}
+                  placeholder="+ Añadir doctor…"
+                  searchPlaceholder="Buscar por nombre o especialidad…"
+                />
+              </div>
+            )}
             <button
               type="button"
               onClick={agregarEnfermeria}

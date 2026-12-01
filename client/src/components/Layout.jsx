@@ -225,6 +225,7 @@ const MENU_GROUPS = [
       { path: '/call-center-config', label: 'Config. Call Center', roles: ['admin', 'marketing'] },
       { path: '/reports', label: 'Reportes de Atención', roles: ['admin', 'marketing'] },
       { path: '/doctor-times', label: 'Tiempos de Doctores', roles: ['admin', 'marketing', 'call_center'] },
+      { path: '/doctor-services', label: 'Métricas por Doctor', roles: ['admin', 'contabilidad', 'marketing'] },
     ],
   },
   {

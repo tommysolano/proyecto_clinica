@@ -1442,6 +1442,12 @@ async function crearCita(req, res) {
     // sincronizados con los turnos, como en cualquier otra cita.
     if (pasos.length) {
       asignarTurnos(appointment, { pasos, por: req.user._id });
+      // Con UN solo doctor escogido al agendar, todos los servicios son suyos
+      // (dic-2026). Con varios, se decide al asignar la atención.
+      const doctoresAlAgendar = pasos.filter((p) => p.kind === 'doctor' && p.user);
+      if (doctoresAlAgendar.length === 1) {
+        require('../utils/serviceAttendants').asignarTodoA(appointment, doctoresAlAgendar[0].user, { por: req.user._id });
+      }
       await appointment.save();
     }
 
@@ -2071,6 +2077,12 @@ exports.updateAppointment = async (req, res) => {
         { path: 'doctor', select: POPULATE_DOCTOR },
         { path: 'turns.user', select: POPULATE_DOCTOR },
       ]);
+    }
+
+    // Un servicio quitado de la cita no puede dejar colgado quién lo atendía (dic-2026).
+    if ((update.additionalServices !== undefined || update.serviceItem !== undefined)
+      && require('../utils/serviceAttendants').podarAtendientes(appointment)) {
+      await appointment.save();
     }
 
     /**
@@ -3417,6 +3429,65 @@ exports.updateServiceAndValue = async (req, res) => {
     if (podarSinCobro(apt)) cambio = true;
 
     /**
+     * QUIÉN ATIENDE CADA SERVICIO (dic-2026). Un servicio añadido a una cita cuya
+     * atención ya se repartió tiene que decir quién lo atiende (pedido de la
+     * clínica: «si se añade un servicio durante la consulta, se debe asignar al
+     * doctor»). Si ese doctor no tenía turno en la cita, se le abre: pendiente si
+     * la atención sigue en curso, o ya cerrado si la cita terminó.
+     */
+    {
+      const SA = require('../utils/serviceAttendants');
+      const yaRepartida = (apt.serviceAttendants || []).length > 0;
+      if (SA.podarAtendientes(apt)) cambio = true;
+      const servicios = SA.serviciosDeLaVisita(apt);
+      if (Array.isArray(req.body.serviceAttendants)) {
+        const nuevos = SA.normalizarAtendientes(req.body.serviceAttendants);
+        const actuales = SA.normalizarAtendientes(apt.serviceAttendants || []);
+        const lista = servicios
+          .map((s) => nuevos.find((a) => a.serviceItem === s.id) || actuales.find((a) => a.serviceItem === s.id))
+          .filter(Boolean);
+        const conLinea = servicios.filter((s) => lista.some((a) => a.serviceItem === s.id));
+        const error = SA.validarAtendientes(apt, conLinea, lista);
+        if (error) return res.status(400).json({ message: error });
+        const nuevosDoctores = SA.doctoresDeAtendientes(lista);
+        if (nuevosDoctores.length) {
+          const errorPersonal = await validarPersonalDeLaSede(nuevosDoctores, apt.clinic);
+          if (errorPersonal) return res.status(400).json({ message: errorPersonal });
+        }
+        SA.fijarAtendientes(apt, servicios, lista, { por: req.user._id });
+        cambio = true;
+      }
+      if (yaRepartida) {
+        const faltan = SA.serviciosSinAtendiente(apt);
+        if (faltan.length) {
+          return res.status(400).json({
+            message: `Indica quién atiende ${faltan.map((s) => `«${s.name || 'el servicio'}»`).join(', ')}: un doctor o enfermería`,
+          });
+        }
+      }
+      const enTurnos = new Set((apt.turns || []).filter((t) => t.kind === 'doctor' && t.user).map((t) => String(t.user)));
+      const sinTurno = SA.doctoresDeAtendientes(apt.serviceAttendants || []).filter((d) => !enTurnos.has(d));
+      if (sinTurno.length) {
+        const terminada = consultationDone(apt) || turnosTerminados(apt);
+        let orden = (apt.turns || []).reduce((m, t) => Math.max(m, t.order || 0), -1);
+        apt.turns = [
+          ...(apt.turns || []),
+          ...sinTurno.map((user) => ({
+            kind: 'doctor',
+            user,
+            status: terminada ? 'completado' : 'pendiente',
+            order: (orden += 1),
+            assignedAt: new Date(),
+            assignedBy: req.user._id,
+            ...(terminada ? { completedAt: new Date() } : {}),
+          })),
+        ];
+        sincronizarEspejo(apt);
+        cambio = true;
+      }
+    }
+
+    /**
      * CORREGIR QUIÉN ATENDIÓ, en una cita que ya está cerrada.
      *
      * Llega `attendedDoctor` con el id del doctor que de verdad vio al paciente.
@@ -3460,6 +3531,8 @@ exports.updateServiceAndValue = async (req, res) => {
       if (turnoAtendido) {
         // Ya había doctor anotado: se cambia y queda la huella de quién corrigió.
         if (String(turnoAtendido.user) !== nuevo) {
+          // Sus servicios pasan al doctor correcto (dic-2026).
+          require('../utils/serviceAttendants').reemplazarDoctor(apt, turnoAtendido.user, nuevo, { por: req.user._id });
           turnoAtendido.user = nuevo;
           turnoAtendido.assignedAt = new Date();
           turnoAtendido.assignedBy = req.user._id;
@@ -3485,6 +3558,8 @@ exports.updateServiceAndValue = async (req, res) => {
             completedAt: new Date(),
           },
         ];
+        // Los servicios que no decían quién los atendió son de él (dic-2026).
+        require('../utils/serviceAttendants').asignarTodoA(apt, nuevo, { por: req.user._id, soloLosQueFaltan: true });
         cambio = true;
       }
 
@@ -3739,6 +3814,62 @@ exports.assignDoctor = async (req, res) => {
       // `serviceName` es el snapshot que leen la lista, los reportes y el
       // recordatorio de WhatsApp sin populate: los dos se cambian juntos.
       apt.serviceName = svc?.name || '';
+    }
+
+    /**
+     * QUIÉN ATIENDE CADA SERVICIO (dic-2026, ver utils/serviceAttendants.js).
+     *
+     * La pantalla manda, por cada servicio de la visita, su doctor (o varios) o
+     * «enfermería». Los turnos de doctor salen de ahí: el doctor de un servicio
+     * que no venga en la cola se añade, y un doctor de la cola que no atiende
+     * ningún servicio se rechaza (no habría a qué atribuirle la atención).
+     *
+     * Sin la lista (odontología que se asigna sola, pantallas viejas) y con UN
+     * solo doctor, todos los servicios son de él. Con varios doctores y sin lista
+     * no se adivina: se pide.
+     */
+    {
+      const SA = require('../utils/serviceAttendants');
+      const servicios = SA.serviciosDeLaVisita(apt);
+      let lista = null;
+      if (Array.isArray(req.body.serviceAttendants) && req.role !== 'odontologia' && req.role !== 'odontologia_neurofocal') {
+        lista = SA.normalizarAtendientes(req.body.serviceAttendants);
+      } else if (doctores.length === 1 && servicios.length) {
+        lista = servicios.map((s) => ({ serviceItem: s.id, kind: 'doctor', doctors: [String(doctores[0])] }));
+        // Lo que ya atendía otro doctor que cerró su turno se conserva.
+        const cerrados = SA.doctoresCompletados(apt);
+        for (const previo of SA.normalizarAtendientes(apt.serviceAttendants || [])) {
+          const enLista = lista.find((a) => a.serviceItem === previo.serviceItem);
+          const suyos = previo.doctors.filter((d) => cerrados.has(d));
+          if (enLista && suyos.length) enLista.doctors = [...new Set([...suyos, ...enLista.doctors])];
+        }
+      } else if (doctores.length > 1 && servicios.length) {
+        return res.status(400).json({ message: 'Indica qué servicio atiende cada doctor' });
+      }
+      if (lista) {
+        const error = SA.validarAtendientes(apt, servicios, lista);
+        if (error) return res.status(400).json({ message: error });
+        const cerrados = SA.doctoresCompletados(apt);
+        const deServicios = SA.doctoresDeAtendientes(lista);
+        if (servicios.length) {
+          const sobran = doctores.filter((d) => !deServicios.includes(String(d)));
+          if (sobran.length) {
+            return res.status(400).json({
+              message: 'Cada doctor de la cola tiene que atender al menos un servicio de la cita',
+            });
+          }
+        }
+        // El doctor de un servicio que no estaba en la cola entra al final de ella.
+        const faltan = deServicios.filter((d) => !doctores.map(String).includes(d) && !cerrados.has(d));
+        if (faltan.length) {
+          const errorFaltan = await validarPersonalDeLaSede(faltan, apt.clinic);
+          if (errorFaltan) return res.status(400).json({ message: errorFaltan });
+          pasos = [...pasos, ...faltan.map((user) => ({ kind: 'doctor', user }))];
+        }
+        SA.fijarAtendientes(apt, servicios, lista, { por: req.user._id });
+      } else {
+        SA.podarAtendientes(apt);
+      }
     }
 
     /**
@@ -4720,6 +4851,7 @@ exports.exportAppointments = async (req, res) => {
       .populate('clinic', 'name nombreComercial')
       .populate('doctor', 'name')
       .populate('turns.user', 'name')
+      .populate('serviceAttendants.doctors', 'name')
       .populate('serviceItem', 'name')
       //  es a QUIEN SE ACREDITA la cita y  quien la
       // escribió, cuando no son la misma persona (el call center trabaja en

@@ -113,6 +113,16 @@ async function crearCitaAtencionInmediata({
     por: user._id,
   });
   if (apt.turns[0] && !paraLaBandeja) apt.turns[0].startedAt = ahora;
+  // QUIÉN ATIENDE EL SERVICIO (dic-2026): en la atención sin cita, el doctor que
+  // escribió el seguimiento; si fue enfermería, enfermería.
+  if (serviceItem) {
+    const SA = require('./serviceAttendants');
+    if (esEnfermeria) {
+      SA.fijarAtendientes(apt, SA.serviciosDeLaVisita(apt), [{ serviceItem: String(serviceItem), kind: 'enfermeria', doctors: [] }], { por: user._id });
+    } else {
+      SA.asignarTodoA(apt, user._id, { por: user._id });
+    }
+  }
 
   if (estado === 'cerrada') {
     // Ya atendió: el turno se cierra aquí mismo, con su seguimiento colgado, y

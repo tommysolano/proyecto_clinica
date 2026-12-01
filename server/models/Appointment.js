@@ -34,6 +34,30 @@ const appointmentExtraServiceSchema = new mongoose.Schema(
   { _id: false }
 );
 
+/**
+ * QUIÉN ATIENDE CADA SERVICIO de la visita (dic-2026).
+ *
+ * Antes los doctores entraban a la cita como turnos sin decir qué servicio hacía
+ * cada uno: con dos doctores, la cita entera contaba para los dos y no había
+ * métricas individuales. Ahora cada servicio (el principal y los adicionales)
+ * dice quién lo atiende: uno o VARIOS doctores, o enfermería.
+ *
+ * Los turnos de doctor se derivan de aquí (un turno por doctor, aunque tenga
+ * varios servicios). Lo escribe SOLO `utils/serviceAttendants.js`. Las citas
+ * anteriores no lo tienen: los reportes siguen con la regla de siempre.
+ */
+const serviceAttendantSchema = new mongoose.Schema(
+  {
+    serviceItem: { type: mongoose.Schema.Types.ObjectId, ref: 'AppointmentServiceItem', required: true },
+    name: { type: String, trim: true, default: '' },
+    kind: { type: String, enum: ['doctor', 'enfermeria'], required: true },
+    doctors: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }], default: [] },
+    assignedAt: { type: Date, default: Date.now },
+    assignedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  },
+  { _id: false }
+);
+
 // Registro de cada reagendamiento (quien, cuando, fecha/horario anterior y razón).
 const rescheduleEntrySchema = new mongoose.Schema(
   {
@@ -508,6 +532,8 @@ const appointmentSchema = new mongoose.Schema(
      * de las partes dijeran cosas distintas, y en dinero eso no se puede.
      */
     additionalServices: { type: [appointmentExtraServiceSchema], default: [] },
+    // Quién atiende cada servicio (dic-2026). Ver `serviceAttendantSchema`.
+    serviceAttendants: { type: [serviceAttendantSchema], default: [] },
     /**
      * CANJE / CORTESÍA DE UN SOLO SERVICIO (oct-2026). En una visita con varios
      * servicios puede que uno se cobre y otro no («la consulta se paga, el

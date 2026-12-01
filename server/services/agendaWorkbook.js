@@ -138,6 +138,21 @@ function agendadaPor(a) {
   return escribio && escribio !== acreditada ? acreditada + ' (escribió ' + escribio + ')' : acreditada;
 }
 
+/**
+ * QUIÉN ATENDIÓ CADA SERVICIO (dic-2026): «ECO 360: Dr. Pérez + Dra. Ruiz · SUERO:
+ * Enfermería». Vacío en las citas anteriores, que no lo guardaban.
+ */
+function quienAtiendeCadaServicio(a) {
+  return (a.serviceAttendants || [])
+    .map((s) => {
+      const quien = s.kind === 'enfermeria'
+        ? 'Enfermería'
+        : (s.doctors || []).map((d) => (nombreDePersona(d) ? `Dr. ${nombreDePersona(d)}` : '')).filter(Boolean).join(' + ');
+      return `${s.name || 'Servicio'}: ${quien || '—'}`;
+    })
+    .join(' · ');
+}
+
 /** El servicio de la cita: el del catálogo de agenda y, si no, los del inventario. */
 function servicioDeLaCita(a) {
   if (a.serviceItem?.name || a.serviceName) return a.serviceItem?.name || a.serviceName;
@@ -156,6 +171,7 @@ const COLUMNAS = [
   { header: 'Sucursal', key: 'sucursal', width: 18 },
   { header: 'Servicio', key: 'servicio', width: 26, wrap: true },
   { header: 'Quién atiende', key: 'atiende', width: 26, wrap: true },
+  { header: 'Por servicio', key: 'porServicio', width: 34, wrap: true },
   { header: 'Estado', key: 'estado', width: 13, align: 'center' },
   { header: 'Motivo', key: 'motivo', width: 34, wrap: true },
   { header: 'Valor', key: 'valor', width: 12, numFmt: '"$"#,##0.00', align: 'right' },
@@ -290,6 +306,7 @@ function hojaDeCitas(wb, citas, meta, opciones) {
       sucursal: nombreDeSede(a.clinic),
       servicio: servicioDeLaCita(a),
       atiende: quienAtiende(a, opciones),
+      porServicio: quienAtiendeCadaServicio(a),
       estado: estado.texto,
       motivo: a.reason || '',
       valor: Number(valorDeCita(a) ?? 0),

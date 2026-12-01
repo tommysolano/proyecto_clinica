@@ -489,4 +489,6 @@ module.exports = {
   paquetesDelPaciente,
   sucursalesDeLaEmpresa,
   productosDeCitas,
+  // Para el valor atendido de las métricas (dic-2026, utils/valorAtendido).
+  clasificarUsos,
 };
