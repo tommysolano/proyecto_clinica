@@ -150,6 +150,8 @@ function CobrarRecetaComoVenta({ followUps, onCobrar }) {
         product: it.product?._id || it.product || null,
         quantity: Number(it.quantity) > 0 ? Number(it.quantity) : 1,
         name: it.name,
+        // Seguimiento de la receta: la venta queda enlazada al doctor que recetó (nov-2026).
+        followUp: fu._id || null,
       });
     }
   }

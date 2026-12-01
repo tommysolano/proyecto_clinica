@@ -197,8 +197,27 @@ async function seriesDisponibles(clinicId, config) {
   return [...porEstab.values()].sort((a, b) => a.estab.localeCompare(b.estab));
 }
 
+const MSG_HABILITADO_SIN_PUNTO =
+  'Estás habilitado para facturar electrónicamente pero no tienes un punto de emisión asignado. '
+  + 'No puedes abrir caja ni cobrar hasta que el administrador te asigne uno en Configuración SRI → Puntos de emisión.';
+
+/**
+ * HABILITADO PARA FACTURAR PERO SIN PUNTO (nov-2026). Quien tiene la facturación activada
+ * (`User.canBill`, la enciende el super admin) y no tiene un punto de emisión activo en la
+ * empresa NO abre caja ni cobra: sin punto su venta no sale con su serie ni cae en su caja.
+ * Antes pasaba sin aviso (sin punto no se exigía caja abierta) y cobraba fuera de toda caja.
+ * Devuelve el punto (o null si el usuario no está habilitado y no tiene punto).
+ */
+async function assertHabilitadoConPunto(clinicId, user) {
+  const punto = await puntoDelUsuario(clinicId, user?._id);
+  if (!punto && user?.canBill) throw httpError(400, MSG_HABILITADO_SIN_PUNTO, 'HABILITADO_SIN_PUNTO');
+  return punto;
+}
+
 module.exports = {
   MSG_SIN_PUNTO,
+  MSG_HABILITADO_SIN_PUNTO,
+  assertHabilitadoConPunto,
   MSG_CAJA_CERRADA,
   cajaAbiertaDelUsuario,
   filtroCajaAbierta,

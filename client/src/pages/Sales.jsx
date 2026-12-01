@@ -152,6 +152,8 @@ const priceListOf = (product) => (
  * y se desglosa por dentro; sin él, el IVA se suma encima.
  */
 const r2 = (n) => +Number(n || 0).toFixed(2);
+// Opción explícita «No aplica» del campo obligatorio «Recomendado por» (nov-2026).
+const RECOMENDADO_NO_APLICA = 'NO_APLICA';
 /**
  * DESCUENTO DE LA LÍNEA: por defecto el del PRODUCTO (inventario). Desde el 29-10-2026 el
  * cajero lo puede cambiar al cobrar (`manualDiscount`); si lo cambia, la venta exige el motivo.
@@ -321,6 +323,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
   // Quien factura electrónicamente (tiene punto) no cobra ni factura con la caja cerrada.
   const cajaCerrada = !!miPunto.punto && miPunto.cajaAbierta === false;
   const MSG_CAJA_CERRADA = 'No puedes facturar hasta tener la caja abierta. Abre tu caja en Caja (Apertura/Cierre).';
+  const MSG_SIN_PUNTO_HABILITADO = 'Estás habilitado para facturar electrónicamente pero no tienes un punto de emisión asignado. Pide al administrador que te asigne uno en Configuración SRI → Puntos de emisión.';
   const serieTexto = miPunto.punto
     ? `${miPunto.punto.establecimiento}-${miPunto.punto.codigo}${miPunto.punto.nombre ? ` (${miPunto.punto.nombre})` : ''}`
     : '';
@@ -389,6 +392,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
     creditTerm: 30,    // plazo en días de la parte a crédito ('CUSTOM' = fecha exacta)
     dueDate: '',
     recommendedBy: '',
+    recetaFollowUp: '',
     notes: '',
     discountReason: '', // motivo del descuento / comentario del cobro (uno por venta)
     // CITA que se está cobrando (deep-link desde la agenda, «Cobrar cita»).
@@ -561,6 +565,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
       creditTerm: 30,
       dueDate: '',
       recommendedBy: '',
+      recetaFollowUp: '',
       notes: '',
       discountReason: '',
       appointment: null,
@@ -1048,7 +1053,9 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
         }
       }
     }
-    setForm((f) => ({ ...f, items: lineas }));
+    // Receta cobrada desde la cita: la venta queda enlazada al seguimiento (doctor que recetó).
+    const fuReceta = modoReceta ? itemsIniciales.find((it) => it.followUp)?.followUp : null;
+    setForm((f) => ({ ...f, items: lineas, ...(fuReceta ? { recetaFollowUp: String(fuReceta) } : {}) }));
     setNoPrecargados(faltan);
     setYaPrepagados(cubiertos);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1113,6 +1120,80 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
       .catch(() => { if (vivo) setSaldoAFavor(0); });
     return () => { vivo = false; };
   }, [modalOpen, pacienteVenta]);
+
+  /**
+   * RECETAS DEL PACIENTE (nov-2026). El paciente vuelve días después a comprar lo que le
+   * recetó el doctor: mostrador no busca la cita vieja. Aquí salen sus recetas aún no
+   * cobradas (GET /sales/recetas-pendientes) y con un clic se cargan sus productos. La venta
+   * guarda la receta (doctor que recetó → paciente que compró) y la receta ya no vuelve a salir.
+   * Una receta por cobro. Al cobrar la receta desde la cita esto no se muestra (ya va cargada).
+   */
+  const [recetasPaciente, setRecetasPaciente] = useState([]);
+  const [recetaCargada, setRecetaCargada] = useState(null); // { followUp, productos: [ids agregados] }
+  useEffect(() => {
+    setRecetaCargada(null);
+    if (!modalOpen || !pacienteVenta || modoReceta) { setRecetasPaciente([]); return undefined; }
+    let vivo = true;
+    api.get('/sales/recetas-pendientes', { params: { patient: pacienteVenta } })
+      .then((r) => { if (vivo) setRecetasPaciente(Array.isArray(r.data) ? r.data : []); })
+      .catch(() => { if (vivo) setRecetasPaciente([]); });
+    return () => { vivo = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modalOpen, pacienteVenta]);
+
+  /** Línea de venta de un producto del inventario (mismos datos que al agregarlo a mano). */
+  const lineaDeProducto = (product, qty) => {
+    const lista = priceListOf(product);
+    const elegido = activePriceOf(product);
+    return {
+      product: product._id,
+      productName: product.name,
+      category: product.category,
+      unlimited: product.unlimited === true,
+      quantity: qty,
+      unitPrice: elegido.price,
+      priceName: elegido.name,
+      priceList: lista,
+      discountType: product.discountType || '',
+      discountValue: Number(product.discountValue) || 0,
+      taxRate: product.taxRate,
+      taxCategory: product.taxCategory,
+      priceIncludesVat: product.priceIncludesVat,
+      stock: stockVendible(product),
+      composite: esCompuestoFijo(product),
+      treatment: '',
+      prepaid: false,
+      ...extrasDeLinea(product, qty),
+    };
+  };
+
+  const cargarReceta = (rec) => {
+    if (recetaCargada) return toast.error('Ya cargaste una receta en este cobro. Quítala para cargar otra.');
+    const agregados = [];
+    const faltan = [];
+    const nuevas = [];
+    for (const it of rec.items || []) {
+      const product = it.product ? products.find((p) => String(p._id) === String(it.product)) : null;
+      if (!product) { faltan.push(it.name); continue; }
+      const qty = Number(it.quantity) > 0 ? Number(it.quantity) : 1;
+      const yaEsta = form.items.some((x) => String(x.product) === String(product._id))
+        || nuevas.some((x) => String(x.product) === String(product._id));
+      if (yaEsta) continue; // ya estaba en el cobro
+      nuevas.push(lineaDeProducto(product, qty));
+      agregados.push(String(product._id));
+    }
+    setForm((f) => ({ ...f, items: [...f.items, ...nuevas], recetaFollowUp: String(rec.followUp) }));
+    setRecetaCargada({ followUp: String(rec.followUp), productos: agregados });
+    if (faltan.length) toast(`No están en el inventario (agrégalos a mano si los lleva): ${[...new Set(faltan)].join(', ')}`, { icon: '⚠️', duration: 8000 });
+    else toast.success('Receta cargada');
+  };
+
+  const quitarReceta = () => {
+    if (!recetaCargada) return;
+    const quitar = new Set(recetaCargada.productos);
+    setForm((f) => ({ ...f, items: f.items.filter((it) => !quitar.has(String(it.product))), recetaFollowUp: '' }));
+    setRecetaCargada(null);
+  };
   /**
    * ÍTEMS DEL PACIENTE (oct-2026): lo que compró y dejó en la clínica (ya pagado, no se
    * cobra otra vez) y lo que se llevó siendo ítem vinculado de un servicio. Se ofrece en
@@ -1328,6 +1409,8 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    // Habilitado para facturar pero sin punto de emisión: no cobra (también lo rechaza el servidor).
+    if (miPunto.sinPuntoHabilitado) return toast.error(miPunto.mensajeSinPunto || MSG_SIN_PUNTO_HABILITADO, { duration: 9000 });
     if (cajaCerrada) {
       // Puede haberla abierto en otra pestaña con el modal abierto: se vuelve a preguntar.
       const r = await api.get('/puntos-emision/mio').catch(() => null);
@@ -1335,6 +1418,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
       if (!r?.data || r.data.cajaAbierta === false) return toast.error(MSG_CAJA_CERRADA, { duration: 7000 });
     }
     if (form.items.length === 0) return toast.error('Agrega al menos un producto');
+    if (!form.recommendedBy) return toast.error('Indica quién recomendó la venta (comisión) o escoge «No aplica»');
     if (!previewReady) return toast.error(discountPreview.key === discountKey && discountPreview.error ? discountPreview.error : 'Espera a que se calculen los descuentos');
     if (descuentoCambiado && !String(form.discountReason || '').trim()) {
       return toast.error('Escribe el motivo del descuento aplicado');
@@ -1496,7 +1580,8 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
       const res = await api.post('/sales', {
         ...form,
         ...paymentPayload,
-        recommendedBy: form.recommendedBy || null,
+        recommendedBy: form.recommendedBy && form.recommendedBy !== RECOMENDADO_NO_APLICA ? form.recommendedBy : null,
+        recommendedByNoAplica: form.recommendedBy === RECOMENDADO_NO_APLICA,
         warehouse: form.warehouse || null,
         costCenter: form.costCenter || null,
         discountPreview: discountPreview.items.map((item) => item.discount),
@@ -2057,17 +2142,22 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
                 )}
               </div>
               <div>
-                <label className="lbl">{embebido ? 'Compra recomendada por' : 'Recomendado por (comisión)'}</label>
+                {/* OBLIGATORIO (nov-2026): se escoge quién recomendó o «No aplica». Nada viene
+                    marcado: así queda registro explícito de cada venta para las comisiones. */}
+                <label className="lbl">{embebido ? 'Compra recomendada por *' : 'Recomendado por (comisión) *'}</label>
                 <SearchableSelect
-                  options={soloUsuariosActivos(staff, form.recommendedBy)}
+                  options={[{ _id: RECOMENDADO_NO_APLICA, name: 'No aplica' }, ...soloUsuariosActivos(staff, form.recommendedBy)]}
                   value={form.recommendedBy || ''}
                   onChange={(v) => setForm((f) => ({ ...f, recommendedBy: v || '' }))}
                   getLabel={(u) => `${u.name}${u.role ? ` · ${ROLE_LABELS[u.role] || u.role}` : ''}`}
                   getSearchText={(u) => `${u.name || ''} ${ROLE_LABELS[u.role] || u.role || ''}`}
-                  placeholder="— Nadie / No aplica —"
+                  placeholder="— Seleccionar —"
                   searchPlaceholder="Buscar usuario por nombre o cargo…"
-                  allowClear
+                  required
                 />
+                {!form.recommendedBy && (
+                  <p className="text-[11px] text-amber-600 font-semibold mt-1">Obligatorio: escoge quién lo recomendó o «No aplica».</p>
+                )}
                 <p className="text-[11px] text-slate-500 mt-1">
                   {embebido
                     ? 'Usuario que recomendó la compra; quien registra el cobro queda identificado por separado.'
@@ -2078,6 +2168,42 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
             </FormSection>
 
             <FormSection title="Producto / servicio" icon={HiOutlineShoppingCart}>
+            {/* RECETAS DEL PACIENTE (nov-2026): lo que el doctor recetó y aún no se cobró. */}
+            {!modoReceta && recetasPaciente.length > 0 && (
+              <div className="rounded-xl border border-violet-200 bg-violet-50/60 p-3 mb-3 space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <p className="m-0 text-sm font-semibold text-violet-900">Recetas del paciente sin cobrar</p>
+                  {recetaCargada && (
+                    <button type="button" onClick={quitarReceta} className="text-xs text-rose-600 underline bg-transparent border-none cursor-pointer">
+                      Quitar la receta cargada
+                    </button>
+                  )}
+                </div>
+                {recetasPaciente.map((rec) => {
+                  const esta = recetaCargada?.followUp === String(rec.followUp);
+                  return (
+                    <div key={rec.followUp} className={`rounded-lg border bg-white px-3 py-2 flex items-start justify-between gap-3 ${esta ? 'border-violet-500 ring-2 ring-violet-200' : 'border-violet-100'}`}>
+                      <div className="min-w-0 text-xs text-slate-600">
+                        <p className="m-0 text-sm font-semibold text-slate-800">
+                          Receta del {fmtDateTime(rec.fecha).split(' ')[0]}{rec.doctorName ? ` · ${rec.doctorName}` : ''}
+                        </p>
+                        <p className="m-0">
+                          {(rec.items || []).map((it) => `${it.name} × ${it.quantity}${it.product ? '' : ' (no está en inventario)'}`).join(' · ')}
+                        </p>
+                      </div>
+                      {esta ? (
+                        <span className="shrink-0 text-xs font-semibold text-violet-700">✓ Cargada</span>
+                      ) : (
+                        <button type="button" onClick={() => cargarReceta(rec)} disabled={!!recetaCargada}
+                          className="shrink-0 px-3 py-1.5 rounded-lg text-xs font-semibold bg-violet-600 text-white hover:bg-violet-700 border-none cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
+                          Cargar receta
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
             {/* Agregar productos: el buscador manda (es lo que hay que leer para elegir bien) y
                 la cantidad ocupa un ancho fijo pequeño. Anchos con `basis/shrink-0` en vez de
                 `flex-1` + `w-20` sueltos, para que el buscador no se colapse. */}
@@ -2762,6 +2888,11 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
               </div>
             </FormSection>
 
+            {miPunto.sinPuntoHabilitado && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+                <b>No tienes un punto de emisión asignado.</b> {miPunto.mensajeSinPunto || MSG_SIN_PUNTO_HABILITADO}
+              </div>
+            )}
             {cajaCerrada && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
                 <span><b>Tu caja está cerrada.</b> No puedes facturar hasta tener la caja abierta.</span>

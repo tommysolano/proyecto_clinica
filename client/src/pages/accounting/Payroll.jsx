@@ -6,7 +6,7 @@ import Field from '../../components/Field';
 import {
   HiOutlinePlus, HiOutlineCalculator, HiOutlineLockClosed, HiOutlineCheck,
   HiOutlineTrash, HiOutlinePencilSquare, HiOutlineBanknotes, HiOutlineEye,
-  HiOutlineLockOpen,
+  HiOutlineLockOpen, HiOutlineEnvelope, HiOutlineArrowDownTray,
 } from 'react-icons/hi2';
 import { fmt, fmtDate, today } from './_utils';
 import NumericInput from '../../components/NumericInput';
@@ -310,6 +310,37 @@ function Row({ label, value, rose }) {
   );
 }
 
+/** Estado del envío del rol de un empleado por correo, con reenviar y descargar el PDF. */
+function EstadoEnvio({ envio, puedeEnviar, onReenviar, onPdf }) {
+  const e = envio || {};
+  const ESTADO = {
+    ENVIADO: ['Enviado', 'text-emerald-700'],
+    PENDIENTE: ['En cola', 'text-amber-600'],
+    ENVIANDO: ['Enviando…', 'text-amber-600'],
+    ERROR: ['No se envió', 'text-rose-600'],
+    CANCELADO: ['Cancelado', 'text-slate-400'],
+    NO_ENVIADO: ['Sin enviar', 'text-slate-400'],
+  }[e.status || 'NO_ENVIADO'] || ['—', 'text-slate-400'];
+  const correo = e.status === 'ENVIADO' ? (e.recipient || e.correo) : e.correo;
+  return (
+    <div className="flex flex-col gap-0.5 min-w-[170px]">
+      <span className={`font-semibold ${ESTADO[1]}`} title={e.error || ''}>
+        {ESTADO[0]}{e.status === 'ENVIADO' && e.sentAt ? ` · ${fmtDate(e.sentAt)}` : ''}
+      </span>
+      <span className={correo ? 'text-slate-500 truncate max-w-[220px]' : 'text-rose-600'}>{correo || 'Sin correo registrado'}</span>
+      {e.status === 'ERROR' && e.error && <span className="text-rose-500">{e.error}</span>}
+      <span className="flex gap-2">
+        <button onClick={onPdf} className="text-sky-700 hover:underline inline-flex items-center gap-0.5"><HiOutlineArrowDownTray className="w-3.5 h-3.5" /> PDF</button>
+        {puedeEnviar && (
+          <button onClick={onReenviar} className="text-emerald-700 hover:underline inline-flex items-center gap-0.5">
+            <HiOutlineEnvelope className="w-3.5 h-3.5" /> {e.status === 'ENVIADO' ? 'Reenviar' : 'Enviar'}
+          </button>
+        )}
+      </span>
+    </div>
+  );
+}
+
 export default function Payroll() {
   const [year, setYear] = useState(new Date().getFullYear());
   const [list, setList] = useState([]);
@@ -325,6 +356,45 @@ export default function Payroll() {
   const [cashBusy, setCashBusy] = useState(false);
   const cashKeyRef = useRef(null); // clave de idempotencia de la intención de pago en efectivo
   const [detailIdx, setDetailIdx] = useState(null); // índice del empleado abierto en detalle
+
+  /**
+   * ROL POR CORREO (nov-2026): al cerrar, cada empleado recibe su rol en PDF por el correo de
+   * facturación, en el correo de su usuario (o el de su ficha). Aquí se ve el estado del envío,
+   * se reenvía y se descarga el PDF.
+   */
+  const [envios, setEnvios] = useState({}); // employeeId → { status, correo, recipient, sentAt, error }
+  const [enviando, setEnviando] = useState(false);
+  const empId = (it) => String(it.employee?._id || it.employee);
+  const cargarEnvios = async (p = selected) => {
+    if (!p || p.status === 'BORRADOR' || p.status === 'ANULADO') { setEnvios({}); return; }
+    try {
+      const r = await api.get(`/payroll/${p._id}/emails`);
+      setEnvios(Object.fromEntries((r.data || []).map((e) => [String(e.employee), e])));
+    } catch { setEnvios({}); }
+  };
+  useEffect(() => {
+    cargarEnvios();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected?._id, selected?.status]);
+  const enviarRoles = async (employees = null) => {
+    setEnviando(true);
+    try {
+      const r = await api.post(`/payroll/${selected._id}/send-emails`, employees ? { employees } : {});
+      setEnvios(Object.fromEntries((r.data?.envios || []).map((e) => [String(e.employee), e])));
+      toast.success(`${r.data?.encolados || 0} rol(es) en cola: se envían en el próximo minuto`);
+      setTimeout(() => cargarEnvios(), 70000);
+    } catch (e) { toast.error(e.response?.data?.message || 'No se pudo enviar'); }
+    finally { setEnviando(false); }
+  };
+  const descargarRol = async (it) => {
+    try {
+      const res = await api.get(`/payroll/${selected._id}/employees/${empId(it)}/pdf`, { responseType: 'blob' });
+      const url = URL.createObjectURL(res.data);
+      const a = document.createElement('a');
+      a.href = url; a.download = `rol_${selected.period || ''}_${String(it.employeeName || 'empleado').replace(/\s+/g, '_')}.pdf`; a.click();
+      URL.revokeObjectURL(url);
+    } catch { toast.error('No se pudo generar el PDF'); }
+  };
 
   const load = async () => {
     try { const r = await api.get('/payroll', { params: { year } }); setList(r.data || []); }
@@ -513,6 +583,13 @@ export default function Payroll() {
                     <HiOutlineEye className="w-4 h-4" /> Ver asiento
                   </button>
                 )}
+                {(selected.status === 'CERRADO' || selected.status === 'PAGADO') && selected.items.length > 0 && (
+                  <button onClick={() => { if (window.confirm('¿Enviar (o reenviar) a TODOS los empleados su rol por correo?')) enviarRoles(); }} disabled={enviando}
+                    className="px-3 py-1.5 bg-white border border-slate-300 text-slate-700 rounded-lg text-sm flex items-center gap-1 disabled:opacity-60"
+                    title="Por el correo de facturación, al correo con el que cada empleado se registró">
+                    <HiOutlineEnvelope className="w-4 h-4" /> {enviando ? 'Enviando…' : 'Enviar roles por correo'}
+                  </button>
+                )}
                 {selected.status !== 'BORRADOR' && !selected.journalEntry && !(selected.payments || []).some((payment) => payment.journalEntry) && (
                   <span className="text-xs text-amber-700">Asiento sin vínculo directo con este rol</span>
                 )}
@@ -549,6 +626,7 @@ export default function Payroll() {
                   <th className="px-2 py-2 text-right">Ingresos</th>
                   <th className="px-2 py-2 text-right">Egresos</th>
                   <th className="px-2 py-2 text-right">Neto</th>
+                  {selected.status !== 'BORRADOR' && <th className="px-2 py-2 text-left">Rol por correo</th>}
                   <th className="px-2 py-2"></th>
                 </tr></thead>
                 <tbody>
@@ -560,6 +638,16 @@ export default function Payroll() {
                       <td className="px-2 py-2 text-right font-mono text-emerald-700">{fmt(it.totalIngresos)}</td>
                       <td className="px-2 py-2 text-right font-mono text-rose-600">{fmt(it.totalEgresos)}</td>
                       <td className="px-2 py-2 text-right font-mono font-semibold">${fmt(it.netoPagar)}</td>
+                      {selected.status !== 'BORRADOR' && (
+                        <td className="px-2 py-2 text-xs" onClick={(e) => e.stopPropagation()}>
+                          <EstadoEnvio
+                            envio={envios[empId(it)]}
+                            puedeEnviar={selected.status === 'CERRADO' || selected.status === 'PAGADO'}
+                            onReenviar={() => enviarRoles([empId(it)])}
+                            onPdf={() => descargarRol(it)}
+                          />
+                        </td>
+                      )}
                       <td className="px-2 py-2 text-right">
                         <button onClick={(e) => { e.stopPropagation(); setDetailIdx(i); }} className="text-emerald-700 hover:underline text-xs inline-flex items-center gap-1">
                           {editable ? <><HiOutlinePencilSquare className="w-4 h-4" /> Editar</> : 'Ver'}
@@ -567,7 +655,7 @@ export default function Payroll() {
                       </td>
                     </tr>
                   ))}
-                  {!selected.items.length && <tr><td colSpan={7} className="px-2 py-6 text-center text-slate-400 text-sm">El rol no tiene empleados. Verifica que existan empleados activos con fecha de ingreso anterior al período.</td></tr>}
+                  {!selected.items.length && <tr><td colSpan={8}className="px-2 py-6 text-center text-slate-400 text-sm">El rol no tiene empleados. Verifica que existan empleados activos con fecha de ingreso anterior al período.</td></tr>}
                 </tbody>
               </table>
             </div>
@@ -598,6 +686,7 @@ export default function Payroll() {
           <div className="space-y-3">
             <p className="text-sm text-slate-600">
               Se generará el asiento de gastos, provisiones y pasivos, y se abrirá la <b>obligación por el neto</b> (${fmt(selected?.totalNeto)}) para el flujo de caja. El rol ya no podrá editarse.
+              {' '}Al cerrar, <b>cada empleado recibe su rol en PDF por correo</b> (el correo de facturación, al correo con el que se registró).
             </p>
             <Field label="Fecha contable" required hint="Devengo del gasto. Por defecto, el último día del período.">
               <DateInput value={closeModal.accountingDate} onChange={(e) => setCloseModal({ ...closeModal, accountingDate: e.target.value })} className="w-full border border-slate-200 rounded-xl px-3.5 py-2.5" />

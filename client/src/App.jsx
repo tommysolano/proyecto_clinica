@@ -117,6 +117,7 @@ const CashBox = pagina(() => import('./pages/accounting/CashBox'));
 const CashierCollections = pagina(() => import('./pages/accounting/CashierCollections'));
 const Reconciliations = pagina(() => import('./pages/accounting/Reconciliations'));
 const Suppliers = pagina(() => import('./pages/accounting/Suppliers'));
+const ProveedorFicha = pagina(() => import('./pages/accounting/ProveedorFicha'));
 const Payments = pagina(() => import('./pages/accounting/Payments'));
 const PurchaseInvoices = pagina(() => import('./pages/accounting/PurchaseInvoices'));
 const RetentionRules = pagina(() => import('./pages/accounting/RetentionRules'));
@@ -155,6 +156,10 @@ const AccountMapping = pagina(() => import('./pages/accounting/AccountMapping'))
 const PeriodBalances = pagina(() => import('./pages/accounting/PeriodBalances'));
 const Budgets = pagina(() => import('./pages/accounting/Budgets'));
 const Receivables = pagina(() => import('./pages/accounting/Receivables'));
+// Cuentas por cobrar / por pagar con estado de cuenta en PDF (nov-2026, pedido del contador).
+const CarteraContraparte = pagina(() => import('./pages/accounting/CarteraContraparte'));
+const CuentasPorCobrar = () => <CarteraContraparte side="AR" />;
+const CuentasPorPagar = () => <CarteraContraparte side="AP" />;
 const DeferredIncome = pagina(() => import('./pages/accounting/DeferredIncome'));
 const RetentionVouchers = pagina(() => import('./pages/accounting/RetentionVouchers'));
 const AccountingHealth = pagina(() => import('./pages/accounting/AccountingHealth'));
@@ -708,8 +713,11 @@ function AppRoutes() {
                   ['cash-closing', CashClosing],
                   ['reconciliations', Reconciliations],
                   ['suppliers', Suppliers],
+                  ['suppliers/:id', ProveedorFicha],
                   ['payments', Payments],
                   ['cartera', Receivables],
+                  ['cuentas-por-cobrar', CuentasPorCobrar],
+                  ['cuentas-por-pagar', CuentasPorPagar],
                   ['deferred-income', DeferredIncome],
                   ['purchases', PurchaseInvoices],
                   ['credit-debit-notes', CreditDebitNotes],

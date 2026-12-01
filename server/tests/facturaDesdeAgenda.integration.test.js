@@ -5,6 +5,8 @@
  * ya están cobradas. Sin el permiso, no se puede enlazar una venta a una cita.
  */
 const test = require('node:test');
+const PuntoEmision = require('../models/PuntoEmision');
+const CashClosing = require('../models/CashClosing');
 const assert = require('node:assert/strict');
 const H = require('./_integrationHelpers');
 
@@ -28,6 +30,10 @@ async function seed() {
     name: 'Carla', email: 'carla@t.com', password: 'secreto123',
     clinics: [{ clinic: clinicId, role: 'cajero' }],
   });
+  // Habilitado para facturar (canBill) = tiene punto de emisión y caja abierta (nov-2026:
+  // sin punto no cobra). Así opera en producción quien cobra desde la agenda.
+  const puntoCajero = await PuntoEmision.create({ clinic: clinicId, establecimiento: '001', codigo: '009', usuario: cajero._id });
+  await CashClosing.create({ clinic: clinicId, date: new Date(), openedAt: new Date(), openedBy: cajero._id, puntoEmision: puntoCajero._id, status: 'ABIERTA' });
   const patient = await Patient.create({
     clinic: clinicId, firstName: 'Ana', lastName: 'Pérez', cedula: '0102030405', email: 'ana@t.com', phone: '0991112233',
   });

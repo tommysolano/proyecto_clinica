@@ -94,7 +94,10 @@ export default function CashClosing() {
   const open = session.open;
   // Caja por punto de venta: cada usuario abre y cierra la de SU punto.
   const miPunto = session.miPunto || null;
-  const sinPunto = !!session.usaPuntos && !miPunto;
+  // Sin punto: la sucursal trabaja con puntos, o el usuario está habilitado para facturar
+  // electrónicamente (nov-2026). En los dos casos no abre caja.
+  const sinPuntoHabilitado = !!session.sinPuntoHabilitado;
+  const sinPunto = (!!session.usaPuntos && !miPunto) || sinPuntoHabilitado;
   const serie = (p) => (p ? `${p.establecimiento}-${p.codigo}${p.nombre ? ` · ${p.nombre}` : ''}` : '');
   const historial = list.filter((c) => !(open && c._id === open._id) && (c.status !== 'ABIERTA' || c.puntoEmision));
   const conSucursal = branches.canSeeAll && branches.clinics.length > 1;
@@ -148,10 +151,17 @@ export default function CashClosing() {
       </div>
 
       {sinPunto && !open && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
-          Esta sucursal trabaja con cajas por punto de venta y no tienes uno asignado. Pide al administrador que te
-          asigne un punto en Configuración SRI → Puntos de emisión para poder abrir tu caja.
-        </div>
+        sinPuntoHabilitado ? (
+          <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+            <b>Estás habilitado para facturar electrónicamente pero no tienes un punto de emisión asignado.</b>{' '}
+            No puedes abrir caja ni cobrar hasta que el administrador te asigne uno en Configuración SRI → Puntos de emisión.
+          </div>
+        ) : (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+            Esta sucursal trabaja con cajas por punto de venta y no tienes uno asignado. Pide al administrador que te
+            asigne un punto en Configuración SRI → Puntos de emisión para poder abrir tu caja.
+          </div>
+        )
       )}
 
       {/* Estado de la caja actual */}

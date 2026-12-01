@@ -15,7 +15,7 @@ const { calculateSaleLine, summarizeSaleTaxes } = require('../utils/tax');
 const { assertNotPastDocumentDate } = require('../utils/fiscalDocumentDate');
 const { invoiceDate } = require('../utils/dates');
 const { emitToClinic } = require('../realtime');
-const { puntoDelUsuario, assertCajaAbiertaParaFacturar } = require('../services/puntoEmision');
+const { puntoDelUsuario, assertCajaAbiertaParaFacturar, assertHabilitadoConPunto } = require('../services/puntoEmision');
 const { scopedDocuments } = require('../services/scopedDocuments');
 
 /**
@@ -281,6 +281,8 @@ exports.createSale = async (req, res) => {
     } = req.body;
     // Motivo del descuento / comentario del cobro: uno por venta, no por línea.
     const discountReason = String(req.body.discountReason || '').trim().slice(0, 1000);
+    // «No aplica» del campo «Recomendado por» llega como marca, no como usuario.
+    if (req.body.recommendedBy === 'NO_APLICA') { req.body.recommendedBy = null; req.body.recommendedByNoAplica = true; }
 
     if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ message: 'Debe agregar al menos un ítem' });
@@ -357,12 +359,24 @@ exports.createSale = async (req, res) => {
     const clientCity = (req.body.clientCity || 'Guayaquil').trim();
     const clientZone = (req.body.clientZone || '').trim();
 
+    // RECETA COBRADA (nov-2026): la venta se hace con la receta de un seguimiento del paciente.
+    // Queda el doctor que la recetó y deja de ofrecerse en «Recetas del paciente».
+    let recetaCobrada = null;
+    if (req.body.recetaFollowUp) {
+      recetaCobrada = await require('../services/pendientesDelPaciente').recetaParaVenta(patient, req.body.recetaFollowUp);
+      if (!recetaCobrada) {
+        return res.status(400).json({ message: 'La receta escogida no es de este paciente. Vuelve a escogerla.' });
+      }
+    }
+
     {
       const saleWarnings = [];
       // Caja (punto de venta) de quien registra: su cierre de caja cuenta esta venta.
       const puntoVenta = await puntoDelUsuario(req.clinicId, req.user._id);
-      // Quien factura electrónicamente (tiene punto) no cobra con la caja cerrada.
+      // Quien factura electrónicamente (tiene punto) no cobra con la caja cerrada. Y quien está
+      // habilitado para facturar (canBill) pero no tiene punto, no cobra en absoluto (nov-2026).
       try {
+        if (!puntoVenta && req.user?.canBill) await assertHabilitadoConPunto(req.clinicId, req.user);
         await assertCajaAbiertaParaFacturar(req.clinicId, req.user._id, puntoVenta);
       } catch (e) {
         return res.status(e.status || 409).json({ message: e.message, code: e.code });
@@ -885,6 +899,8 @@ exports.createSale = async (req, res) => {
           doctor: req.body.doctor || undefined,
           nurse: req.body.nurse || undefined,
           recommendedBy: req.body.recommendedBy || undefined,
+          recommendedByNoAplica: !req.body.recommendedBy && !!req.body.recommendedByNoAplica,
+          ...(recetaCobrada ? { receta: recetaCobrada } : {}),
           bankAccount: firstTransfer.bankAccount || undefined,
           creditCard: firstCard.creditCard || undefined,
           cardPos: firstCard.cardPos || '',

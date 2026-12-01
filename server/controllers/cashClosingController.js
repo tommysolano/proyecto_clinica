@@ -9,7 +9,7 @@ const { getAccount } = require('../utils/accountMap');
 const { breakdownFromSale } = require('../utils/invoiceTaxBreakdown');
 const { COLUMNAS_FISCALES, fiscalDeVenta } = require('../utils/columnasFiscales');
 const {
-  puntoRequerido, puntoDelUsuario, sucursalUsaPuntos, filtroCajaAbierta,
+  puntoRequerido, puntoDelUsuario, sucursalUsaPuntos, filtroCajaAbierta, assertHabilitadoConPunto,
 } = require('../services/puntoEmision');
 const { clinicsOfCompanySync, ensureCompanyCache, sisterClinicsSync } = require('../utils/companies');
 
@@ -201,7 +201,9 @@ exports.current = async (req, res) => {
       .populate('openedBy', 'name')
       .populate('puntoEmision', PUNTO_FIELDS)
       .sort({ openedAt: -1 });
-    if (!open) return res.json({ open: null, usaPuntos, miPunto });
+    // Habilitado para facturar (canBill) sin punto: la pantalla avisa y no deja abrir (nov-2026).
+    const sinPuntoHabilitado = !miPunto && !!req.user?.canBill && !(await puntoDelUsuario(req.clinicId, req.user._id));
+    if (!open) return res.json({ open: null, usaPuntos, miPunto, sinPuntoHabilitado });
     const now = new Date();
     const live = await resumenSesion(open, now);
     const movementsNet = await cashMovementsNet(open._id);
@@ -216,6 +218,8 @@ exports.current = async (req, res) => {
 exports.open = async (req, res) => {
   try {
     const punto = await puntoRequerido(req.clinicId, req.user._id);
+    // Habilitado para facturar (canBill) y sin punto: no abre caja (nov-2026).
+    if (!punto) await assertHabilitadoConPunto(req.clinicId, req.user);
     // Con punto, una sola caja abierta por punto en TODAS las sucursales de la empresa.
     const existing = await CashClosing.findOne(filtroCajaAbierta(req.clinicId, req.user._id, punto));
     if (existing) return res.status(400).json({ message: 'Ya tienes una caja abierta. Ciérrala antes de abrir otra.' });

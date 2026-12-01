@@ -142,6 +142,8 @@ const MENU_GROUPS = [
     // se construyan las páginas hijas (cobros, vencimientos, anticipos, etc.)
     // se separan en dos grupos.
     key: 'cartera', label: 'CxC / CxP', icon: HiOutlineCurrencyDollar, items: [
+      { path: '/accounting/cuentas-por-cobrar', label: 'Cuentas por cobrar', roles: ['admin', 'contabilidad'] },
+      { path: '/accounting/cuentas-por-pagar', label: 'Cuentas por pagar', roles: ['admin', 'contabilidad'] },
       { path: '/accounting/cartera', label: 'Cartera (Clientes/Proveedores)', roles: ['admin', 'contabilidad'] },
     ],
   },

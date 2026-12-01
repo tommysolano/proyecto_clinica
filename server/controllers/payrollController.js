@@ -1212,6 +1212,13 @@ exports.closePayroll = async (req, res) => {
       return p._id;
     });
     const payroll = await Payroll.findById(payrollId);
+    // ROL POR CORREO (nov-2026): al cerrar, cada empleado recibe su rol por el correo de
+    // facturación. Se encola FUERA de la transacción (el envío lo hace el job) y un fallo
+    // aquí no deshace el cierre. Se reenvía a todos: si el rol se reabrió y se corrigió,
+    // el empleado tiene que recibir la versión nueva.
+    try {
+      await require('../services/payslipEmail').encolarRol(payroll, { userId: req.user._id, reenviar: true });
+    } catch (err) { console.error('[payslipEmail] No se pudo encolar el rol', String(payrollId), err.message); }
     return res.json(await withObligation(payroll, req.clinicId));
   } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
 };
@@ -1286,6 +1293,8 @@ exports.reopenPayroll = async (req, res) => {
       await p.save({ session });
       return p._id;
     });
+    // Lo que aún no salió por correo ya no vale: se cancela (al volver a cerrar se reenvía).
+    await require('../services/payslipEmail').cancelarPendientes(payrollId).catch(() => {});
     const payroll = await Payroll.findById(payrollId);
     res.json(await withObligation(payroll, req.clinicId));
   } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
@@ -1319,9 +1328,51 @@ exports.voidPayroll = async (req, res) => {
       await p.save({ session });
       return p._id;
     });
+    await require('../services/payslipEmail').cancelarPendientes(payrollId).catch(() => {});
     const payroll = await Payroll.findById(payrollId);
     res.json(await withObligation(payroll, req.clinicId));
   } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
+};
+
+// ----- Rol de pagos por correo (nov-2026) -----
+
+/** GET /payroll/:id/emails — estado del envío por empleado y el correo al que iría. */
+exports.payslipEmails = async (req, res) => {
+  try {
+    const p = await Payroll.findOne({ _id: req.params.id, clinic: req.clinicId }).lean();
+    if (!p) return res.status(404).json({ message: 'No encontrado' });
+    res.json(await require('../services/payslipEmail').estadoDeEnvios(p));
+  } catch (e) { res.status(e.status || 500).json({ message: e.message }); }
+};
+
+/**
+ * POST /payroll/:id/send-emails — { employees?: [id] } envía (o reenvía) el rol por correo.
+ * Sin `employees`, a todos los del rol.
+ */
+exports.sendPayslipEmails = async (req, res) => {
+  try {
+    const p = await Payroll.findOne({ _id: req.params.id, clinic: req.clinicId }).lean();
+    if (!p) return res.status(404).json({ message: 'No encontrado' });
+    const employees = Array.isArray(req.body?.employees) && req.body.employees.length ? req.body.employees : null;
+    const svc = require('../services/payslipEmail');
+    const encolados = await svc.encolarRol(p, { employeeIds: employees, userId: req.user._id, reenviar: true });
+    res.json({ encolados, envios: await svc.estadoDeEnvios(p) });
+  } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
+};
+
+/** GET /payroll/:id/employees/:employee/pdf — PDF del rol de un empleado. */
+exports.payslipPdf = async (req, res) => {
+  try {
+    const p = await Payroll.findOne({ _id: req.params.id, clinic: req.clinicId }).lean();
+    if (!p) return res.status(404).json({ message: 'No encontrado' });
+    const pdf = await require('../services/payslipEmail').pdfDelRol(p, req.params.employee);
+    const item = p.items.find((i) => String(i.employee) === String(req.params.employee));
+    const nombre = String(item?.employeeName || 'empleado').normalize('NFD').replace(/[̀-ͯ]/g, '')
+      .replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '');
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="rol_${p.period || ''}_${nombre}.pdf"`);
+    res.send(pdf);
+  } catch (e) { res.status(e.status || 500).json({ message: e.message }); }
 };
 
 /**

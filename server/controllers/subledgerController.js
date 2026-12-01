@@ -164,6 +164,68 @@ exports.statement = async (req, res) => {
   }
 };
 
+// ═════════════════ CARTERA POR CONTRAPARTE Y ESTADO DE CUENTA (PDF) ═════════════════
+
+/**
+ * Cuentas por cobrar / por pagar agrupadas por cliente o proveedor, con sus facturas
+ * pendientes (solo saldos). Ver services/estadoCuenta.
+ */
+exports.cartera = async (req, res) => {
+  try {
+    const { carteraPorContraparte } = require('../services/estadoCuenta');
+    const data = await carteraPorContraparte(req, {
+      side: req.query.side === 'AP' ? 'AP' : 'AR',
+      asOf: corteDe(req),
+      q: req.query.q || '',
+    });
+    res.json(data);
+  } catch (e) {
+    res.status(500).json({ message: 'Error al cargar la cartera', error: e.message });
+  }
+};
+
+/** Fecha de corte: hoy (ahora) o el FIN del día elegido (YYYY-MM-DD, hora Ecuador). */
+function corteDe(req) {
+  const v = String(req.query.asOf || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return new Date();
+  const hoy = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Guayaquil' }).format(new Date());
+  return v === hoy ? new Date() : new Date(`${v}T23:59:59-05:00`);
+}
+
+const { datosEmpresa } = require('../services/datosEmpresa');
+
+/**
+ * PDF «Estado de cuenta» de UN cliente o proveedor: ?side=AR|AP&partyRef=… (o &doc=… para
+ * un consumidor final sin identificar, que es un documento suelto).
+ */
+exports.estadoCuentaPdf = async (req, res) => {
+  try {
+    const side = req.query.side === 'AP' ? 'AP' : 'AR';
+    if (!req.query.partyRef && !req.query.doc) return res.status(400).json({ message: 'Indica el cliente o proveedor' });
+    const mongoose = require('mongoose');
+    const id = req.query.partyRef || req.query.doc;
+    if (!mongoose.isValidObjectId(id)) return res.status(400).json({ message: 'Identificador inválido' });
+    const corte = corteDe(req);
+    const { carteraPorContraparte } = require('../services/estadoCuenta');
+    const { partes } = await carteraPorContraparte(req, {
+      side, asOf: corte,
+      partyRef: req.query.partyRef || null,
+      docId: req.query.partyRef ? null : req.query.doc,
+    });
+    if (!partes.length) return res.status(404).json({ message: 'No tiene saldos pendientes a la fecha de corte' });
+    const parte = partes[0];
+    const empresa = await datosEmpresa(req.clinicId);
+    const nombre = String(parte.partyName || 'cliente').normalize('NFD').replace(/[̀-ͯ]/g, '')
+      .replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 60) || 'cliente';
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="estado_de_cuenta_${nombre}.pdf"`);
+    const { construirEstadoCuentaPdf } = require('../utils/estadoCuentaPdf');
+    construirEstadoCuentaPdf(res, { empresa, parte, side, corte });
+  } catch (e) {
+    if (!res.headersSent) res.status(500).json({ message: 'Error al generar el estado de cuenta', error: e.message });
+  }
+};
+
 // ═══════════════════════════ EXCEL ═══════════════════════════
 
 const MONEY = '"$"#,##0.00';

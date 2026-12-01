@@ -8,6 +8,7 @@ import Modal from '../components/Modal';
 import { downloadFile } from '../utils/download';
 import ProductAutocomplete from '../components/ProductAutocomplete';
 import ServiceItemPicker from '../components/ServiceItemPicker';
+import DerivacionesPendientes from '../components/DerivacionesPendientes';
 import { inicioDeMiTurno } from '../utils/appointmentTurns';
 import { todosSinCobro, tipoSinCobro, ETIQUETA_SIN_COBRO } from '../utils/serviciosSinCobro';
 import SameSlotPanel from '../components/SameSlotPanel';
@@ -804,6 +805,15 @@ export default function Appointments() {
    */
   const [derivacionModal, setDerivacionModal] = useState(null); // cita origen
   const [derivationOf, setDerivationOf] = useState(null); // id de la cita origen
+  // Derivación escogida en el selector del formulario nuevo (nov-2026): { key, serviceItem, … }.
+  const [derivacionElegida, setDerivacionElegida] = useState(null);
+  // Si cambia el paciente (o se cierra el formulario), la derivación escogida ya no vale.
+  useEffect(() => {
+    if (!derivacionElegida) return;
+    setDerivacionElegida(null);
+    setDerivationOf(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form.patient, modalOpen]);
   /**
    * EL MENÚ DE ACCIONES DE LA CITA.
    *
@@ -4228,6 +4238,19 @@ export default function Appointments() {
               cerrada (ver ServiceItemPicker). El consultorio y el "pagado por
               adelantado" se retiraron antes (lo segundo es cobro, y eso va por
               contabilidad). */}
+          {/* DERIVACIONES DEL PACIENTE (nov-2026): escoger una llena el servicio y enlaza la
+              cita nueva con la cita donde el doctor derivó, sin tener que buscarla. */}
+          {!editing && !pacienteNuevo && typeof form.patient === 'string' && form.patient && (
+            <DerivacionesPendientes
+              patientId={form.patient}
+              seleccion={derivacionElegida?.key || null}
+              onSeleccionar={(d) => {
+                setDerivacionElegida(d);
+                setDerivationOf(d ? d.derivationOf : null);
+                if (d) setForm((f) => ({ ...f, serviceItem: { _id: d.serviceItem, name: d.name || '' } }));
+              }}
+            />
+          )}
           <div>
             <label className="block text-sm font-medium text-slate-700 mb-1.5">
               Servicio <span className="text-rose-500">*</span>
@@ -4235,7 +4258,14 @@ export default function Appointments() {
             <ServiceItemPicker
               clinic={form.clinic}
               value={form.serviceItem}
-              onChange={(item) => setForm((f) => ({ ...f, serviceItem: item }))}
+              onChange={(item) => {
+                setForm((f) => ({ ...f, serviceItem: item }));
+                // Otro servicio que no es el derivado: la cita ya no es esa derivación.
+                if (derivacionElegida && String(item?._id || '') !== String(derivacionElegida.serviceItem)) {
+                  setDerivacionElegida(null);
+                  setDerivationOf(null);
+                }
+              }}
             />
             <p className="text-[11px] text-slate-400 mt-1">
               Son los servicios del inventario. Si falta uno, se da de alta en Inventario como servicio.

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import api from '../../api/axios';
 import toast from 'react-hot-toast';
 import Modal from '../../components/Modal';
@@ -19,7 +20,9 @@ export default function Suppliers() {
   const [show, setShow] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(EMPTY);
-  const [q, setQ] = useState('');
+  // «Abrir ficha» desde la cartera llega con ?q=<RUC o nombre> y deja al proveedor ya buscado.
+  const [searchParams] = useSearchParams();
+  const [q, setQ] = useState(() => searchParams.get('q') || '');
   const [roleFilter, setRoleFilter] = useState('');
 
   // Autocompletado por cédula/RUC desde el SRI (razón social, nombre comercial,
@@ -89,7 +92,12 @@ export default function Suppliers() {
           <tbody>
             {list.map((s) => (
               <tr key={s._id} className="border-t hover:bg-slate-50">
-                <td className="px-3 py-2 font-mono text-xs">{s.ruc}</td>
+                {/* El RUC abre la ficha completa del proveedor en otra pestaña (nov-2026). */}
+                <td className="px-3 py-2 font-mono text-xs">
+                  <a href={`/accounting/suppliers/${s._id}`} target="_blank" rel="noreferrer" className="text-sky-700 underline hover:text-sky-900" title="Ver todos los datos en otra pestaña">
+                    {s.ruc}
+                  </a>
+                </td>
                 <td className="px-3 py-2">{s.razonSocial}{s.nombreComercial ? <span className="text-slate-400 text-xs block">{s.nombreComercial}</span> : null}</td>
                 <td className="px-3 py-2"><div className="flex gap-1 flex-wrap">{(s.roles || []).map((r) => <span key={r} className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${ROLE_COLOR[r] || 'bg-slate-100'}`}>{ROLE_LABEL[r] || r}</span>)}</div></td>
                 <td className="px-3 py-2 text-xs">{s.email}<br />{s.phone}</td>

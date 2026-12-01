@@ -62,5 +62,9 @@ router.post('/:id/close', requireRole('admin', 'contabilidad'), c.closePayroll);
 router.post('/:id/reopen', requireRole('admin', 'contabilidad'), c.reopenPayroll);
 router.post('/:id/void', requireRole('admin', 'contabilidad'), c.voidPayroll);
 router.post('/:id/pay', requireRole('admin', 'contabilidad'), c.markPaid);
+// Rol de pagos por correo al empleado (nov-2026).
+router.get('/:id/emails', requireRole('admin', 'contabilidad'), c.payslipEmails);
+router.post('/:id/send-emails', requireRole('admin', 'contabilidad'), c.sendPayslipEmails);
+router.get('/:id/employees/:employee/pdf', requireRole('admin', 'contabilidad'), c.payslipPdf);
 
 module.exports = router;

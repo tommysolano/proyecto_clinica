@@ -7,6 +7,8 @@
  * Y el DESCUENTO ya no se teclea al cobrar: lo pone el producto (inventario).
  */
 const test = require('node:test');
+const PuntoEmision = require('../models/PuntoEmision');
+const CashClosing = require('../models/CashClosing');
 const assert = require('node:assert/strict');
 const H = require('./_integrationHelpers');
 
@@ -30,6 +32,10 @@ async function seed() {
     name: 'Carla', email: `carla${Date.now()}@t.com`, password: 'secreto123',
     clinics: [{ clinic: clinicId, role: 'cajero' }], canBill: true,
   });
+  // Habilitado para facturar (canBill) = tiene punto de emisión y caja abierta (nov-2026:
+  // sin punto no cobra). Así opera en producción quien cobra desde la agenda.
+  const puntoCajero = await PuntoEmision.create({ clinic: clinicId, establecimiento: '001', codigo: '009', usuario: cajero._id });
+  await CashClosing.create({ clinic: clinicId, date: new Date(), openedAt: new Date(), openedBy: cajero._id, puntoEmision: puntoCajero._id, status: 'ABIERTA' });
   const patient = await Patient.create({ clinic: clinicId, firstName: 'Ana', lastName: 'Pérez', cedula: '0102030405' });
   const suero = await H.makeProduct(clinicId, {
     name: 'Sueroterapia', category: 'servicio', unlimited: true, salePrice: 50, taxCategory: 'IVA_0', taxRate: 0,

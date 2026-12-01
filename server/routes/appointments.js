@@ -49,6 +49,21 @@ router.get('/doctor-search', requireRole('doctor'), searchDoctorAppointments);
  * Mismos roles que la lista: quien la ve puede contarla.
  */
 router.get('/calendar-summary', requireRole('admin', 'cajero', 'doctor', 'call_center', 'enfermero', 'marketing'), getCalendarSummary);
+/**
+ * DERIVACIONES PENDIENTES DEL PACIENTE (nov-2026): al crear una cita nueva, quien agenda
+ * escoge una de las derivaciones del doctor que aún no tienen cita, sin buscar la cita vieja.
+ * Mismos roles que crean citas. Va ANTES de '/:id'.
+ */
+router.get(
+  '/derivaciones-pendientes',
+  requireRole('admin', 'cajero', 'call_center', 'marketing', 'odontologia', 'odontologia_neurofocal'),
+  async (req, res) => {
+    try {
+      const { derivacionesPendientes } = require('../services/pendientesDelPaciente');
+      res.json(await derivacionesPendientes(req.query.patient));
+    } catch (e) { res.status(500).json({ message: e.message }); }
+  }
+);
 router.get('/:id', requireRole('admin', 'cajero', 'doctor', 'call_center', 'enfermero', 'marketing'), getAppointment);
 router.get(
   '/:id/pdf',

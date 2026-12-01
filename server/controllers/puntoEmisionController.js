@@ -7,7 +7,7 @@ const CashClosing = require('../models/CashClosing');
 const Sale = require('../models/Sale');
 const User = require('../models/User');
 const Clinic = require('../models/Clinic');
-const { sucursalUsaPuntos, puntoDelUsuario, ambienteDelPunto, sucursalSri, cajaAbiertaDelUsuario } = require('../services/puntoEmision');
+const { sucursalUsaPuntos, puntoDelUsuario, ambienteDelPunto, sucursalSri, cajaAbiertaDelUsuario, MSG_HABILITADO_SIN_PUNTO } = require('../services/puntoEmision');
 
 /**
  * LOS PUNTOS SON DE LA EMPRESA (29-10-2026): viven en la sucursal de su configuración SRI
@@ -247,7 +247,14 @@ exports.mine = async (req, res) => {
     // Con punto, el cobro exige caja abierta (ver assertCajaAbiertaParaFacturar). La caja es
     // del punto: abierta en cualquier sucursal de la empresa, vale aquí también.
     const cajaAbierta = punto ? await cajaAbiertaDelUsuario(req.clinicId, req.user._id, punto) : null;
-    res.json({ usaPuntos, punto, cajaAbierta });
+    // Habilitado para facturar (canBill) y sin punto: no abre caja ni cobra (nov-2026). La
+    // pantalla muestra el aviso y bloquea los botones; el servidor también lo rechaza.
+    const sinPuntoHabilitado = !punto && !!req.user?.canBill
+      && !(await puntoDelUsuario(req.clinicId, req.user._id));
+    res.json({
+      usaPuntos, punto, cajaAbierta, sinPuntoHabilitado,
+      ...(sinPuntoHabilitado ? { mensajeSinPunto: MSG_HABILITADO_SIN_PUNTO } : {}),
+    });
   } catch (e) {
     res.status(500).json({ message: e.message });
   }

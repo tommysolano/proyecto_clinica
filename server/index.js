@@ -352,6 +352,10 @@ connectDB().then(() => {
     const processInvoiceEmails = () => require('./services/invoiceEmail').processInvoiceEmails().catch((err) => console.error('[invoiceEmail] job:', err.message));
     setTimeout(only(processInvoiceEmails), 20000);
     setInterval(only(processInvoiceEmails), 60000);
+    // Job: roles de pago por correo a los empleados (mismo correo y reintentos que las facturas).
+    const processPayslipEmails = () => require('./services/payslipEmail').processPayslipEmails().catch((err) => console.error('[payslipEmail] job:', err.message));
+    setTimeout(only(processPayslipEmails), 30000);
+    setInterval(only(processPayslipEmails), 60000);
     // (Las sesiones QR las arranca/para el manejador de liderazgo, no aquí: deben
     //  vivir SOLO mientras este proceso sea líder para no pelearse con otro server.)
     // Job: sincronizar plantillas de WhatsApp con Meta para detectar cambios de

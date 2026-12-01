@@ -244,6 +244,19 @@ const saleSchema = new mongoose.Schema(
     // Personal (doctor/enfermero/otro) que recomendó la compra al paciente.
     // Sirve para atribuir comisiones por recomendación.
     recommendedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    // «No aplica» elegido EXPLÍCITAMENTE en el campo obligatorio «Recomendado por» (nov-2026):
+    // distingue «nadie lo recomendó» de una venta antigua donde el campo quedó vacío.
+    recommendedByNoAplica: { type: Boolean, default: false },
+    /**
+     * RECETA COBRADA (nov-2026). La venta se hizo con la receta de un seguimiento (desde la
+     * cita o desde «Recetas del paciente» en el cobro): queda quién la recetó y qué paciente
+     * la compró, y esa receta deja de ofrecerse en el cobro.
+     */
+    receta: {
+      followUp: { type: mongoose.Schema.Types.ObjectId, default: null, index: true },
+      doctor: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+      fecha: { type: Date, default: null },
+    },
     appointment: { type: mongoose.Schema.Types.ObjectId, ref: 'Appointment' },
     // Clave de idempotencia provista por el cliente para evitar ventas duplicadas
     // por doble-submit / reintento de red. Único por clínica (índice parcial).
