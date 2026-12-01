@@ -2222,7 +2222,9 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
                     // recorren las opciones.
                     onEnter={(p) => addItem(p)}
                     placeholder="Buscar producto o servicio... (↓ ↑ y Enter para agregar)"
-                    filter={soloActivos}
+                    // Lo que ya está en el cobro NO vuelve a salir (dic-2026): para llevar
+                    // varios se sube la cantidad de su línea, no se escoge otra vez.
+                    filter={(p) => soloActivos(p) && !form.items.some((i) => String(i.product) === String(p._id))}
                   />
                 </div>
                 {/* Lista de precios del producto elegido. Solo aparece si tiene más de uno: con un

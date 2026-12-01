@@ -57,6 +57,19 @@ const nombreServicio = (a) =>
   (Array.isArray(a?.services) ? a.services.map((s) => s.name || s.product?.name).filter(Boolean).join(', ') : '') ||
   '';
 
+/**
+ * TODOS los servicios de la cita: el principal y los ADICIONALES (dic-2026). Antes
+ * solo se miraba el principal, y al filtrar por un servicio no salían las citas que
+ * lo llevaban como servicio adicional: el hueco parecía libre y no lo estaba.
+ */
+const serviciosDe = (a) => {
+  const out = [];
+  const sumar = (n) => { const x = String(n || '').trim(); if (x && !out.includes(x)) out.push(x); };
+  sumar(nombreServicio(a));
+  (a?.additionalServices || []).forEach((s) => sumar(s?.name || s?.serviceItem?.name));
+  return out;
+};
+
 /** Sucursal de la cita. */
 const nombreSucursal = (a) => a?.clinic?.nombreComercial || a?.clinic?.name || '';
 
@@ -92,7 +105,7 @@ const seSolapan = (iniA, durA, iniB, durB) => {
 };
 
 function Fila({ a, small, minutoConsultado, duracion, cerca = false }) {
-  const servicio = nombreServicio(a);
+  const servicios = serviciosDe(a);
   const sucursal = nombreSucursal(a);
   const profesional = nombreProfesional(a);
   const ini = aMinutos(a.startTime);
@@ -120,16 +133,22 @@ function Fila({ a, small, minutoConsultado, duracion, cerca = false }) {
       </div>
 
       <div className="mt-1 flex flex-wrap items-center gap-1">
-        {servicio ? (
+        {servicios.length ? (
           // Hasta dos líneas y no una recortada: los servicios del inventario
           // pasan de cien letras y lo que distingue a dos suele ir al final
           // («ECO … + CONSULTA OBSTETRA»). El nombre entero, al pasar el ratón.
-          <span
-            title={servicio}
-            className={`${t.chip} rounded bg-emerald-100 text-emerald-800 font-medium max-w-full break-words line-clamp-2`}
-          >
-            {servicio}
-          </span>
+          // Los ADICIONALES van en otro tono, marcados con «+».
+          servicios.map((s, i) => (
+            <span
+              key={s}
+              title={i ? `Servicio adicional: ${s}` : s}
+              className={`${t.chip} rounded font-medium max-w-full break-words line-clamp-2 ${
+                i ? 'bg-teal-50 text-teal-800 border border-teal-200' : 'bg-emerald-100 text-emerald-800'
+              }`}
+            >
+              {i ? `+ ${s}` : s}
+            </span>
+          ))
         ) : (
           <span className={`${t.chip} rounded bg-slate-100 text-slate-400 italic`}>Sin servicio</span>
         )}
@@ -289,12 +308,14 @@ export default function SameSlotPanel({ date, startTime, excludeId, clinicId, se
   // Las opciones del filtro salen del DÍA, no de lo que ya está filtrado: si
   // salieran de la lista visible, elegir uno vaciaría el desplegable.
   const servicios = useMemo(
-    () => [...new Set(delDia.map(nombreServicio).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es')),
+    () => [...new Set(delDia.flatMap(serviciosDe))].sort((a, b) => a.localeCompare(b, 'es')),
     [delDia]
   );
 
-  const lista = filtro ? ocupan.filter(({ a }) => nombreServicio(a) === filtro) : ocupan;
-  const listaCerca = filtro ? cercanas.filter(({ a }) => nombreServicio(a) === filtro) : cercanas;
+  // Una cita entra en el filtro si lleva ese servicio como principal O como adicional.
+  const tieneServicio = (a) => serviciosDe(a).includes(filtro);
+  const lista = filtro ? ocupan.filter(({ a }) => tieneServicio(a)) : ocupan;
+  const listaCerca = filtro ? cercanas.filter(({ a }) => tieneServicio(a)) : cercanas;
 
   const fmtDateTitle = (d) => {
     if (!d) return '';

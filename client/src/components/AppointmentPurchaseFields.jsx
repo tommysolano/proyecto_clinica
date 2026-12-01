@@ -91,6 +91,8 @@ export default function AppointmentPurchaseFields({ purchase }) {
             products={products}
             value=""
             onSelect={addProduct}
+            // Lo ya añadido no vuelve a salir (dic-2026): se sube su cantidad.
+            filter={(p) => !additionalItems.some((item) => item.product === String(p._id))}
             placeholder="Buscar en el catálogo…"
           />
           <p className="text-[11px] text-slate-400 mt-1">
