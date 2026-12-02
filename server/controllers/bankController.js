@@ -240,6 +240,7 @@ async function registrarMovimiento(clinicId, userId, body, session, opts = {}) {
   // opts.existente: el movimiento que se está EDITANDO (se reescribe en su misma fila en vez
   // de crear otra). opts.sourceAction: acción del asiento nuevo; al editar no puede repetir
   // 'POST' porque el asiento original (ya reversado) sigue existiendo con esa clave.
+  // opts.parExistente: la contraparte de una transferencia que se está editando.
   const { existente = null, sourceAction = 'POST' } = opts;
   const { bankAccount, type, amount, date, description, reference,
           counterAccountCode, checkNumber, counterpartAccount,
@@ -284,46 +285,43 @@ async function registrarMovimiento(clinicId, userId, body, session, opts = {}) {
         let realCheckNumber = checkNumber;
 
         if (type === 'TRANSFERENCIA_OUT' || type === 'TRANSFERENCIA_IN') {
-          if (existente) throw Object.assign(new Error('Una transferencia mueve dos cuentas: anúlala y vuelve a registrarla.'), { status: 400 });
-          if (!counterpartAccount) throw Object.assign(new Error('counterpartAccount requerido para transferencia'), { status: 400 });
+          if (!counterpartAccount) throw Object.assign(new Error('Elige el banco contraparte de la transferencia'), { status: 400 });
+          if (String(counterpartAccount) === String(bank._id)) throw Object.assign(new Error('El banco contraparte no puede ser la misma cuenta'), { status: 400 });
           const other = await BankAccount.findOne({ _id: counterpartAccount, clinic: clinicId }).session(session);
           if (!other) throw Object.assign(new Error('Cuenta contraparte no encontrada'), { status: 404 });
           const out = direction < 0 ? bank : other;
           const inn = direction > 0 ? bank : other;
           // Se permite la transferencia aunque el saldo origen quede en negativo (sin bloqueo).
 
-          const [mainTx] = await BankTransaction.create([{
-            clinic: clinicId,
-            bankAccount: bank._id,
+          const comunes = {
             date: txDate,
-            type,
             amount: txAmount,
-            direction,
             description,
             reference,
+            checkNumber: null,
             voucherUrl: voucherUrl || '',
             voucherNumber: voucherNumber || '',
             partyName: partyName || '',
             costCenter: costCenter || null,
-            counterpartAccount: other._id,
-            createdBy: userId,
-          }], { session });
-          [counterpartTx] = await BankTransaction.create([{
-            clinic: clinicId,
+          };
+          const datosMain = { ...comunes, bankAccount: bank._id, type, direction, counterpartAccount: other._id };
+          const datosPar = {
+            ...comunes,
             bankAccount: other._id,
-            date: txDate,
             type: direction > 0 ? 'TRANSFERENCIA_OUT' : 'TRANSFERENCIA_IN',
-            amount: txAmount,
             direction: -direction,
-            description,
-            reference,
-            voucherUrl: voucherUrl || '',
-            voucherNumber: voucherNumber || '',
-            partyName: partyName || '',
-            costCenter: costCenter || null,
             counterpartAccount: bank._id,
-            createdBy: userId,
-          }], { session });
+          };
+          // Al EDITAR se reescriben las filas que ya existen (el movimiento y, si ya era una
+          // transferencia, su contraparte); solo se crea la contraparte si antes no la había.
+          let mainTx;
+          if (existente) { mainTx = existente; mainTx.set(datosMain); } else {
+            [mainTx] = await BankTransaction.create([{ clinic: clinicId, ...datosMain, createdBy: userId }], { session });
+          }
+          const parExistente = opts.parExistente || null;
+          if (parExistente) { counterpartTx = parExistente; counterpartTx.set(datosPar); } else {
+            [counterpartTx] = await BankTransaction.create([{ clinic: clinicId, ...datosPar, createdBy: userId }], { session });
+          }
           entry = await createEntry({
             clinicId: clinicId,
             date: txDate,
@@ -331,7 +329,7 @@ async function registrarMovimiento(clinicId, userId, body, session, opts = {}) {
             source: 'BANCO',
             sourceModel: 'BankTransaction',
             sourceRef: mainTx._id,
-            sourceAction: 'TRANSFER',
+            sourceAction: existente ? sourceAction : 'TRANSFER',
             userId: userId,
             costCenter: costCenter || null,
             session,
@@ -344,6 +342,13 @@ async function registrarMovimiento(clinicId, userId, body, session, opts = {}) {
           counterpartTx.journalEntry = entry._id;
           await mainTx.save({ session });
           await counterpartTx.save({ session });
+          // El hook de saldo solo suma en las altas: las filas reescritas se suman aquí.
+          if (existente) {
+            await BankAccount.updateOne({ _id: bank._id }, { $inc: { bookBalance: txAmount * direction } }, { session });
+          }
+          if (parExistente) {
+            await BankAccount.updateOne({ _id: other._id }, { $inc: { bookBalance: -txAmount * direction } }, { session });
+          }
           return { transaction: mainTx, journalEntry: entry, counterpartTx };
         }
 
@@ -376,11 +381,12 @@ async function registrarMovimiento(clinicId, userId, body, session, opts = {}) {
           direction,
           description,
           reference,
-          checkNumber: realCheckNumber,
+          checkNumber: type === 'CHEQUE_EMITIDO' ? realCheckNumber : null,
           voucherUrl: voucherUrl || '',
           voucherNumber: voucherNumber || '',
           partyName: partyName || '',
           costCenter: costCenter || null,
+          counterpartAccount: null, // por si era una transferencia y se editó a otro tipo
         };
         let tx;
         if (existente) {
@@ -458,8 +464,29 @@ exports.updateMovement = async (req, res) => {
       if (tx.voided) throw Object.assign(new Error('El movimiento está anulado: no se puede corregir'), { status: 400 });
       if (tx.reconciled) throw Object.assign(new Error('El movimiento ya está conciliado: no se puede corregir'), { status: 400 });
       assertMovimientoManual(tx, 'corregir');
-      if (['TRANSFERENCIA_IN', 'TRANSFERENCIA_OUT'].includes(tx.type)) {
-        throw Object.assign(new Error('Una transferencia mueve dos cuentas: anúlala y vuelve a registrarla.'), { status: 400 });
+      const esTransfer = (t) => ['TRANSFERENCIA_IN', 'TRANSFERENCIA_OUT'].includes(t);
+
+      // Si era una transferencia, su contraparte (la fila del otro banco) comparte el asiento.
+      let par = null;
+      if (esTransfer(tx.type) && tx.journalEntry) {
+        par = await BankTransaction.findOne({
+          _id: { $ne: tx._id }, clinic: req.clinicId, journalEntry: tx.journalEntry, voided: false,
+        }).session(session);
+        if (par && par.reconciled) {
+          throw Object.assign(new Error('La contraparte de esta transferencia está conciliada: reabre esa conciliación para poder editarla.'), { status: 400 });
+        }
+      }
+
+      // La contrapartida contable que tenía (p. ej. 5.2.1.1.21 Publicidad): si no se envía
+      // otra y el tipo no cambia, se conserva. Antes se perdía y volvía a la del tipo.
+      const tipoNuevo = req.body.type || tx.type;
+      let contrapartidaAnterior;
+      if (!req.body.counterAccountCode && tipoNuevo === tx.type && !esTransfer(tx.type) && tx.journalEntry) {
+        const JournalEntry = require('../models/JournalEntry');
+        const banco = await BankAccount.findById(tx.bankAccount).select('chartAccount').session(session);
+        const je = await JournalEntry.findById(tx.journalEntry).populate('lines.account', 'code').session(session);
+        const linea = (je?.lines || []).find((l) => l.account && String(l.account._id) !== String(banco?.chartAccount));
+        contrapartidaAnterior = linea?.account?.code;
       }
 
       const fechaReverso = new Date();
@@ -479,13 +506,23 @@ exports.updateMovement = async (req, res) => {
         date: tx.date, amount: tx.amount, bankAccount: tx.bankAccount, type: tx.type,
         description: tx.description, reference: tx.reference, voucherNumber: tx.voucherNumber,
         checkNumber: tx.checkNumber, partyName: tx.partyName, costCenter: tx.costCenter,
-        journalEntry: tx.journalEntry,
+        counterpartAccount: tx.counterpartAccount, journalEntry: tx.journalEntry,
+        ...(par ? { contraparte: { _id: par._id, bankAccount: par.bankAccount, type: par.type, amount: par.amount } } : {}),
       };
-      await BankAccount.updateOne(
-        { _id: tx.bankAccount },
-        { $inc: { bookBalance: -(Number(tx.amount || 0) * Number(tx.direction || 0)) } },
-        { session }
-      );
+      for (const item of [tx, par].filter(Boolean)) {
+        // eslint-disable-next-line no-await-in-loop
+        await BankAccount.updateOne(
+          { _id: item.bankAccount },
+          { $inc: { bookBalance: -(Number(item.amount || 0) * Number(item.direction || 0)) } },
+          { session }
+        );
+      }
+      // Si deja de ser transferencia, la fila del otro banco sobra: se quita (su asiento ya
+      // quedó reversado arriba y la traza vive en `edits` de este movimiento).
+      if (par && !esTransfer(tipoNuevo)) {
+        await BankTransaction.deleteOne({ _id: par._id }, { session });
+        par = null;
+      }
       // Se libera el cheque ANTES de registrar el corregido: si no, corregir el monto de un
       // cheque conservando su número chocaría contra su propio giro («ya fue usado»).
       if (tx.type === 'CHEQUE_EMITIDO' && tx.checkNumber) {
@@ -496,13 +533,17 @@ exports.updateMovement = async (req, res) => {
       // la referencia ni el comprobante.
       const nuevo = {
         bankAccount: req.body.bankAccount || tx.bankAccount,
-        type: req.body.type || tx.type,
+        type: tipoNuevo,
         amount: req.body.amount !== undefined ? req.body.amount : tx.amount,
         date: req.body.date || tx.date,
         description: req.body.description !== undefined ? req.body.description : tx.description,
         reference: req.body.reference !== undefined ? req.body.reference : tx.reference,
-        counterAccountCode: req.body.counterAccountCode || undefined,
-        checkNumber: req.body.checkNumber !== undefined ? req.body.checkNumber : tx.checkNumber,
+        counterAccountCode: req.body.counterAccountCode || contrapartidaAnterior || undefined,
+        counterpartAccount: req.body.counterpartAccount || tx.counterpartAccount || undefined,
+        // El número de cheque solo se conserva si sigue siendo un cheque; si pasa a cheque
+        // sin número, se toma el primero disponible de la chequera.
+        checkNumber: tipoNuevo !== 'CHEQUE_EMITIDO' ? null
+          : (req.body.checkNumber !== undefined ? req.body.checkNumber : (tx.type === 'CHEQUE_EMITIDO' ? tx.checkNumber : null)),
         voucherUrl: req.body.voucherUrl !== undefined ? req.body.voucherUrl : tx.voucherUrl,
         voucherNumber: req.body.voucherNumber !== undefined ? req.body.voucherNumber : tx.voucherNumber,
         partyName: req.body.partyName !== undefined ? req.body.partyName : tx.partyName,
@@ -511,6 +552,7 @@ exports.updateMovement = async (req, res) => {
       tx.edits = [...(tx.edits || []), { at: fechaReverso, by: req.user._id, before: antes }];
       return registrarMovimiento(req.clinicId, req.user._id, nuevo, session, {
         existente: tx,
+        parExistente: par,
         sourceAction: `UPDATE:${Date.now()}`,
       });
     });

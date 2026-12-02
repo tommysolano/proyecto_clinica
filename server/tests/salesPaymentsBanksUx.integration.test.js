@@ -104,6 +104,59 @@ test('un movimiento manual se edita en su misma fila: reversa el asiento y gener
   assert.ok(led.balanced, `mayor descuadrado ${led.debit} vs ${led.credit}`);
 });
 
+test('editar: se puede cambiar el TIPO y la contrapartida elegida se conserva si el tipo no cambia', async () => {
+  const { clinicId, userId } = await H.seedClinic();
+  const bank = await makeBank(clinicId);
+  const JournalEntry = mongoose.model('JournalEntry');
+  const lineaNoBanco = async (txId) => {
+    const t = await BankTransaction.findById(txId);
+    const je = await JournalEntry.findById(t.journalEntry).populate('lines.account', 'code');
+    return je.lines.find((l) => String(l.account._id) !== String(bank.chartAccount)).account.code;
+  };
+  const propia = (await getAccount(clinicId, 'comisionBancaria')).code;
+  const creado = ok(await run(banks.createMovement, H.mockReq(clinicId, userId, {
+    bankAccount: String(bank._id), type: 'RETIRO', amount: 270, reference: 'R-1', counterAccountCode: propia,
+  })));
+  // Solo cambia la fecha: la contrapartida propia NO vuelve a la del tipo.
+  ok(await run(banks.updateMovement, H.mockReq(clinicId, userId, { date: '2026-11-06' }, { params: { id: String(creado.transaction._id) } })));
+  assert.equal(await lineaNoBanco(creado.transaction._id), propia);
+
+  // Retiro → Depósito: cambia el sentido y el saldo.
+  ok(await run(banks.updateMovement, H.mockReq(clinicId, userId, { type: 'DEPOSITO' }, { params: { id: String(creado.transaction._id) } })));
+  const fila = await BankTransaction.findById(creado.transaction._id);
+  assert.equal(fila.type, 'DEPOSITO');
+  assert.equal(fila.direction, 1);
+  assert.equal((await BankAccount.findById(bank._id)).bookBalance, 270);
+  assert.ok((await H.assertLedgerBalanced(clinicId)).balanced);
+});
+
+test('editar: un movimiento pasa a transferencia y vuelve, sin filas sobrantes', async () => {
+  const { clinicId, userId } = await H.seedClinic();
+  const a = await makeBank(clinicId, 'Banco A');
+  const b = await makeBank(clinicId, 'Banco B');
+  const creado = ok(await run(banks.createMovement, H.mockReq(clinicId, userId, {
+    bankAccount: String(a._id), type: 'DEPOSITO', amount: 100, reference: 'D-1',
+  })));
+  const id = String(creado.transaction._id);
+
+  ok(await run(banks.updateMovement, H.mockReq(clinicId, userId, { type: 'TRANSFERENCIA_OUT', counterpartAccount: String(b._id) }, { params: { id } })));
+  assert.equal(await BankTransaction.countDocuments({ clinic: clinicId, voided: false }), 2, 'nace la fila del banco B');
+  assert.equal((await BankAccount.findById(a._id)).bookBalance, -100);
+  assert.equal((await BankAccount.findById(b._id)).bookBalance, 100);
+
+  // Se edita el monto de la transferencia: las dos filas se reescriben, no se duplican.
+  ok(await run(banks.updateMovement, H.mockReq(clinicId, userId, { amount: 40 }, { params: { id } })));
+  assert.equal(await BankTransaction.countDocuments({ clinic: clinicId }), 2);
+  assert.equal((await BankAccount.findById(b._id)).bookBalance, 40);
+
+  // Vuelve a ser un depósito: la fila del banco B sobra y se quita.
+  ok(await run(banks.updateMovement, H.mockReq(clinicId, userId, { type: 'DEPOSITO' }, { params: { id } })));
+  assert.equal(await BankTransaction.countDocuments({ clinic: clinicId }), 1);
+  assert.equal((await BankAccount.findById(a._id)).bookBalance, 40);
+  assert.equal((await BankAccount.findById(b._id)).bookBalance, 0);
+  assert.ok((await H.assertLedgerBalanced(clinicId)).balanced);
+});
+
 test('editar la fecha de un cheque emitido conserva el cheque girado', async () => {
   const { clinicId, userId } = await H.seedClinic();
   const bank = await makeBank(clinicId);

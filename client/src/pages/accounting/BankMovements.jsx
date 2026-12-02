@@ -125,7 +125,7 @@ export default function BankMovements() {
       date: (m.date || '').slice(0, 10) || today(),
       type: m.type,
       amount: m.amount,
-      counterpartAccount: m.counterpartAccount || '',
+      counterpartAccount: m.counterpartAccount?._id || m.counterpartAccount || '',
       counterAccountCode: '',
       description: m.description || '',
       reference: m.reference || '',
@@ -399,7 +399,7 @@ export default function BankMovements() {
               <DateInput required value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} className="w-full border border-slate-200 rounded-xl px-3.5 py-2.5" />
             </Field>
             <Field label="Tipo" required>
-              <select required value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })} disabled={!!editing} className="w-full border border-slate-200 rounded-xl px-3.5 py-2.5 disabled:bg-slate-100">
+              <select required value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })} className="w-full border border-slate-200 rounded-xl px-3.5 py-2.5">
                 {TIPOS.map((t) => <option key={t} value={t}>{TIPO_LABEL[t]}</option>)}
               </select>
             </Field>
@@ -433,7 +433,9 @@ export default function BankMovements() {
                 getValue={(a) => a.code}
                 getLabel={(a) => (a.code ? `${a.code} — ${a.name}` : a.name)}
                 getSearchText={(a) => `${a.code || ''} ${a.name || ''} ${a.type || ''}`}
-                placeholder="Predeterminada según el tipo"
+                placeholder={editing
+                  ? (form.type === editing.type ? 'Se conserva la que tenía' : 'Predeterminada según el nuevo tipo')
+                  : 'Predeterminada según el tipo'}
                 searchPlaceholder="Buscar por código o nombre…"
                 size="sm"
                 menuMinWidth={420}
