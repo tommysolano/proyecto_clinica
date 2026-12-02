@@ -15,6 +15,7 @@ const assert = require('node:assert/strict');
 const { PassThrough } = require('stream');
 const ExcelJS = require('exceljs');
 const H = require('./_integrationHelpers');
+const mongoose = require('mongoose');
 
 const banks = require('../controllers/bankController');
 const products = require('../controllers/productController');
@@ -62,7 +63,7 @@ const lector = (ws) => {
 };
 
 // ── 1. Movimientos bancarios ─────────────────────────────────────────────────
-test('un movimiento manual se corrige: se anula el anterior y nace el corregido', async () => {
+test('un movimiento manual se edita en su misma fila: reversa el asiento y genera otro', async () => {
   const { clinicId, userId } = await H.seedClinic();
   const bank = await makeBank(clinicId);
 
@@ -79,10 +80,44 @@ test('un movimiento manual se corrige: se anula el anterior y nace el corregido'
   assert.equal(corregido.transaction.description, 'Deposito corregido');
   assert.equal(corregido.transaction.reference, 'PAP-1', 'lo que no se envía se conserva');
 
-  const anterior = await BankTransaction.findById(creado.transaction._id);
-  assert.equal(anterior.voided, true, 'el equivocado queda anulado, no se borra');
+  assert.equal(String(corregido.transaction._id), String(creado.transaction._id), 'es la MISMA fila');
+  const fila = await BankTransaction.findById(creado.transaction._id);
+  assert.equal(fila.voided, false, 'editar no anula');
+  assert.equal(fila.edits.length, 1);
+  assert.equal(fila.edits[0].before.amount, 100, 'queda qué tenía antes');
+  assert.equal(await BankTransaction.countDocuments({ clinic: clinicId }), 1, 'no nace otra fila');
+
+  // Una segunda edición (cambio de fecha) también va sobre la misma fila.
+  ok(await run(banks.updateMovement, H.mockReq(clinicId, userId,
+    { date: '2026-01-15' }, { params: { id: String(creado.transaction._id) } })));
+  const fila2 = await BankTransaction.findById(creado.transaction._id);
+  assert.equal(fila2.edits.length, 2);
+  assert.equal(fila2.amount, 250);
+  assert.equal(new Date(fila2.date).toISOString().slice(0, 10), '2026-01-15');
+
+  const JournalEntry = mongoose.model('JournalEntry');
+  const vivos = await JournalEntry.find({ clinic: clinicId, sourceModel: 'BankTransaction', sourceRef: fila2._id, isReversed: { $ne: true }, reversedBy: null });
+  assert.equal(vivos.length, 1, 'un solo asiento vigente');
+  assert.equal(String(vivos[0]._id), String(fila2.journalEntry));
+  assert.equal((await BankAccount.findById(bank._id)).bookBalance, 250, 'el saldo cuenta el monto editado una sola vez');
   const led = await H.assertLedgerBalanced(clinicId);
   assert.ok(led.balanced, `mayor descuadrado ${led.debit} vs ${led.credit}`);
+});
+
+test('editar la fecha de un cheque emitido conserva el cheque girado', async () => {
+  const { clinicId, userId } = await H.seedClinic();
+  const bank = await makeBank(clinicId);
+  ok(await run(banks.generateChecks, H.mockReq(clinicId, userId, { bankAccount: String(bank._id), from: 390, to: 400 })));
+  const creado = ok(await run(banks.createMovement, H.mockReq(clinicId, userId, {
+    bankAccount: String(bank._id), type: 'CHEQUE_EMITIDO', amount: 500, voucherNumber: '000399', checkNumber: '399', partyName: 'VILLALVA',
+  })));
+  ok(await run(banks.updateMovement, H.mockReq(clinicId, userId,
+    { date: '2026-11-04' }, { params: { id: String(creado.transaction._id) } })));
+  const BankCheck = mongoose.model('BankCheck');
+  const chk = await BankCheck.findOne({ clinic: clinicId, bankAccount: bank._id, number: 399 });
+  assert.equal(chk.status, 'GIRADO');
+  assert.equal(String(chk.transaction), String(creado.transaction._id));
+  assert.equal(await BankTransaction.countDocuments({ clinic: clinicId }), 1);
 });
 
 test('un movimiento que viene de otro documento NO se corrige ni se anula desde bancos', async () => {

@@ -236,7 +236,11 @@ async function postBankJournal({
  * (`updateMovement` = anular el anterior + registrar este), sin duplicar las reglas de
  * comprobante obligatorio, contrapartida por tipo, transferencias y cheques.
  */
-async function registrarMovimiento(clinicId, userId, body, session) {
+async function registrarMovimiento(clinicId, userId, body, session, opts = {}) {
+  // opts.existente: el movimiento que se está EDITANDO (se reescribe en su misma fila en vez
+  // de crear otra). opts.sourceAction: acción del asiento nuevo; al editar no puede repetir
+  // 'POST' porque el asiento original (ya reversado) sigue existiendo con esa clave.
+  const { existente = null, sourceAction = 'POST' } = opts;
   const { bankAccount, type, amount, date, description, reference,
           counterAccountCode, checkNumber, counterpartAccount,
           voucherUrl, voucherNumber, partyName, costCenter } = body;
@@ -280,6 +284,7 @@ async function registrarMovimiento(clinicId, userId, body, session) {
         let realCheckNumber = checkNumber;
 
         if (type === 'TRANSFERENCIA_OUT' || type === 'TRANSFERENCIA_IN') {
+          if (existente) throw Object.assign(new Error('Una transferencia mueve dos cuentas: anúlala y vuelve a registrarla.'), { status: 400 });
           if (!counterpartAccount) throw Object.assign(new Error('counterpartAccount requerido para transferencia'), { status: 400 });
           const other = await BankAccount.findOne({ _id: counterpartAccount, clinic: clinicId }).session(session);
           if (!other) throw Object.assign(new Error('Cuenta contraparte no encontrada'), { status: 404 });
@@ -363,8 +368,7 @@ async function registrarMovimiento(clinicId, userId, body, session) {
           await bank.save({ session });
         }
 
-        const [tx] = await BankTransaction.create([{
-          clinic: clinicId,
+        const datos = {
           bankAccount: bank._id,
           date: txDate,
           type,
@@ -377,8 +381,14 @@ async function registrarMovimiento(clinicId, userId, body, session) {
           voucherNumber: voucherNumber || '',
           partyName: partyName || '',
           costCenter: costCenter || null,
-          createdBy: userId,
-        }], { session });
+        };
+        let tx;
+        if (existente) {
+          tx = existente;
+          tx.set(datos);
+        } else {
+          [tx] = await BankTransaction.create([{ clinic: clinicId, ...datos, createdBy: userId }], { session });
+        }
 
         entry = await postBankJournal({
           clinicId: clinicId,
@@ -391,12 +401,17 @@ async function registrarMovimiento(clinicId, userId, body, session) {
           direction,
           sourceModel: 'BankTransaction',
           sourceRef: tx._id,
-          sourceAction: 'POST',
+          sourceAction,
           costCenter: costCenter || null,
           session,
         });
         tx.journalEntry = entry._id;
         await tx.save({ session });
+        // El hook de BankTransaction solo suma al saldo en las altas: al editar, el monto
+        // corregido se suma aquí (el anterior ya se restó en `updateMovement`).
+        if (existente) {
+          await BankAccount.updateOne({ _id: bank._id }, { $inc: { bookBalance: txAmount * direction } }, { session });
+        }
 
         if (type === 'CHEQUE_EMITIDO' && realCheckNumber) {
           await girarCheque({
@@ -425,10 +440,15 @@ exports.createMovement = async (req, res) => {
 };
 
 /**
- * CORRIGE un movimiento manual: anula el anterior (reversando su asiento) y registra uno nuevo
- * con los datos corregidos. No se edita el asiento —son inmutables—: queda la traza completa
- * (movimiento equivocado anulado + reverso + movimiento correcto), que es lo que exige la
- * auditoría. Solo aplica a movimientos MANUALES no conciliados; ver `assertMovimientoManual`.
+ * EDITA un movimiento manual EN SU MISMA FILA (dic-2026).
+ *
+ * Antes «corregir» anulaba el movimiento y creaba otro: un cambio de fecha dejaba en la lista
+ * un anulado tachado y el bueno en otra fecha, y al revisar parecía que se había perdido. El
+ * usuario pidió que editar sea editar. Lo que NO cambia es que los asientos son inmutables:
+ * el asiento anterior se REVERSA y se genera uno nuevo con los datos corregidos
+ * (sourceAction `UPDATE:<ms>`, igual que al editar una compra). El movimiento guarda en
+ * `edits` qué tenía antes, quién lo cambió y cuándo.
+ * Solo aplica a movimientos MANUALES no conciliados; ver `assertMovimientoManual`.
  */
 exports.updateMovement = async (req, res) => {
   try {
@@ -454,11 +474,13 @@ exports.updateMovement = async (req, res) => {
           session,
         });
       }
-      tx.voided = true;
-      tx.voidedAt = fechaReverso;
-      tx.voidedBy = req.user._id;
-      tx.voidReason = 'Corregido (reemplazado por un movimiento nuevo)';
-      await tx.save({ session });
+      // Qué tenía antes, para la traza (el movimiento se reescribe en su misma fila).
+      const antes = {
+        date: tx.date, amount: tx.amount, bankAccount: tx.bankAccount, type: tx.type,
+        description: tx.description, reference: tx.reference, voucherNumber: tx.voucherNumber,
+        checkNumber: tx.checkNumber, partyName: tx.partyName, costCenter: tx.costCenter,
+        journalEntry: tx.journalEntry,
+      };
       await BankAccount.updateOne(
         { _id: tx.bankAccount },
         { $inc: { bookBalance: -(Number(tx.amount || 0) * Number(tx.direction || 0)) } },
@@ -486,8 +508,11 @@ exports.updateMovement = async (req, res) => {
         partyName: req.body.partyName !== undefined ? req.body.partyName : tx.partyName,
         costCenter: req.body.costCenter !== undefined ? (req.body.costCenter || null) : tx.costCenter,
       };
-      const creado = await registrarMovimiento(req.clinicId, req.user._id, nuevo, session);
-      return { ...creado, replacedId: tx._id };
+      tx.edits = [...(tx.edits || []), { at: fechaReverso, by: req.user._id, before: antes }];
+      return registrarMovimiento(req.clinicId, req.user._id, nuevo, session, {
+        existente: tx,
+        sourceAction: `UPDATE:${Date.now()}`,
+      });
     });
     return res.json(result);
   } catch (e) {

@@ -50,7 +50,20 @@ const bankTransactionSchema = new mongoose.Schema(
     sourceModel: { type: String, default: null },
     sourceRef: { type: mongoose.Schema.Types.ObjectId, default: null },
     journalEntry: { type: mongoose.Schema.Types.ObjectId, ref: 'JournalEntry', default: null },
-    createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    /**
+     * Ediciones (dic-2026): un movimiento manual se edita en su misma fila; aquí queda qué
+     * tenía antes, quién y cuándo. Su asiento anterior queda reversado (no se edita).
+     */
+    edits: {
+      type: [{
+        _id: false,
+        at: Date,
+        by: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+        before: { type: mongoose.Schema.Types.Mixed },
+      }],
+      default: undefined,
+    },
+    createdBy:{ type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   },
   { timestamps: true }
 );

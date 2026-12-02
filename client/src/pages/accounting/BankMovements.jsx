@@ -149,7 +149,7 @@ export default function BankMovements() {
       if (!['TRANSFERENCIA_IN', 'TRANSFERENCIA_OUT'].includes(payload.type)) delete payload.counterpartAccount;
       if (editing) {
         await api.put(`/banks/transactions/${editing._id}`, payload);
-        toast.success('Movimiento corregido: se anuló el anterior y se registró el corregido');
+        toast.success('Movimiento editado');
       } else {
         await api.post('/banks/transactions', payload);
         toast.success('Movimiento registrado');
@@ -293,7 +293,7 @@ export default function BankMovements() {
               const motivo = bloqueo(m);
               const modo = modoAnulacion(m);
               const deLote = !!m.sourceModel;
-              const tituloEditar = motivo || (deLote ? `Corregir en ${sourceLabel(m).toLowerCase()}` : 'Corregir');
+              const tituloEditar = motivo || (deLote ? `Corregir en ${sourceLabel(m).toLowerCase()}` : 'Editar');
               const tituloAnular = motivo
                 || (modo.tipo === 'origen' ? `Anular ${modo.origen.label} (reversa el asiento y repone saldos)` : null)
                 || (deLote ? `Anular desde ${sourceLabel(m).toLowerCase()}` : 'Anular');
@@ -318,6 +318,12 @@ export default function BankMovements() {
                       : m.reconciled
                         ? <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">Conciliado</span>
                         : <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">Registrado</span>}
+                    {!m.voided && m.edits?.length > 0 && (
+                      <span
+                        className="block mt-1 text-[10px] text-sky-700"
+                        title={m.edits.map((e) => `${fmtDate(e.at)}: antes ${fmtDate(e.before?.date)} · $${fmt(e.before?.amount)}${e.before?.voucherNumber ? ` · ${e.before.voucherNumber}` : ''}`).join('\n')}
+                      >Editado{m.edits.length > 1 ? ` (${m.edits.length})` : ''}</span>
+                    )}
                   </td>
                   <td className="px-3 py-2">
                     <div className="flex items-center justify-end gap-1.5">
@@ -376,11 +382,11 @@ export default function BankMovements() {
         </div>
       )}
 
-      <Modal isOpen={show} onClose={() => { setShow(false); setEditing(null); }} title={editing ? 'Corregir movimiento' : 'Nuevo movimiento bancario'} size="lg">
+      <Modal isOpen={show} onClose={() => { setShow(false); setEditing(null); }} title={editing ? 'Editar movimiento' : 'Nuevo movimiento bancario'} size="lg">
         <form onSubmit={submit} className="space-y-3">
           {editing && (
             <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-              Al guardar se <b>anula</b> el movimiento actual (con el reverso de su asiento) y se registra uno nuevo con estos datos. Los asientos no se editan: queda la traza de la corrección.
+              Se edita <b>este mismo movimiento</b>. Por dentro, su asiento contable se reversa y se genera uno nuevo con estos datos (los asientos no se editan), y en la fila queda marcado como «Editado».
             </p>
           )}
           <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
@@ -438,7 +444,7 @@ export default function BankMovements() {
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => { setShow(false); setEditing(null); }} className="px-4 py-2 bg-slate-200 rounded-xl">Cancelar</button>
             <button disabled={busy} className="px-4 py-2 bg-emerald-600 text-white rounded-xl shadow-sm shadow-emerald-600/20 disabled:opacity-50">
-              {busy ? 'Guardando…' : (editing ? 'Guardar corrección' : 'Registrar')}
+              {busy ? 'Guardando…' : (editing ? 'Guardar cambios' : 'Registrar')}
             </button>
           </div>
         </form>
