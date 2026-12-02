@@ -6,6 +6,7 @@ import Modal from '../../components/Modal';
 import Field from '../../components/Field';
 import NumericInput from '../../components/NumericInput';
 import SearchableSelect from '../../components/SearchableSelect';
+import PartyAutocomplete from '../../components/PartyAutocomplete';
 import ExcelButton from '../../components/ExcelButton';
 import { HiOutlinePlus, HiOutlineArrowsRightLeft, HiOutlinePencilSquare, HiOutlineTrash, HiOutlineArrowTopRightOnSquare, HiOutlineMagnifyingGlass } from 'react-icons/hi2';
 import { fmt, fmtDate, today } from './_utils';
@@ -408,7 +409,7 @@ export default function BankMovements() {
             )}
             <Field label="N° comprobante"><input value={form.voucherNumber} onChange={(e) => setForm({ ...form, voucherNumber: e.target.value })} placeholder="Papeleta / transferencia" className="w-full border border-slate-200 rounded-xl px-3.5 py-2.5" /></Field>
             <Field label="Persona (a nombre de quién)">
-              <input value={form.partyName} onChange={(e) => setForm({ ...form, partyName: e.target.value })} placeholder="Cliente / proveedor / beneficiario" className="w-full border border-slate-200 rounded-xl px-3.5 py-2.5" />
+              <PartyAutocomplete value={form.partyName} onChange={(v) => setForm((f) => ({ ...f, partyName: v }))} placeholder="Escribe para buscar: proveedor, empleado, paciente…" className="w-full border border-slate-200 rounded-xl px-3.5 py-2.5" />
             </Field>
             <Field label="Centro de costo">
               <select value={form.costCenter} onChange={(e) => setForm({ ...form, costCenter: e.target.value })} className="w-full border border-slate-200 rounded-xl px-3.5 py-2.5">

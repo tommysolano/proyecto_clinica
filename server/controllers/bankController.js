@@ -75,6 +75,54 @@ exports.paymentOptions = async (req, res) => {
   }
 };
 
+/**
+ * BUSCADOR de «Persona (a nombre de quién)» del movimiento bancario.
+ *
+ * El campo era texto libre: para girar un cheque a «VILLALVA …» había que escribir el
+ * nombre entero de memoria, y cada quien lo escribía distinto. Aquí se busca por palabras
+ * sueltas y sin tildes («villa» → VILLALVA) en las tres libretas donde vive la gente:
+ * Personas (proveedores/clientes), Empleados y Pacientes. El movimiento sigue guardando
+ * solo el nombre (`partyName`), así que quien no esté registrado se escribe a mano igual.
+ */
+exports.searchParties = async (req, res) => {
+  try {
+    const { nameSearchFilter } = require('../utils/nameSearch');
+    const q = String(req.query.q || '').trim();
+    const porPersona = q.length >= 2 && nameSearchFilter(q, ['razonSocial', 'nombreComercial', 'ruc']);
+    const porEmpleado = q.length >= 2 && nameSearchFilter(q, ['firstName', 'lastName', 'identificacion']);
+    const porPaciente = q.length >= 2 && nameSearchFilter(q, ['firstName', 'lastName', 'cedula']);
+    if (!porPersona) return res.json([]);
+    const Supplier = require('../models/Supplier');
+    const Employee = require('../models/Employee');
+    const Patient = require('../models/Patient');
+    const [personas, empleados, pacientes] = await Promise.all([
+      Supplier.find({ clinic: req.clinicId, active: true, ...porPersona })
+        .select('razonSocial nombreComercial ruc roles').sort({ razonSocial: 1 }).limit(10).lean(),
+      Employee.find({ clinic: req.clinicId, active: true, ...porEmpleado })
+        .select('firstName lastName identificacion').sort({ lastName: 1 }).limit(10).lean(),
+      // Pacientes: compartidos entre empresas (no se filtran por sede).
+      Patient.find({ mergedInto: null, ...porPaciente })
+        .select('firstName lastName cedula').sort({ lastName: 1 }).limit(10).lean(),
+    ]);
+    const ROL = { PROVEEDOR: 'Proveedor', CLIENTE: 'Cliente', EMPLEADO: 'Empleado', VENDEDOR: 'Vendedor' };
+    const vistos = new Set();
+    const out = [];
+    const add = (name, id, tipo) => {
+      const nombre = String(name || '').trim();
+      const clave = `${nombre.toLowerCase()}|${id || ''}`;
+      if (!nombre || vistos.has(clave)) return;
+      vistos.add(clave);
+      out.push({ name: nombre, id: id || '', tipo });
+    };
+    personas.forEach((p) => add(p.razonSocial, p.ruc, (p.roles || []).map((r) => ROL[r] || r).join(' · ') || 'Persona'));
+    empleados.forEach((e) => add(`${e.lastName} ${e.firstName}`, e.identificacion, 'Empleado'));
+    pacientes.forEach((p) => add(`${p.firstName} ${p.lastName}`, p.cedula, 'Paciente'));
+    res.json(out);
+  } catch (e) {
+    res.status(500).json({ message: e.message });
+  }
+};
+
 // ---------- Cuentas bancarias ----------
 exports.listAccounts = async (req, res) => {
   const filter = { clinic: req.clinicId };

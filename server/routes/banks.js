@@ -21,6 +21,8 @@ router.get('/accounts/:id/ledger', requireRole('admin', 'contabilidad'), c.bankL
 
 // Movimientos
 router.get('/transactions', requireRole('admin', 'contabilidad'), c.listMovements);
+// Buscador de «Persona (a nombre de quién)» del modal de movimiento.
+router.get('/parties', requireRole('admin', 'contabilidad'), c.searchParties);
 // Excel del listado con los MISMOS filtros de la pantalla (va antes de las rutas con :id).
 router.get('/transactions/export.xlsx', requireRole('admin', 'contabilidad'), c.movementsExcel);
 router.post('/transactions', requireRole('admin', 'contabilidad'), c.createMovement);
