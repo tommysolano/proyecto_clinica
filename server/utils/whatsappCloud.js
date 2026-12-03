@@ -320,15 +320,35 @@ async function sendMedia(creds, to, url, caption, type = 'image', contextMessage
     };
   }
 
+  // Lo mismo para imágenes guardadas antes de normalizarlas al subirlas: Meta
+  // solo entrega JPEG/PNG ≤ 5 MB y con lo demás (WebP, GIF, HEIC, JPEG enorme)
+  // acepta la subida y falla después con 131053. Se convierte aquí; si no se
+  // puede (HEIC), error claro ya en vez del rojo diferido.
+  let imagenConvertida = false;
+  if (buffer && kind === 'image') {
+    const img = await require('./imageTranscode').toWhatsappImageBuffer(buffer, byteMime);
+    if (!img.ok) {
+      console.warn('[wa-cloud sendMedia] imagen no entregable bloqueada (formato=%s bytes=%d)', img.format || byteMime, buffer.length);
+      return { ok: false, errorCode: 'image_format_no_soportado', error: img.error };
+    }
+    imagenConvertida = img.transcoded;
+    if (imagenConvertida) console.log('[wa-cloud sendMedia] imagen convertida antes de enviar (%s)', img.reason);
+    buffer = img.buffer;
+    byteMime = img.mimeType;
+  }
+
   let media;
   if (buffer) {
     // Primero el caché: si este adjunto ya se subió a ESTA cuenta, Meta ya tiene
     // los bytes y el mensaje sale directo por media id (ver arriba).
+    // Clave aparte para la imagen convertida: el media id ya guardado de ese
+    // adjunto es el de los bytes ORIGINALES, justo los que Meta no entrega.
+    const cacheCuenta = imagenConvertida ? `${creds.phoneNumberId}_conv` : creds.phoneNumberId;
     let mediaId = selfHosted && kind !== 'audio'
-      ? await mediaIdDeCache(selfHosted[1], creds.phoneNumberId)
+      ? await mediaIdDeCache(selfHosted[1], cacheCuenta)
       : null;
     if (mediaId) {
-      console.log('[wa-cloud sendMedia] media id en caché (sin re-subida) adjunto=%s cuenta=%s', selfHosted[1], creds.phoneNumberId);
+      console.log('[wa-cloud sendMedia] media id en caché (sin re-subida) adjunto=%s cuenta=%s', selfHosted[1], cacheCuenta);
     } else {
       const up = await uploadMedia(creds, { buffer, mimeType: byteMime });
       // La subida falló (media muy grande para WhatsApp, tipo no soportado…): se
@@ -338,7 +358,7 @@ async function sendMedia(creds, to, url, caption, type = 'image', contextMessage
         return { ok: false, status: up.status, errorCode: 'media_upload_failed', error: up.error || 'No se pudo subir el archivo a WhatsApp.', data: up.data };
       }
       mediaId = up.id;
-      if (selfHosted && kind !== 'audio') guardarMediaIdEnCache(selfHosted[1], creds.phoneNumberId, mediaId);
+      if (selfHosted && kind !== 'audio') guardarMediaIdEnCache(selfHosted[1], cacheCuenta, mediaId);
       console.log('[wa-cloud sendMedia] subida OK id=%s kind=%s mime=%s bytes=%d', up.id, kind, byteMime, buffer.length);
     }
     media = { id: mediaId };

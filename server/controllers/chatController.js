@@ -1708,6 +1708,18 @@ exports.uploadSavedReplyMedia = async (req, res) => {
       if (conv.transcoded) {
         console.log('[video] adjunto convertido a H.264 al subirlo (%s)', conv.reason);
       }
+    } else if (kind === 'image') {
+      // Igual que el video: WhatsApp solo entrega JPEG/PNG ≤ 5 MB. Un WebP, GIF,
+      // HEIC o un JPEG enorme lo acepta Meta al subirlo y lo tira al entregarlo
+      // con 131053 (dic-2026, imagen del catálogo). Ver utils/imageTranscode.
+      const conv = await require('../utils/imageTranscode').toWhatsappImageBuffer(buffer, mimeType);
+      if (!conv.ok) return res.status(400).json({ message: conv.error });
+      buffer = conv.buffer;
+      mimeType = conv.mimeType;
+      if (conv.transcoded) {
+        console.log('[imagen] adjunto convertido al subirlo (%s)', conv.reason);
+        if (name) name = String(name).replace(/\.[a-z0-9]{2,5}$/i, '') + (mimeType === 'image/png' ? '.png' : '.jpg');
+      }
     }
     // Los bytes van al DISCO del servidor, no dentro de Mongo (ver utils/mediaStore).
     const stored = await chatMedia.storeBufferMedia({

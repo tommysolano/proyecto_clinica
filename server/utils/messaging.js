@@ -1559,6 +1559,10 @@ async function updateMessageStatus({
   if (String(errorCode) === '131053' && msg.mediaType === 'audio') {
     msg.errorMessage = 'WhatsApp no pudo procesar el audio y el contacto no lo recibió. Intenta reenviarlo; si vuelve a fallar, graba una nota nueva.';
     if (providerErrorMessage) msg.errorMessage += ` Detalle de WhatsApp: ${String(providerErrorMessage).slice(0, 300)}`;
+  } else if (String(errorCode) === '131053' && msg.mediaType === 'image') {
+    // El texto genérico habla de video H.265 y despistaba con una foto.
+    msg.errorMessage = 'WhatsApp no pudo procesar la imagen y el contacto no la recibió. Pulsa Reintentar: ahora se convierte a JPG antes de enviarla. Si vuelve a fallar, sube la imagen otra vez al mensaje guardado en JPG o PNG.';
+    if (providerErrorMessage) msg.errorMessage += ` Detalle de WhatsApp: ${String(providerErrorMessage).slice(0, 300)}`;
   } else if (errorMessage) msg.errorMessage = String(errorMessage);
   await msg.save();
 
