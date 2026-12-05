@@ -67,7 +67,7 @@ exports.update = async (req, res) => {
     // Solo cajero/admin pueden cambiar el estado manualmente.
     // El doctor puede actualizar otros campos pero no el status.
     if (update.status !== undefined) {
-      const isAdmin = req.user.isSuperAdmin || req.role === 'admin';
+      const isAdmin = req.user.isSuperAdmin || ['admin', 'administrador'].includes(req.role);
       const isCajero = req.role === 'cajero';
       if (!isAdmin && !isCajero) {
         delete update.status;

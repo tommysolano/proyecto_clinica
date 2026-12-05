@@ -16,6 +16,7 @@ const EMPTY = { code: '', name: '', kind: 'INVENTARIO', parent: '', depreciation
 const EXPENSE_TYPES = ['ADMINISTRATIVO', 'VENTAS', 'COSTOS', 'OTRO'];
 
 export default function InventoryCategories() {
+  const { restrictedAdmin } = useAuth();
   const { hasRole, user } = useAuth();
   const [downloading, setDownloading] = useState('');
   const [list, setList] = useState([]);
@@ -142,7 +143,7 @@ export default function InventoryCategories() {
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-bold text-slate-800 tracking-tight flex items-center gap-2"><HiOutlineSquares2X2 className="text-emerald-600" /> Categorías Inventario/Activos</h1>
-        <button onClick={() => { setEditing(null); setForm({ ...EMPTY, kind: defaultKind }); setShow(true); }} className="px-4 py-2 bg-emerald-600 text-white rounded-xl shadow-sm shadow-emerald-600/20 flex items-center gap-2"><HiOutlinePlus /> Nueva</button>
+        <button disabled={restrictedAdmin} onClick={() => { setEditing(null); setForm({ ...EMPTY, kind: defaultKind }); setShow(true); }} className="px-4 py-2 bg-emerald-600 text-white rounded-xl shadow-sm shadow-emerald-600/20 flex items-center gap-2"><HiOutlinePlus /> Nueva</button>
       </div>
       <div className="bg-white rounded-2xl shadow-md shadow-slate-200/60 overflow-hidden">
         <table className="tbl">
@@ -184,20 +185,20 @@ export default function InventoryCategories() {
                   )}
                   {c.kind !== 'ACTIVO_FIJO' && (user?.isSuperAdmin || hasRole('admin', 'contabilidad')) && (
                     (conteos[c._id]?.total || 0) > 0 && conteos[c._id]?.inhabilitados === conteos[c._id]?.total ? (
-                      <button type="button" onClick={() => cambiarProductos(c, false)} disabled={cambiando === c._id}
+                      <button type="button" onClick={() => cambiarProductos(c, false)} disabled={restrictedAdmin || (cambiando === c._id)}
                         title="Habilitar todos los productos de esta categoría"
                         className="text-emerald-700 inline-flex items-center gap-1 text-xs px-2 py-1 rounded hover:bg-emerald-50 disabled:opacity-50">
                         <HiOutlineCheckCircle className="w-4 h-4" /> Habilitar
                       </button>
                     ) : (
                       <>
-                        <button type="button" onClick={() => cambiarProductos(c, true)} disabled={cambiando === c._id}
+                        <button type="button" onClick={() => cambiarProductos(c, true)} disabled={restrictedAdmin || (cambiando === c._id)}
                           title="Inhabilitar todos los productos de esta categoría"
                           className="text-rose-700 inline-flex items-center gap-1 text-xs px-2 py-1 rounded hover:bg-rose-50 disabled:opacity-50">
                           <HiOutlineNoSymbol className="w-4 h-4" /> Inhabilitar
                         </button>
                         {conteos[c._id]?.inhabilitados > 0 && (
-                          <button type="button" onClick={() => cambiarProductos(c, false)} disabled={cambiando === c._id}
+                          <button type="button" onClick={() => cambiarProductos(c, false)} disabled={restrictedAdmin || (cambiando === c._id)}
                             title="Habilitar todos los productos de esta categoría"
                             className="text-emerald-700 inline-flex items-center gap-1 text-xs px-2 py-1 rounded hover:bg-emerald-50 disabled:opacity-50">
                             <HiOutlineCheckCircle className="w-4 h-4" /> Habilitar
@@ -206,8 +207,8 @@ export default function InventoryCategories() {
                       </>
                     )
                   )}
-                  <button onClick={() => openEdit(c)} className="text-blue-600"><HiOutlinePencilSquare className="w-4 h-4" /></button>
-                  <button onClick={() => remove(c)} className="text-rose-600"><HiOutlineTrash className="w-4 h-4" /></button>
+                  <button disabled={restrictedAdmin} onClick={() => openEdit(c)} className="text-blue-600"><HiOutlinePencilSquare className="w-4 h-4" /></button>
+                  <button disabled={restrictedAdmin} onClick={() => remove(c)} className="text-rose-600"><HiOutlineTrash className="w-4 h-4" /></button>
                 </td>
               </tr>
             ))}
@@ -297,7 +298,7 @@ export default function InventoryCategories() {
               </div>
             </>
           )}
-          <div className="flex justify-end gap-2"><button type="button" onClick={() => setShow(false)} className="px-4 py-2 bg-slate-200 rounded-xl">Cancelar</button><button className="px-4 py-2 bg-emerald-600 text-white rounded-xl shadow-sm shadow-emerald-600/20">Guardar</button></div>
+          <div className="flex justify-end gap-2"><button type="button" onClick={() => setShow(false)} className="px-4 py-2 bg-slate-200 rounded-xl">Cancelar</button><button disabled={restrictedAdmin} className="px-4 py-2 bg-emerald-600 text-white rounded-xl shadow-sm shadow-emerald-600/20">Guardar</button></div>
         </form>
       </Modal>
     </div>

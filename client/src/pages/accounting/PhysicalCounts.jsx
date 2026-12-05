@@ -34,6 +34,7 @@ const ESTADO_DIF = (d) => {
 };
 
 export default function PhysicalCounts() {
+  const { restrictedAdmin } = useAuth();
   const [list, setList] = useState([]);
   const [show, setShow] = useState(false);
   const [warehouses, setWarehouses] = useState([]);
@@ -190,7 +191,7 @@ export default function PhysicalCounts() {
         <h1 className="text-2xl font-bold text-slate-800 tracking-tight flex items-center gap-2">
           <HiOutlineClipboardDocumentCheck className="text-emerald-600" /> Tomas físicas
         </h1>
-        <button onClick={() => setShow(true)}
+        <button disabled={restrictedAdmin} onClick={() => setShow(true)}
           className="px-4 py-2 bg-emerald-600 text-white rounded-xl shadow-sm shadow-emerald-600/20 flex items-center gap-2">
           <HiOutlinePlus /> Nueva toma
         </button>
@@ -249,13 +250,13 @@ export default function PhysicalCounts() {
                 )}
                 {esBorrador && (
                   <>
-                    <button onClick={guardar} className="px-3 py-1.5 bg-slate-600 text-white rounded-lg text-sm">Guardar</button>
-                    <button onClick={() => setConfirmar(true)}
+                    <button disabled={restrictedAdmin} onClick={guardar} className="px-3 py-1.5 bg-slate-600 text-white rounded-lg text-sm">Guardar</button>
+                    <button disabled={restrictedAdmin} onClick={() => setConfirmar(true)}
                       className="px-3 py-1.5 bg-emerald-600 text-white rounded-lg text-sm flex items-center gap-1">
                       <HiOutlineCheck /> Confirmar
                     </button>
                     {puedeEliminar && (
-                      <button onClick={eliminarBorrador} disabled={busy}
+                      <button onClick={eliminarBorrador} disabled={restrictedAdmin || (busy)}
                         className="px-3 py-1.5 bg-white border border-rose-200 text-rose-600 rounded-lg text-sm flex items-center gap-1 hover:bg-rose-50 disabled:opacity-50">
                         <HiOutlineTrash className="w-4 h-4" /> Eliminar borrador
                       </button>
@@ -302,7 +303,7 @@ export default function PhysicalCounts() {
                         <td className="px-2 py-1">{it.productName}</td>
                         <td className="px-2 py-1 text-right font-mono">{it.systemQty}</td>
                         <td className="px-2 py-1 text-right">
-                          <NumericInput disabled={!esBorrador} value={it.countedQty}
+                          <NumericInput disabled={restrictedAdmin || !esBorrador} value={it.countedQty}
                             onChange={(e) => setCounted(it.product, e.target.value)}
                             className="w-20 border border-slate-200 rounded px-1 py-0.5 text-right" />
                         </td>
@@ -316,7 +317,7 @@ export default function PhysicalCounts() {
                         {conCostos && <td className="px-2 py-1 text-right font-mono">{fmt(it.unitCost)}</td>}
                         {conCostos && <td className="px-2 py-1 text-right font-mono">{fmt(it.adjustmentValue)}</td>}
                         <td className="px-2 py-1">
-                          <input disabled={!esBorrador} value={it.notes || ''}
+                          <input disabled={restrictedAdmin || !esBorrador} value={it.notes || ''}
                             onChange={(e) => setSelected({
                               ...selected,
                               items: selected.items.map((x) => (String(x.product) === String(it.product)
@@ -393,7 +394,7 @@ export default function PhysicalCounts() {
 
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setShow(false)} className="px-4 py-2 bg-slate-200 rounded-xl">Cancelar</button>
-            <button disabled={busy} className="px-4 py-2 bg-emerald-600 text-white rounded-xl disabled:opacity-50">
+            <button disabled={restrictedAdmin || (busy)} className="px-4 py-2 bg-emerald-600 text-white rounded-xl disabled:opacity-50">
               {busy ? 'Iniciando…' : 'Iniciar toma'}
             </button>
           </div>
@@ -427,7 +428,7 @@ export default function PhysicalCounts() {
               <button onClick={() => setConfirmar(false)} className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600">
                 Cancelar
               </button>
-              <button onClick={ejecutarConfirmacion} disabled={busy}
+              <button onClick={ejecutarConfirmacion} disabled={restrictedAdmin || (busy)}
                 className="px-4 py-2 rounded-xl bg-emerald-600 text-white disabled:opacity-50">
                 {busy ? 'Ajustando…' : 'Confirmar y ajustar'}
               </button>

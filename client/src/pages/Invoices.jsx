@@ -58,7 +58,7 @@ const ESTADO_LABEL = {
 const PENDING_ESTADOS = ['EN_COLA', 'RECIBIDA', 'EN_PROCESO', 'ERROR', 'DEVUELTA', 'NO_AUTORIZADO'];
 
 export default function Invoices({ onNewSale }) {
-  const { hasRole } = useAuth();
+  const { hasRole, restrictedAdmin } = useAuth();
   const navigate = useNavigate();
   // Productos/servicios para el filtro, también los inhabilitados: se siguen viendo sus
   // facturas pasadas (catálogo cacheado por api/axios).
@@ -68,7 +68,7 @@ export default function Invoices({ onNewSale }) {
   }, []);
   const [descargandoZip, setDescargandoZip] = useState(false);
   const canRetry = hasRole('admin', 'cajero', 'contabilidad');
-  const canAnular = hasRole('admin', 'contabilidad');
+  const canAnular = !restrictedAdmin && hasRole('admin', 'contabilidad');
 
   const [invoices, setInvoices] = useState([]);
   const [loading, setLoading] = useState(true);

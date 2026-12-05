@@ -9,7 +9,7 @@ import EmailStatus from '../components/EmailStatus';
 import PasswordInput from '../components/PasswordInput';
 import useEmailValidation from '../hooks/useEmailValidation';
 import { useAuth } from '../context/AuthContext';
-import { roleSatisfies, ROLE_LABELS } from '../utils/roles';
+import { roleSatisfies, ROLE_LABELS, canAssignRole, canManageStaff } from '../utils/roles';
 import {
   HiOutlineUserPlus,
   HiOutlinePencilSquare,
@@ -41,7 +41,7 @@ const EMPTY = {
 };
 
 export default function Users() {
-  const { activeClinic, user } = useAuth();
+  const { activeClinic, user, role } = useAuth();
   const soySuperAdmin = !!user?.isSuperAdmin;
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -250,6 +250,7 @@ export default function Users() {
                   <div className="flex justify-end gap-2">
                     <button
                       onClick={() => openEdit(u)}
+                      disabled={!canManageStaff(u, role, user)}
                       className="p-1.5 text-slate-500 hover:text-emerald-600 hover:bg-emerald-50 rounded cursor-pointer bg-transparent border-none"
                       title="Editar"
                     >
@@ -263,7 +264,7 @@ export default function Users() {
                           : 'text-emerald-600 hover:bg-emerald-50'
                       }`}
                       title={u.active !== false ? 'Desactivar' : 'Reactivar'}
-                      disabled={u.isSuperAdmin}
+                      disabled={u.isSuperAdmin || !canManageStaff(u, role, user)}
                     >
                       {u.active !== false ? (
                         <HiOutlineTrash className="w-4 h-4" />
@@ -351,7 +352,7 @@ export default function Users() {
                 className="input"
                 required
               >
-                {ROLES.map((r) => (
+                {ROLES.filter((r) => canAssignRole(r.value, role, user)).map((r) => (
                   <option key={r.value} value={r.value}>
                     {r.label}
                   </option>

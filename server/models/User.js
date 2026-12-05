@@ -220,7 +220,8 @@ userSchema.methods.getRoleForClinic = function (clinicId) {
  * @param {string|string[]} roles rol o roles que valen
  */
 userSchema.statics.enSucursal = function (clinicId, roles) {
-  const rol = Array.isArray(roles) ? { $in: roles } : roles;
+  const list = Array.isArray(roles) ? roles : [roles];
+  const rol = list.includes('admin') ? { $in: [...new Set([...list, 'administrador'])] } : Array.isArray(roles) ? { $in: roles } : roles;
   // «En todas» = en todas las de sus empresas. Sin mapa de empresas, como antes.
   const { companyOfClinicSync, isCompanyCacheLoaded } = require('../utils/companies');
   const company = isCompanyCacheLoaded() ? companyOfClinicSync(clinicId) : null;

@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react';
 import api from '../../api/axios';
 import toast from 'react-hot-toast';
 import { EmptyState } from '../PageHeader';
-import { ROLE_LABELS } from '../../utils/roles';
+import { ROLE_LABELS, canManageStaff } from '../../utils/roles';
+import { useAuth } from '../../context/AuthContext';
 import { nombreSucursal } from '../../utils/clinicName';
 import { companyKey } from '../../utils/companies';
 import { HiOutlineBuildingOffice2, HiOutlineMagnifyingGlass } from 'react-icons/hi2';
@@ -48,7 +49,7 @@ const ROLES_OPERATIVOS = [
   'terapeuta',
   'enfermero',
   'cajero',
-  'admin',
+  'admin', 'administrador',
   'contabilidad',
   'asistente_contable',
   'call_center',
@@ -65,6 +66,7 @@ const plano = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀
  * sucursales de sus empresas marcadas. Con una sola empresa todo sigue como antes.
  */
 export default function StaffClinicsTab({ clinics, users, companies = [], onUsersChange }) {
+  const { role, user } = useAuth();
   // Cambios sin guardar: { [userId]: { sede, sedes: { [empresa]: clinicId }, empresas: [ids], todas } }
   const [borrador, setBorrador] = useState({});
   const [guardando, setGuardando] = useState(null);
@@ -458,7 +460,7 @@ export default function StaffClinicsTab({ clinics, users, companies = [], onUser
                         <button
                           type="button"
                           onClick={() => guardar(u)}
-                          disabled={guardando === u._id}
+                          disabled={guardando === u._id || !canManageStaff(u, role, user)}
                           className="text-xs font-medium px-2.5 py-1 rounded-lg bg-emerald-600 text-white border-none cursor-pointer hover:bg-emerald-700 disabled:opacity-50"
                         >
                           {guardando === u._id ? 'Guardando…' : 'Guardar'}

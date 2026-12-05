@@ -1,6 +1,6 @@
 const Sale = require('../models/Sale');
 
-const canSeeAppointmentCharges = (req) => !!req.user?.isSuperAdmin || ['admin', 'cajero', 'contabilidad', 'asistente_contable'].includes(req.role);
+const canSeeAppointmentCharges = (req) => !!req.user?.isSuperAdmin || ['admin', 'administrador', 'cajero', 'contabilidad', 'asistente_contable'].includes(req.role);
 
 function summarizeAppointmentSales(sales) {
   if (!sales.length) return null;

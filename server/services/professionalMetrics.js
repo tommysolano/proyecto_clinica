@@ -132,7 +132,7 @@ async function activity(req, { all = false } = {}) {
     if (!clinicIds.some(visibleClinic) && s.clinics !== null) continue;
     const items = (fu.recetaItems || []).filter((i) => !i.isService && !i.fromDerivacion && i.name?.trim());
     // Misma reserva que hideTherapyNotes: el reporte no es la puerta de dispensación.
-    const redacted = fu.createdByRole === 'terapeuta' && !(req.user?.isSuperAdmin || req.role === 'admin' || req.role === 'terapeuta' || req.user?.alsoTherapist);
+    const redacted = fu.createdByRole === 'terapeuta' && !(req.user?.isSuperAdmin || ['admin', 'administrador'].includes(req.role) || req.role === 'terapeuta' || req.user?.alsoTherapist);
     recipes.push({
       id: id(fu._id), patientId: id(r.patient), patient: patientNames.get(id(r.patient)) || 'Paciente',
       professionalId: id(fu.createdBy), professional: allowed.get(id(fu.createdBy))?.name || 'Profesional',
@@ -147,7 +147,7 @@ async function activity(req, { all = false } = {}) {
     });
   }
 
-  const canSeeCommissions = !!req.user?.isSuperAdmin || ['admin', 'contabilidad'].includes(req.role);
+  const canSeeCommissions = !!req.user?.isSuperAdmin || ['admin', 'administrador', 'contabilidad'].includes(req.role);
   const commissions = [];
   if (canSeeCommissions && sales.length) {
     const { computeRecommendationCommissions } = require('../controllers/commissionController');

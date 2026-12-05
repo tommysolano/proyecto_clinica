@@ -60,6 +60,8 @@ const auth = async (req, res, next) => {
       return res.status(403).json({ message: 'No tienes permisos para esta acción' });
     }
 
+    if (!await require('./restrictedAdministrator').allowAdministratorRequest(req, res)) return;
+
     next();
   } catch (error) {
     // Aquí solo llegan fallos del SERVIDOR (base de datos lenta o caída, caché de
@@ -94,6 +96,7 @@ const requireRole = (...roles) => (req, res, next) => {
   // 'cosmetologia') son funcionalmente doctores: cualquier ruta que permita
   // 'doctor' también las acepta. La lista vive en constants/roles.js.
   const expanded = [...roles];
+  if (roles.includes('admin')) expanded.push('administrador');
   if (roles.includes(DOCTOR_ROLE)) expanded.push(...DOCTOR_SPECIALTY_ROLES);
   if (roles.includes('contabilidad')) expanded.push('asistente_contable');
   if (!req.role || !expanded.includes(req.role)) {

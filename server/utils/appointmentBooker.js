@@ -26,7 +26,7 @@ const User = require('../models/User');
  * conversación—, así que debe poder elegir a nombre de quién queda y aparecer
  * en la lista para que se la acrediten a él.
  */
-const ROLES_QUE_AGENDAN = ['call_center', 'admin', 'cajero', 'marketing'];
+const ROLES_QUE_AGENDAN = ['call_center', 'admin', 'administrador', 'cajero', 'marketing'];
 
 /**
  * Resuelve la atribución de la cita.

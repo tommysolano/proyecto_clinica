@@ -28,7 +28,7 @@ exports.uploadLogo = async (req, res) => {
   try {
     if (!req.user.isSuperAdmin) {
       const role = req.user.getRoleForClinic(req.params.id);
-      if (role !== 'admin') return res.status(403).json({ message: 'Sin permisos para subir logo' });
+      if (!['admin', 'administrador'].includes(role)) return res.status(403).json({ message: 'Sin permisos para subir logo' });
     }
     if (!req.file) return res.status(400).json({ message: 'Archivo requerido' });
     const dataUrl = `data:${req.file.mimetype};base64,${req.file.buffer.toString('base64')}`;
@@ -48,7 +48,7 @@ exports.removeLogo = async (req, res) => {
   try {
     if (!req.user.isSuperAdmin) {
       const role = req.user.getRoleForClinic(req.params.id);
-      if (role !== 'admin') return res.status(403).json({ message: 'Sin permisos' });
+      if (!['admin', 'administrador'].includes(role)) return res.status(403).json({ message: 'Sin permisos' });
     }
     const clinic = await Clinic.findByIdAndUpdate(
       req.params.id,
@@ -279,7 +279,7 @@ exports.updateClinic = async (req, res) => {
   try {
     if (!req.user.isSuperAdmin) {
       const role = req.user.getRoleForClinic(req.params.id);
-      if (role !== 'admin') return res.status(403).json({ message: 'Sin permisos' });
+      if (!['admin', 'administrador'].includes(role)) return res.status(403).json({ message: 'Sin permisos' });
     }
     // La empresa no se cambia aquí: mover una sucursal es POST /clinics/:id/move.
     const { company, ...cambios } = req.body;

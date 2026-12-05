@@ -26,8 +26,8 @@ const types = PRODUCT_TYPES;
 const emptyMovement = { product: '', type: 'entrada', quantity: '', reason: '', warehouse: '' };
 
 export default function Inventory() {
-  const { hasRole } = useAuth();
-  const canWrite = hasRole('admin', 'contabilidad');
+  const { hasRole, restrictedAdmin } = useAuth();
+  const canWrite = !restrictedAdmin && hasRole('admin', 'contabilidad');
   const [products, setProducts] = useState([]);
   const [movements, setMovements] = useState([]);
   const [transfers, setTransfers] = useState([]);

@@ -288,10 +288,10 @@ const activePriceOf = (product) => {
  * y avisa con onCobrado / onCerrar para volver a la lista de facturas.
  */
 export default function Sales({ soloFormulario = false, embebido = false, citaId = null, itemsIniciales = null, onCobrado, onCerrar, abrirNueva = false } = {}) {
-  const { hasRole } = useAuth();
+  const { hasRole, restrictedAdmin } = useAuth();
   const [journalSale, setJournalSale] = useState(null); // venta cuyos asientos se consultan (solo lectura)
   const canCreate = hasRole('admin', 'cajero', 'contabilidad');
-  const canCancel = hasRole('admin', 'contabilidad');
+  const canCancel = !restrictedAdmin && hasRole('admin', 'contabilidad');
   const canInvoice = hasRole('admin', 'cajero');
   const canAccounting = hasRole('admin', 'contabilidad');
   // Historial: admin y contabilidad ven todo; el cajero (29-10-2026) solo lo que él registró,

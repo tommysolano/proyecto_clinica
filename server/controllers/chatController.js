@@ -114,7 +114,7 @@ function buildVisibilityFilter(req) {
  */
 function canAccessConversation(req, conv) {
   if (req.user?.isSuperAdmin) return true;
-  if (['admin', 'marketing'].includes(req.role)) return true;
+  if (['admin', 'administrador', 'marketing'].includes(req.role)) return true;
   if (req.role !== 'call_center') return false;
   if (!conv?.workflowRestrictedTo) return true;
   const isOwner = String(conv.workflowRestrictedTo?._id || conv.workflowRestrictedTo) === String(req.user?._id || '');
@@ -938,9 +938,9 @@ exports.updateConversation = async (req, res) => {
 };
 
 // Roles que trabajan la bandeja: son los que pueden RECIBIR un chat transferido.
-const INBOX_ROLES = ['call_center', 'admin', 'marketing'];
+const INBOX_ROLES = ['call_center', 'admin', 'administrador', 'marketing'];
 
-const ROLE_LABELS_INBOX = { call_center: 'Call center', marketing: 'Marketing', admin: 'Administrador' };
+const ROLE_LABELS_INBOX = { call_center: 'Call center', marketing: 'Marketing', admin: 'Director general', administrador: 'Administrador' };
 
 /**
  * Usuarios a los que se puede pasar un chat (para el selector de "Transferir").

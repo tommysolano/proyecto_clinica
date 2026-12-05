@@ -521,7 +521,7 @@ exports.revealWhatsappAccountToken = async (req, res) => {
 
   try {
     // Defensa adicional a requireRole('admin') de la ruta.
-    if (!req.user?.isSuperAdmin && req.role !== 'admin') {
+    if (!req.user?.isSuperAdmin && !['admin', 'administrador'].includes(req.role)) {
       return res.status(403).json({ message: 'Solo un administrador puede mostrar el token' });
     }
 
@@ -1150,7 +1150,7 @@ exports.revealConversionsApiToken = async (req, res) => {
 
   try {
     // Defensa adicional a requireRole('admin') de la ruta.
-    if (!req.user?.isSuperAdmin && req.role !== 'admin') {
+    if (!req.user?.isSuperAdmin && !['admin', 'administrador'].includes(req.role)) {
       return res.status(403).json({ message: 'Solo un administrador puede mostrar el token' });
     }
 

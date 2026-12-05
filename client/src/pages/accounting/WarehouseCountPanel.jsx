@@ -37,6 +37,7 @@ const estado = (it) => {
 };
 
 export default function WarehouseCountPanel({ warehouses, initialWarehouse = '' }) {
+  const { restrictedAdmin } = useAuth();
   const activas = warehouses.filter((w) => w.active !== false);
   // Descartar un borrador es de quien puede confirmar tomas (admin, contabilidad y su asistente).
   const { hasRole } = useAuth();
@@ -230,7 +231,7 @@ export default function WarehouseCountPanel({ warehouses, initialWarehouse = '' 
           )}
           <div className="flex flex-wrap gap-2 ml-auto">
             {!enCurso && (
-              <button onClick={iniciar} disabled={busy || !bodega}
+              <button onClick={iniciar} disabled={restrictedAdmin || (busy || !bodega)}
                 className="px-4 py-2 bg-emerald-600 text-white rounded-xl flex items-center gap-2 disabled:opacity-50">
                 <HiOutlinePlus /> Iniciar toma física
               </button>
@@ -245,7 +246,7 @@ export default function WarehouseCountPanel({ warehouses, initialWarehouse = '' 
               <>
                 <input ref={fileRef} type="file" accept=".xlsx" className="hidden"
                   onChange={(e) => subir(e.target.files?.[0])} />
-                <button onClick={() => fileRef.current?.click()} disabled={busy}
+                <button onClick={() => fileRef.current?.click()} disabled={restrictedAdmin || (busy)}
                   className="px-4 py-2 bg-sky-600 text-white rounded-xl flex items-center gap-2 disabled:opacity-50">
                   <HiOutlineArrowUpTray /> {busy ? 'Cargando…' : 'Subir Excel contado'}
                 </button>
@@ -254,7 +255,7 @@ export default function WarehouseCountPanel({ warehouses, initialWarehouse = '' 
                   <HiOutlineArrowTopRightOnSquare /> Revisar y confirmar
                 </Link>
                 {puedeEliminar && (
-                  <button onClick={eliminarBorrador} disabled={busy}
+                  <button onClick={eliminarBorrador} disabled={restrictedAdmin || (busy)}
                     className="px-4 py-2 bg-white border border-rose-200 text-rose-600 rounded-xl flex items-center gap-2 hover:bg-rose-50 disabled:opacity-50">
                     <HiOutlineTrash /> Eliminar borrador
                   </button>

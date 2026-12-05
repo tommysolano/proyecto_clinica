@@ -52,7 +52,7 @@ const veTodo = (req) => !!req.user.isSuperAdmin || ['contabilidad', 'asistente_c
  * Cajero y ADMIN ven solo SUS cajas (las que abrieron o cerraron), igual que cualquiera que
  * factura: un admin que cobra veía las cajas de los demás debajo de la suya.
  */
-const soloPropias = (req) => !veTodo(req) && ['cajero', 'admin'].includes(req.role);
+const soloPropias = (req) => !veTodo(req) && ['cajero', 'admin', 'administrador'].includes(req.role);
 
 /**
  * Sucursales cuyas cajas puede consultar el usuario: quien ve todo, todas las de la empresa

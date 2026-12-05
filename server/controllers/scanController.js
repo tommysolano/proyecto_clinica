@@ -663,7 +663,7 @@ exports.renameScan = async (req, res) => {
  * ve un botón que el servidor le rechaza (o al revés, no ve uno que sí podría).
  */
 const puedeBorrar = (doc, req) =>
-  req.role === 'admin'
+  ['admin', 'administrador'].includes(req.role)
   || !!req.user.isSuperAdmin
   || String(doc.createdBy) === String(req.user._id);
 

@@ -37,7 +37,7 @@ const FORMAS_DE_PAGO = ['efectivo', 'transferencia', 'tarjeta_credito', 'tarjeta
  * su seguimiento.
  */
 const puedeFijarValor = (req) =>
-  !!req.user?.isSuperAdmin || ['admin', 'cajero', 'call_center', 'marketing'].includes(req.role);
+  !!req.user?.isSuperAdmin || ['admin', 'administrador', 'cajero', 'call_center', 'marketing'].includes(req.role);
 
 /**
  * Aplica sobre la cita el valor acordado y/o el canje que venga en el cuerpo de

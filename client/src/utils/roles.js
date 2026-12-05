@@ -27,15 +27,35 @@ export function isRestrictedAssistantPage(role, path) {
 export function roleSatisfies(userRole, allowedRoles) {
   if (!userRole || !Array.isArray(allowedRoles)) return false;
   if (allowedRoles.includes(userRole)) return true;
+  if (userRole === 'administrador' && allowedRoles.includes('admin')) return true;
   if (userRole === 'asistente_contable' && allowedRoles.includes('contabilidad')) return true;
   if (DOCTOR_SPECIALTY_ROLES.includes(userRole) && allowedRoles.includes('doctor')) return true;
   return false;
 }
 
+export const restrictedAdministrator = (role, user) => role === 'administrador' && !user?.isSuperAdmin;
+export const canAssignRole = (assignedRole, role, user) => !restrictedAdministrator(role, user)
+  || !['admin', 'contabilidad', 'asistente_contable'].includes(assignedRole);
+export const canManageStaff = (target, role, user) => !restrictedAdministrator(role, user)
+  || (!target?.isSuperAdmin && !(target?.clinics || []).some((c) => !canAssignRole(c.role, role, user)));
+
+export function isRestrictedAdministratorPage(role, path) {
+  if (role !== 'administrador') return false;
+  let normalized;
+  try { normalized = decodeURIComponent(String(path || '')).toLowerCase().replace(/\/+$/, ''); } catch { return true; }
+  return ['/accounting/financial-reports', '/accounting/management-reports', '/accounting/sales-reports',
+    '/accounting/sri-reports', '/accounting/sri-declarations', '/accounting/sri-annexes', '/accounting/profitability',
+    '/accounting/costos-venta', '/accounting/ledger', '/accounting/trial-balance', '/accounting/period-balances',
+    '/accounting/cash-flow', '/accounting/accounting-health', '/accounting/audit-logs', '/accounting/contifico-archive',
+    '/accounting/ar-aging', '/accounting/ap-aging', '/accounting/cartera', '/accounting/cuentas-por-cobrar',
+    '/accounting/cuentas-por-pagar', '/accounting/dashboard', '/accounting/product-sales'].some((base) => normalized === base || normalized.startsWith(`${base}/`));
+}
+
 // Etiqueta legible de cada rol. Fuente única para el sidebar, la agenda y los
 // dashboards, que antes repetían el mismo mapa cada uno por su lado.
 export const ROLE_LABELS = {
-  admin: 'Administrador',
+  admin: 'Director general',
+  administrador: 'Administrador',
   cajero: 'Cajero',
   contabilidad: 'Contabilidad',
   asistente_contable: 'Asistente contable',
@@ -68,7 +88,7 @@ export const ROLE_LABELS = {
 // cliente NO expande desde 'doctor' (ver DOCTOR_SPECIALTY_ROLES arriba).
 // Call center y marketing ven los datos completos del perfil. Estas listas se
 // comparten entre Datos, la cabecera del paciente y su formulario de edición.
-export const ROLES_VEN_CEDULA = ['admin', 'cajero', 'doctor', 'optica', 'call_center', 'marketing'];
+export const ROLES_VEN_CEDULA = ['admin', 'administrador', 'cajero', 'doctor', 'optica', 'call_center', 'marketing'];
 
 /**
  * Quién ve el CORREO: administración, quien atiende, mostrador y el CRM.
@@ -82,7 +102,7 @@ export const ROLES_VEN_CEDULA = ['admin', 'cajero', 'doctor', 'optica', 'call_ce
  * solo decide si se pinta el hueco. 'optica' va enumerada porque en el cliente
  * NO expande desde 'doctor' (ver DOCTOR_SPECIALTY_ROLES arriba).
  */
-export const ROLES_VEN_CORREO = ['admin', 'doctor', 'optica', 'cajero', 'call_center', 'marketing'];
+export const ROLES_VEN_CORREO = ['admin', 'administrador', 'doctor', 'optica', 'cajero', 'call_center', 'marketing'];
 
 /**
  * Quién ve la DIRECCIÓN: administración, mostrador, call center y marketing.
@@ -93,7 +113,7 @@ export const ROLES_VEN_CORREO = ['admin', 'doctor', 'optica', 'cajero', 'call_ce
  *
  * Espejo de la capacidad `patients.address`.
  */
-export const ROLES_VEN_DIRECCION = ['admin', 'cajero', 'call_center', 'marketing'];
+export const ROLES_VEN_DIRECCION = ['admin', 'administrador', 'cajero', 'call_center', 'marketing'];
 
 /**
  * Quién ve el TELÉFONO y WHATSAPP: administración, mostrador, call center y marketing.
@@ -106,7 +126,7 @@ export const ROLES_VEN_DIRECCION = ['admin', 'cajero', 'call_center', 'marketing
  * lo que NO tiene es la capacidad entera `patients.contactData`, que además abre
  * la hoja MSP completa y las columnas del Excel de pacientes.
  */
-export const ROLES_VEN_TELEFONO = ['admin', 'cajero', 'call_center', 'marketing'];
+export const ROLES_VEN_TELEFONO = ['admin', 'administrador', 'cajero', 'call_center', 'marketing'];
 
 /**
  * Quién VE Y OPERA toda la organización, no solo su sucursal: administración,
@@ -117,7 +137,7 @@ export const ROLES_VEN_TELEFONO = ['admin', 'cajero', 'call_center', 'marketing'
  * El call center entra porque no trabaja EN una sede: atiende el teléfono y el
  * WhatsApp de la clínica entera y agenda donde le pida el paciente.
  */
-export const ROLES_TODA_LA_ORG = ['admin', 'cajero', 'call_center'];
+export const ROLES_TODA_LA_ORG = ['admin', 'administrador', 'cajero', 'call_center'];
 
 /**
  * Quién trabaja para TODAS LAS EMPRESAS (oct-2026): el CRM es uno solo, así que el

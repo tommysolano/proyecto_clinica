@@ -1,3 +1,4 @@
+import { useAuth } from '../../context/AuthContext';
 import { useEffect, useMemo, useState, Fragment } from 'react';
 import api from '../../api/axios';
 import toast from 'react-hot-toast';
@@ -20,6 +21,7 @@ const EMPTY_WH = {
 };
 
 export default function Warehouses() {
+  const { restrictedAdmin } = useAuth();
   const [tab, setTab] = useState('list');
   const [list, setList] = useState([]);
   const [stock, setStock] = useState([]);
@@ -191,8 +193,8 @@ export default function Warehouses() {
       <div className="flex items-center justify-between flex-wrap gap-2">
         <h1 className="text-2xl font-bold text-slate-800 tracking-tight flex items-center gap-2"><HiOutlineCube className="text-emerald-600" /> Bodegas</h1>
         <div className="flex gap-2">
-          {list.length >= 2 && <button onClick={() => setShowTransfer(true)} className="px-4 py-2 bg-sky-600 text-white rounded-xl shadow-sm shadow-sky-600/20 flex items-center gap-2"><HiOutlineArrowsRightLeft /> Traslado</button>}
-          {tab === 'list' && <button onClick={() => { setEditing(null); setForm(EMPTY_WH); setShow(true); }} className="px-4 py-2 bg-emerald-600 text-white rounded-xl shadow-sm shadow-emerald-600/20 flex items-center gap-2"><HiOutlinePlus /> Nueva</button>}
+          {list.length >= 2 && <button disabled={restrictedAdmin} onClick={() => setShowTransfer(true)} className="px-4 py-2 bg-sky-600 text-white rounded-xl shadow-sm shadow-sky-600/20 flex items-center gap-2"><HiOutlineArrowsRightLeft /> Traslado</button>}
+          {tab === 'list' && <button disabled={restrictedAdmin} onClick={() => { setEditing(null); setForm(EMPTY_WH); setShow(true); }} className="px-4 py-2 bg-emerald-600 text-white rounded-xl shadow-sm shadow-emerald-600/20 flex items-center gap-2"><HiOutlinePlus /> Nueva</button>}
         </div>
       </div>
 
@@ -232,7 +234,7 @@ export default function Warehouses() {
                   </td>
                   <td className="px-3 py-2 text-center">{w.isMain ? '✓' : '—'}</td>
                   <td className="px-3 py-2 flex gap-1 justify-end">
-                    <button onClick={() => {
+                    <button disabled={restrictedAdmin} onClick={() => {
                       setEditing(w);
                       setForm({
                         code: w.code, name: w.name, address: w.address || '',
@@ -242,14 +244,14 @@ export default function Warehouses() {
                       });
                       setShow(true);
                     }} className="text-blue-600" title="Editar"><HiOutlinePencilSquare className="w-4 h-4" /></button>
-                    <button
+                    <button disabled={restrictedAdmin}
                       onClick={() => toggleActive(w)}
                       title={w.active === false ? 'Activar la bodega' : 'Inactivar la bodega'}
                       className={`text-xs font-medium px-2 py-0.5 rounded-lg border ${w.active === false ? 'text-emerald-700 border-emerald-200 bg-emerald-50' : 'text-amber-700 border-amber-200 bg-amber-50'}`}
                     >
                       {w.active === false ? 'Activar' : 'Inactivar'}
                     </button>
-                    <button onClick={() => remove(w)} className="text-rose-600" title="Eliminar"><HiOutlineTrash className="w-4 h-4" /></button>
+                    <button disabled={restrictedAdmin} onClick={() => remove(w)} className="text-rose-600" title="Eliminar"><HiOutlineTrash className="w-4 h-4" /></button>
                   </td>
                 </tr>
               ))}
@@ -475,7 +477,7 @@ export default function Warehouses() {
             <input type="checkbox" checked={form.active !== false} onChange={(e) => setForm({ ...form, active: e.target.checked })} />
             Bodega activa (una inactiva no admite compras, ventas, traslados, movimientos ni tomas físicas nuevas)
           </label>
-          <div className="flex justify-end gap-2"><button type="button" onClick={() => setShow(false)} className="px-4 py-2 bg-slate-200 rounded-xl">Cancelar</button><button className="px-4 py-2 bg-emerald-600 text-white rounded-xl shadow-sm shadow-emerald-600/20">Guardar</button></div>
+          <div className="flex justify-end gap-2"><button type="button" onClick={() => setShow(false)} className="px-4 py-2 bg-slate-200 rounded-xl">Cancelar</button><button disabled={restrictedAdmin} className="px-4 py-2 bg-emerald-600 text-white rounded-xl shadow-sm shadow-emerald-600/20">Guardar</button></div>
         </form>
       </Modal>
 

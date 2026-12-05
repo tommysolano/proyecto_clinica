@@ -99,10 +99,10 @@ function init(httpServer) {
     }
     // Call center ÚNICO: los agentes (de cualquier sucursal) comparten una sola
     // bandeja. Se unen a una sala común para recibir los eventos de chat en vivo.
-    if (user.isSuperAdmin || ['admin', 'marketing', 'call_center'].includes(role)) {
+    if (user.isSuperAdmin || ['admin', 'administrador', 'marketing', 'call_center'].includes(role)) {
       socket.join('callcenter');
     }
-    if (user.isSuperAdmin || ['admin', 'marketing'].includes(role)) {
+    if (user.isSuperAdmin || ['admin', 'administrador', 'marketing'].includes(role)) {
       socket.join('callcenter-supervisors');
     } else if (role === 'call_center') {
       socket.join('callcenter-agents');
@@ -114,7 +114,7 @@ function init(httpServer) {
      * los demás asesores. `typingId` distingue dos pestañas del mismo usuario;
      * cerrar una no apaga por error el indicador de la otra.
     */
-    const canUseSharedChat = user.isSuperAdmin || ['admin', 'marketing', 'call_center'].includes(role);
+    const canUseSharedChat = user.isSuperAdmin || ['admin', 'administrador', 'marketing', 'call_center'].includes(role);
     const validConversationId = (value) => /^[a-f\d]{24}$/i.test(String(value || ''));
     const loadTypingConversation = async (conversationId) => {
       if (!validConversationId(conversationId)) return null;

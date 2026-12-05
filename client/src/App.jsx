@@ -236,7 +236,7 @@ function RoleDashboard() {
     case 'call_center': return <DashboardCallCenter />;
     case 'marketing': return <DashboardMarketing />;
     case 'enfermero': return <DashboardEnfermero />;
-    case 'admin':
+    case 'administrador': case 'admin':
     default: return <DashboardAdmin />;
   }
 }

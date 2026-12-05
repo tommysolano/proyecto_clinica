@@ -34,7 +34,7 @@ const publisher = require('../utils/social/publisher');
 const EDITABLE = ['draft', 'in_review', 'scheduled', 'failed', 'cancelled'];
 const NETWORKS = SocialPost.NETWORKS;
 
-const isAdmin = (req) => Boolean(req.user?.isSuperAdmin) || req.role === 'admin';
+const isAdmin = (req) => Boolean(req.user?.isSuperAdmin) || ['admin', 'administrador'].includes(req.role);
 const isId = (v) => mongoose.Types.ObjectId.isValid(String(v || ''));
 const who = (req) => ({ user: req.user?._id || null, userName: req.user?.name || '' });
 
@@ -706,7 +706,7 @@ exports.listTeam = async (req, res) => {
   try {
     const users = await User.find({
       active: { $ne: false },
-      $or: [{ 'clinics.role': { $in: ['admin', 'marketing'] } }, { isSuperAdmin: true }],
+      $or: [{ 'clinics.role': { $in: ['admin', 'administrador', 'marketing'] } }, { isSuperAdmin: true }],
     })
       .select('name')
       .sort({ name: 1 })

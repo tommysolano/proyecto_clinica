@@ -34,7 +34,7 @@ const clinicasQueGestiona = async (req) => {
     ? { active: { $ne: false } }
     : {
         _id: {
-          $in: (req.user.clinics || []).filter((c) => c.role === 'admin').map((c) => c.clinic),
+          $in: (req.user.clinics || []).filter((c) => ['admin', 'administrador'].includes(c.role)).map((c) => c.clinic),
         },
         active: { $ne: false },
       };
@@ -136,8 +136,8 @@ exports.updateStaffAssignments = async (req, res) => {
      */
     if (!req.user.isSuperAdmin && String(target._id) === String(req.user._id)) {
       for (const c of target.clinics) {
-        if (c.role !== 'admin' || !gestionables.has(String(c.clinic))) continue;
-        if (porClinica.get(String(c.clinic))?.role !== 'admin') {
+        if (!['admin', 'administrador'].includes(c.role) || !gestionables.has(String(c.clinic))) continue;
+        if (!['admin', 'administrador'].includes(porClinica.get(String(c.clinic))?.role)) {
           return res.status(400).json({
             message: 'No puedes quitarte a ti mismo el rol de administrador. Pídeselo a otro administrador.',
             code: 'SELF_DEMOTION',
@@ -687,7 +687,7 @@ exports.getBillingStaff = async (req, res) => {
   try {
     const users = await User.find({
       active: { $ne: false },
-      clinics: { $elemMatch: { role: { $in: ['admin', 'cajero'] } } },
+      clinics: { $elemMatch: { role: { $in: ['admin', 'administrador', 'cajero'] } } },
     })
       .select('name email canBill clinics.role clinics.clinic')
       .populate('clinics.clinic', 'name nombreComercial')
@@ -699,7 +699,7 @@ exports.getBillingStaff = async (req, res) => {
       email: u.email,
       canBill: !!u.canBill,
       sucursales: (u.clinics || [])
-        .filter((c) => ['admin', 'cajero'].includes(c.role))
+        .filter((c) => ['admin', 'administrador', 'cajero'].includes(c.role))
         .map((c) => ({ nombre: c.clinic?.nombreComercial || c.clinic?.name || '', rol: c.role })),
     })));
   } catch (error) {

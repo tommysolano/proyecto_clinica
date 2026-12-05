@@ -18,10 +18,10 @@ const { VALID_ROLES, DOCTOR_LIKE_ROLES } = require('../constants/roles');
  * /call-center-config son admin+marketing): mandar ahí a otro rol sería mandarlo
  * a una pantalla que no puede abrir.
  */
-const MARKETING_ROLES = ['admin', 'marketing'];
+const MARKETING_ROLES = ['admin', 'administrador', 'marketing'];
 
 const TYPE_ROLES = {
-  contifico_sync_blocked: ['admin', 'contabilidad', 'asistente_contable'],
+  contifico_sync_blocked: ['admin', 'administrador', 'contabilidad', 'asistente_contable'],
   template_category_changed: MARKETING_ROLES,
   template_status_changed: MARKETING_ROLES,
   template_check_failed: MARKETING_ROLES,
@@ -39,12 +39,12 @@ const TYPE_ROLES = {
   // que aquí solo se declara qué roles pueden verlas en su campana.
   // Sale de DOCTOR_LIKE_ROLES: una especialidad nueva la hereda sin tocar esta
   // lista, que es justo lo que no pasó con las anteriores.
-  appointment_assigned: ['admin', ...DOCTOR_LIKE_ROLES],
-  appointment_nursing: ['admin', 'enfermero'],
+  appointment_assigned: ['admin', 'administrador', ...DOCTOR_LIKE_ROLES],
+  appointment_nursing: ['admin', 'administrador', 'enfermero'],
   // Solicitudes de traslado entre bodegas (nov-2026): la nueva la ve quien la atiende; la
   // respuesta va dirigida a quien la pidió (campo `user`).
-  transfer_request_new: ['admin', 'contabilidad', 'asistente_contable'],
-  transfer_request_resolved: ['admin', 'contabilidad', 'asistente_contable', 'cajero'],
+  transfer_request_new: ['admin', 'administrador', 'contabilidad', 'asistente_contable'],
+  transfer_request_resolved: ['admin', 'administrador', 'contabilidad', 'asistente_contable', 'cajero'],
   // El aviso de prueba lo pide uno mismo desde la campana: lo ve cualquiera.
   push_test: VALID_ROLES,
 };

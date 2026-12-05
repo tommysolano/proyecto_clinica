@@ -492,7 +492,7 @@ export default function Chats() {
   const [agents, setAgents] = useState([]);
 
   const isSupervisor = role === 'marketing';
-  const isAdmin = role === 'admin' || user?.isSuperAdmin;
+  const isAdmin = ['admin', 'administrador'].includes(role) || user?.isSuperAdmin;
   // Transferir el chat lo puede hacer CUALQUIER usuario de la bandeja; el reparto
   // automático (round-robin) dentro del transferidor sigue siendo de admin/supervisor.
   const canAutoAssign = isSupervisor || isAdmin;

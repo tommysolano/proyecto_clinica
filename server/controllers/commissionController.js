@@ -35,7 +35,7 @@ exports.nursingRecommendations = async (req, res) => {
   catch (e) { res.status(e.status || 500).json({ message: e.status ? e.message : 'Error al cargar las bioresonancias recomendadas' }); }
 };
 
-const ROLE_LABELS = { admin: 'Administrador', doctor: 'Médico', optica: 'Óptica', ginecologia: 'Ginecología', podologia: 'Podología', odontologia: 'Odontología', odontologia_neurofocal: 'Odontología Neurofocal', cosmetologia: 'Cosmetología', cardiologia: 'Cardiología', terapeuta: 'Terapeuta', nurse: 'Enfermero/a', enfermero: 'Enfermero/a', call_center: 'Call center', marketing: 'Marketing', contabilidad: 'Contabilidad', asistente_contable: 'Asistente contable' };
+const ROLE_LABELS = { admin: 'Director general', administrador: 'Administrador', doctor: 'Médico', optica: 'Óptica', ginecologia: 'Ginecología', podologia: 'Podología', odontologia: 'Odontología', odontologia_neurofocal: 'Odontología Neurofocal', cosmetologia: 'Cosmetología', cardiologia: 'Cardiología', terapeuta: 'Terapeuta', nurse: 'Enfermero/a', enfermero: 'Enfermero/a', call_center: 'Call center', marketing: 'Marketing', contabilidad: 'Contabilidad', asistente_contable: 'Asistente contable' };
 
 // Especialidades que heredan una regla escrita para el rol 'doctor' (ver matchTarget).
 //

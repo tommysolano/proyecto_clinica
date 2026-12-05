@@ -57,7 +57,8 @@ const atiendePacientes = (role) => isDoctorRole(role) || role === NURSE_ROLE;
 
 /** Todos los roles asignables a un usuario dentro de una sucursal. */
 const VALID_ROLES = [
-  'admin',
+  'admin', // Director general: conserva las asignaciones y permisos históricos.
+  'administrador', // Hereda administración con las restricciones de restrictedAdministrator.
   'cajero',
   'contabilidad',
   'asistente_contable',

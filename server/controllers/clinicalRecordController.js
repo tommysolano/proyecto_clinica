@@ -77,7 +77,7 @@ const { atiendePacientes, NURSE_ROLE, isDoctorRole } = require('../constants/rol
  */
 const puedeEscribirFicha = (req) =>
   !!req.user?.isSuperAdmin
-  || req.role === 'admin'
+  || ['admin', 'administrador'].includes(req.role)
   || req.role === 'cajero'
   || req.role === NURSE_ROLE
   || isDoctorRole(req.role);
@@ -256,7 +256,7 @@ const actuaComoTerapeuta = (req) =>
  * entrado en modo doctor (sep-2026).
  */
 const canReadTherapy = (req) =>
-  !!req?.user?.isSuperAdmin || req?.role === 'admin' || req?.role === THERAPIST_ROLE
+  !!req?.user?.isSuperAdmin || ['admin', 'administrador'].includes(req?.role) || req?.role === THERAPIST_ROLE
   || !!req?.user?.alsoTherapist;
 
 /**
@@ -2161,7 +2161,7 @@ exports.updateFollowUp = async (req, res) => {
     // Autor o administrador. El super-admin entra por `isSuperAdmin`, como en el
     // resto del sistema.
     const esAutor = String(fu.createdBy || '') === String(req.user._id);
-    const esAdmin = req.role === 'admin' || req.user?.isSuperAdmin;
+    const esAdmin = ['admin', 'administrador'].includes(req.role) || req.user?.isSuperAdmin;
     if (!esAutor && !esAdmin) {
       return res.status(403).json({
         message: 'Solo quien escribió el seguimiento (o un administrador) puede editarlo',
@@ -2577,7 +2577,7 @@ exports.undoSerumAdministration = async (req, res) => {
     const ultima = (item.administrations || [])[item.administrations.length - 1];
     if (!ultima) return res.status(400).json({ message: 'No hay ninguna administración que deshacer' });
 
-    const esAdmin = req.user.isSuperAdmin || req.role === 'admin';
+    const esAdmin = req.user.isSuperAdmin || ['admin', 'administrador'].includes(req.role);
     if (!esAdmin && String(ultima.by) !== String(req.user._id)) {
       return res.status(403).json({ message: 'Solo quien la registró (o un administrador) puede deshacerla' });
     }
@@ -2702,7 +2702,7 @@ exports.undoSerumNotApplied = async (req, res) => {
     const entrada = (item.noAplicaciones || []).id(noId);
     if (!entrada) return res.status(404).json({ message: 'Esa constancia ya no existe' });
 
-    const esAdmin = req.user.isSuperAdmin || req.role === 'admin';
+    const esAdmin = req.user.isSuperAdmin || ['admin', 'administrador'].includes(req.role);
     if (!esAdmin && String(entrada.by) !== String(req.user._id)) {
       return res.status(403).json({ message: 'Solo quien la registró (o un administrador) puede quitarla' });
     }
@@ -2851,7 +2851,7 @@ exports.deleteFollowUpAttachment = async (req, res) => {
     // El administrador conserva la capacidad de corregir cualquier adjunto.
     // Los adjuntos antiguos sin `uploadedBy` quedan solo para administración:
     // no es seguro adivinar su autor a partir del autor del seguimiento.
-    const isAdmin = !!req.user?.isSuperAdmin || req.role === 'admin';
+    const isAdmin = !!req.user?.isSuperAdmin || ['admin', 'administrador'].includes(req.role);
     const isUploader = att.uploadedBy && String(att.uploadedBy) === String(req.user?._id);
     if (!isAdmin && !isUploader) {
       return res.status(403).json({ message: 'Solo puedes eliminar los archivos que tú subiste' });

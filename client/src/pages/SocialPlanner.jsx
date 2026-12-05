@@ -36,7 +36,7 @@ function monthRange(year, month) {
 
 export default function SocialPlanner() {
   const { role, user } = useAuth();
-  const isAdmin = role === 'admin' || Boolean(user?.isSuperAdmin);
+  const isAdmin = ['admin', 'administrador'].includes(role) || Boolean(user?.isSuperAdmin);
   const [searchParams, setSearchParams] = useSearchParams();
   const [tab, setTab] = useState('calendar');
   const [accounts, setAccounts] = useState([]);

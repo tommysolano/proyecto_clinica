@@ -38,7 +38,7 @@ const { ensureCompanyCache, companyOfClinicSync, sisterClinicsSync, userCompanyI
 
 const veTodaLaOrganizacion = (req) =>
   !!req.user?.isSuperAdmin
-  || ['admin', 'cajero', 'call_center', 'marketing'].includes(req.role);
+  || ['admin', 'administrador', 'cajero', 'call_center', 'marketing'].includes(req.role);
 
 /**
  * ¿TRABAJA PARA TODAS LAS EMPRESAS? (oct-2026) El CRM es uno para todas: call center

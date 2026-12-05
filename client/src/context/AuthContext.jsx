@@ -166,6 +166,7 @@ export function AuthProvider({ children }) {
         selectClinic,
         logout,
         hasRole,
+        restrictedAdmin: role === 'administrador' && !user?.isSuperAdmin,
         refreshMe,
       }}
     >

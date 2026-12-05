@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useAuth } from '../../context/AuthContext';
 import api from '../../api/axios';
 import toast from 'react-hot-toast';
 import { downloadFile } from '../../utils/download';
@@ -48,6 +49,8 @@ const TYPES = [
 ];
 
 function ImportCard({ type }) {
+  const { restrictedAdmin } = useAuth();
+  const readOnly = restrictedAdmin && ['categorias', 'productos', 'activos'].includes(type.key);
   const [file, setFile] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [result, setResult] = useState(null);
@@ -93,7 +96,7 @@ function ImportCard({ type }) {
           <HiOutlineArrowUpTray className="w-4 h-4" /> {file ? file.name : 'Elegir archivo…'}
         </label>
         <input id={inputId} type="file" accept=".xlsx" className="hidden" onChange={(e) => setFile(e.target.files?.[0] || null)} />
-        <button onClick={upload} disabled={!file || uploading} className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs bg-emerald-600 text-white rounded-lg disabled:opacity-40">
+        <button onClick={upload} disabled={readOnly || !file || uploading} className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs bg-emerald-600 text-white rounded-lg disabled:opacity-40">
           <HiOutlineCloudArrowUp className="w-4 h-4" /> {uploading ? 'Importando…' : 'Importar'}
         </button>
       </div>

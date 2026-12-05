@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import api from '../api/axios';
-import { roleSatisfies, ROLE_LABELS, isRestrictedAssistantPage } from '../utils/roles';
+import { roleSatisfies, ROLE_LABELS, isRestrictedAssistantPage, isRestrictedAdministratorPage } from '../utils/roles';
 import NotificationBell from './NotificationBell';
 import AccountingScopeSwitch from './AccountingScopeSwitch';
 import { companiesOf } from '../utils/companies';
@@ -397,6 +397,7 @@ export default function Layout({ children }) {
     if (user?.isSuperAdmin) return true;
     if (!role) return false;
     if (isRestrictedAssistantPage(role, item.path)) return false;
+    if (isRestrictedAdministratorPage(role, item.path)) return false;
     return roleSatisfies(role, item.roles);
   };
 

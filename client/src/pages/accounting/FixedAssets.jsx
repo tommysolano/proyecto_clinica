@@ -1,3 +1,4 @@
+import { useAuth } from '../../context/AuthContext';
 import { useEffect, useState } from 'react';
 import api from '../../api/axios';
 import toast from 'react-hot-toast';
@@ -26,6 +27,7 @@ const asList = (data) => {
 };
 
 export default function FixedAssets() {
+  const { restrictedAdmin } = useAuth();
   const [list, setList] = useState([]);
   const [categories, setCategories] = useState([]);
   const [clinics, setClinics] = useState([]);
@@ -152,8 +154,8 @@ export default function FixedAssets() {
         <h1 className="text-2xl font-bold text-slate-800 tracking-tight flex items-center gap-2"><HiOutlineBuildingLibrary className="text-emerald-600" /> Activos Fijos</h1>
         <div className="flex gap-2">
           <Link to="/accounting/inv-categories?kind=ACTIVO_FIJO" className="px-4 py-2 bg-white border border-slate-200 text-slate-700 rounded-lg flex items-center gap-2 hover:bg-slate-50"><HiOutlineSquares2X2 /> Categorías y tipos</Link>
-          <button onClick={() => { setDepPreview(null); setShowDep(true); }} className="px-4 py-2 bg-amber-500 text-white rounded-lg flex items-center gap-2"><HiOutlineCalculator /> Correr depreciación</button>
-          <button onClick={openNew} className="px-4 py-2 bg-emerald-600 text-white rounded-xl shadow-sm shadow-emerald-600/20 flex items-center gap-2"><HiOutlinePlus /> Nuevo</button>
+          <button disabled={restrictedAdmin} onClick={() => { setDepPreview(null); setShowDep(true); }} className="px-4 py-2 bg-amber-500 text-white rounded-lg flex items-center gap-2"><HiOutlineCalculator /> Correr depreciación</button>
+          <button disabled={restrictedAdmin} onClick={openNew} className="px-4 py-2 bg-emerald-600 text-white rounded-xl shadow-sm shadow-emerald-600/20 flex items-center gap-2"><HiOutlinePlus /> Nuevo</button>
         </div>
       </div>
       <div className="bg-white rounded-2xl shadow-md shadow-slate-200/60 overflow-hidden">
@@ -178,7 +180,7 @@ export default function FixedAssets() {
                 <td className="px-3 py-2 text-center text-xs">{a.status}</td>
                 <td className="px-3 py-2 flex gap-1 justify-end">
                   <button onClick={() => openDetail(a)} className="text-emerald-600" title="Ver"><HiOutlineEye className="w-4 h-4" /></button>
-                  <button onClick={() => openEdit(a)} className="text-blue-600" title="Editar"><HiOutlinePencilSquare className="w-4 h-4" /></button>
+                  <button disabled={restrictedAdmin} onClick={() => openEdit(a)} className="text-blue-600" title="Editar"><HiOutlinePencilSquare className="w-4 h-4" /></button>
                 </td>
               </tr>
             ))}
@@ -248,7 +250,7 @@ export default function FixedAssets() {
           ) : (
             <p className="text-xs text-slate-400">Selecciona una categoría para ver su configuración contable y de depreciación.</p>
           )}
-          <div className="flex justify-end gap-2"><button type="button" onClick={() => setShow(false)} className="px-4 py-2 bg-slate-200 rounded-xl">Cancelar</button><button className="px-4 py-2 bg-emerald-600 text-white rounded-xl shadow-sm shadow-emerald-600/20">Guardar</button></div>
+          <div className="flex justify-end gap-2"><button type="button" onClick={() => setShow(false)} className="px-4 py-2 bg-slate-200 rounded-xl">Cancelar</button><button disabled={restrictedAdmin} className="px-4 py-2 bg-emerald-600 text-white rounded-xl shadow-sm shadow-emerald-600/20">Guardar</button></div>
         </form>
       </Modal>
 
@@ -299,7 +301,7 @@ export default function FixedAssets() {
         </div>
         <label className="flex items-center gap-2 text-sm text-slate-700 mb-3"><input type="checkbox" checked={depForm.catchUp} onChange={(e) => { setDepForm({ ...depForm, catchUp: e.target.checked }); setDepPreview(null); }} /> Depreciar meses pendientes</label>
         {depPreview && <div className="mb-3 max-h-52 overflow-y-auto rounded-lg border border-slate-200 text-sm"><div className="p-2 font-semibold">Pendiente: ${fmt(depPreview.total)} en {depPreview.periods.length} mes(es)</div>{depPreview.periods.map((p) => <div key={p.period} className={`flex justify-between border-t p-2 ${p.blocked ? 'text-rose-700 bg-rose-50' : ''}`}><span>{p.period} · {p.count} activo(s) {p.reason && `· ${p.reason}`}</span><strong>${fmt(p.amount)}</strong></div>)}{depPreview.tooMany && <p className="p-2 text-rose-700">Hay más de 24 meses; seleccione un corte anterior.</p>}</div>}
-        <div className="flex justify-end gap-2"><button onClick={() => setShowDep(false)} className="px-4 py-2 bg-slate-200 rounded-xl">Cancelar</button><button onClick={previewDep} className="px-4 py-2 border border-emerald-600 text-emerald-700 rounded-xl">Vista previa</button><button onClick={runDep} disabled={!depPreview || depPreview.blocked || depPreview.tooMany} className="px-4 py-2 bg-emerald-600 text-white rounded-xl shadow-sm shadow-emerald-600/20 disabled:opacity-50">Procesar</button></div>
+        <div className="flex justify-end gap-2"><button onClick={() => setShowDep(false)} className="px-4 py-2 bg-slate-200 rounded-xl">Cancelar</button><button onClick={previewDep} className="px-4 py-2 border border-emerald-600 text-emerald-700 rounded-xl">Vista previa</button><button onClick={runDep} disabled={restrictedAdmin || (!depPreview || depPreview.blocked || depPreview.tooMany)} className="px-4 py-2 bg-emerald-600 text-white rounded-xl shadow-sm shadow-emerald-600/20 disabled:opacity-50">Procesar</button></div>
       </Modal>
     </div>
   );

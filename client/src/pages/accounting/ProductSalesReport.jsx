@@ -50,7 +50,7 @@ function TablaResumen({ titulo, filas }) {
 export default function ProductSalesReport() {
   const [params, setParams] = useSearchParams();
   const { role, user } = useAuth();
-  const puedeExportar = !!user?.isSuperAdmin || ['admin', 'contabilidad'].includes(role);
+  const puedeExportar = !!user?.isSuperAdmin || ['admin', 'administrador', 'contabilidad'].includes(role);
 
   const [filtros, setFiltros] = useState(() => ({
     startDate: params.get('startDate') || startOfMonth(),

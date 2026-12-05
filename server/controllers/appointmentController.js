@@ -147,7 +147,7 @@ async function usarSesionesPrepagadas(apt, userId) {
 /** Añade «Sesión n de N» (todos) y lo prepagado disponible (mostrador) a citas planas. */
 async function conSesionesPrepagadas(req, citas) {
   try {
-    const disponibles = !!req.user?.isSuperAdmin || ['admin', 'cajero'].includes(req.role);
+    const disponibles = !!req.user?.isSuperAdmin || ['admin', 'administrador', 'cajero'].includes(req.role);
     await require('../utils/sesionesPrepagadas').enriquecerCitas(citas, { disponibles });
   } catch (e) {
     console.warn('[citas] no se pudieron leer las sesiones prepagadas:', e.message);
@@ -1600,7 +1600,7 @@ exports.updateAppointment = async (req, res) => {
      */
     const clinicScope = existing.clinic;
 
-    const isAdmin = req.user.isSuperAdmin || req.role === 'admin';
+    const isAdmin = req.user.isSuperAdmin || ['admin', 'administrador'].includes(req.role);
     // Recepción (cajero/call_center) y marketing —que agenda y cierra desde el
     // chat del CRM— pueden reagendar/editar cualquier cita.
     // La comisión NO cambia: queda con el creador original (createdBy se preserva).
@@ -2153,7 +2153,7 @@ exports.clearFirstVisit = async (req, res) => {
     });
     if (!appointment) return res.status(404).json({ message: 'Cita no encontrada' });
 
-    const isAdmin = req.user.isSuperAdmin || req.role === 'admin';
+    const isAdmin = req.user.isSuperAdmin || ['admin', 'administrador'].includes(req.role);
     if (!isAdmin && req.role !== 'marketing') {
       return res.status(403).json({
         message: 'Solo administración y marketing pueden quitar el estado de paciente nuevo.',
@@ -2254,7 +2254,7 @@ exports.deleteAppointment = async (req, res) => {
     });
     if (!appointment) return res.status(404).json({ message: 'Cita no encontrada' });
 
-    const isAdmin = req.user.isSuperAdmin || req.role === 'admin';
+    const isAdmin = req.user.isSuperAdmin || ['admin', 'administrador'].includes(req.role);
     if (!isAdmin && req.role !== 'marketing') {
       return res.status(403).json({
         message: 'Solo administración y marketing pueden eliminar una cita.',
@@ -2382,7 +2382,7 @@ exports.startConsultation = async (req, res) => {
     });
     if (!appointment) return res.status(404).json({ message: 'Cita no encontrada' });
 
-    const isAdmin = req.user.isSuperAdmin || req.role === 'admin';
+    const isAdmin = req.user.isSuperAdmin || ['admin', 'administrador'].includes(req.role);
     const isAssignedDoctor =
       ((isDoctorRole(req.role)) && String(appointment.doctor) === String(req.user._id))
       // Odontología compartida: cualquier odontólogo entra a la cita de otro.
@@ -2435,7 +2435,7 @@ exports.endConsultation = async (req, res) => {
     });
     if (!appointment) return res.status(404).json({ message: 'Cita no encontrada' });
 
-    const isAdmin = req.user.isSuperAdmin || req.role === 'admin';
+    const isAdmin = req.user.isSuperAdmin || ['admin', 'administrador'].includes(req.role);
     const isAssignedDoctor =
       ((isDoctorRole(req.role)) && String(appointment.doctor) === String(req.user._id))
       // Odontología compartida: cualquier odontólogo entra a la cita de otro.
@@ -3023,7 +3023,7 @@ exports.marcarHidroterapia = async (req, res) => {
     const apt = await Appointment.findOne({ _id: req.params.id, ...filtroSucursalCita(req) });
     if (!apt) return res.status(404).json({ message: 'Cita no encontrada' });
 
-    const esMostrador = req.user.isSuperAdmin || req.role === 'admin' || req.role === 'cajero';
+    const esMostrador = req.user.isSuperAdmin || ['admin', 'administrador'].includes(req.role) || req.role === 'cajero';
     const miIdStr = String(req.user._id);
     let turno = null;
     if (req.body?.turnId && esMostrador) {
@@ -4508,7 +4508,7 @@ exports.nurseComplete = async (req, res) => {
   try {
     const apt = await Appointment.findOne({ _id: req.params.id, ...filtroSucursalCita(req) });
     if (!apt) return res.status(404).json({ message: 'Cita no encontrada' });
-    const isAdmin = req.user.isSuperAdmin || req.role === 'admin';
+    const isAdmin = req.user.isSuperAdmin || ['admin', 'administrador'].includes(req.role);
     /**
      * El permiso lo da EL TURNO PROPIO, no el espejo `attendedByNurse`.
      *

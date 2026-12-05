@@ -5,7 +5,7 @@ import api from '../../api/axios';
 import Modal from '../Modal';
 import NumericInput from '../NumericInput';
 
-const ROLE_LABEL = { admin: 'Administrador', cajero: 'Cajero', contabilidad: 'Contabilidad' };
+const ROLE_LABEL = { admin: 'Director general', administrador: 'Administrador', cajero: 'Cajero', contabilidad: 'Contabilidad' };
 const pad9 = (n) => String(n || 1).padStart(9, '0');
 const AMBIENTE_LABEL = { 1: 'Pruebas', 2: 'Producción' };
 

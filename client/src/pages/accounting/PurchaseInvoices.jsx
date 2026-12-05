@@ -123,7 +123,7 @@ const cambiarTipoDoc = (f, docType) => {
 };
 
 export default function PurchaseInvoices() {
-  const { hasRole } = useAuth();
+  const { hasRole, restrictedAdmin } = useAuth();
   const [list, setList] = useState([]);
   const [show, setShow] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false); // datos SRI opcionales del comprobante
@@ -1127,8 +1127,8 @@ export default function PurchaseInvoices() {
                       { key: 'abonos', label: 'Ver abonos', icon: HiOutlineListBullet, hidden: !((p.status === 'REGISTRADA' || p.status === 'PAGADA') && st.abonado > 0), onClick: () => openAbonos(p) },
                       { key: 'asiento', label: 'Ver asiento contable', icon: HiOutlineBookOpen, hidden: !((p.status === 'REGISTRADA' || p.status === 'PAGADA') && p.journalEntry), onClick: () => setJournalInv(p) },
                       { key: 'ret', label: 'Emitir retención', icon: HiOutlineReceiptPercent, hidden: !(!anulada && p.retentionTotal > 0 && !p.retentionVoucher), onClick: () => emitRetention(p) },
-                      { key: 'void', label: 'Anular', icon: HiOutlineNoSymbol, hidden: p.status !== 'REGISTRADA', onClick: () => voidIt(p), hint: 'Reversa el asiento y conserva el registro' },
-                      { key: 'del', label: 'Eliminar', icon: HiOutlineTrash, danger: true, onClick: () => removeOne(p) },
+                      { key: 'void', label: 'Anular', icon: HiOutlineNoSymbol, hidden: restrictedAdmin || p.status !== 'REGISTRADA', onClick: () => voidIt(p), hint: 'Reversa el asiento y conserva el registro' },
+                      { key: 'del', label: 'Eliminar', icon: HiOutlineTrash, hidden: restrictedAdmin, danger: true, onClick: () => removeOne(p) },
                     ]} />
                   </div>
                 </td>
