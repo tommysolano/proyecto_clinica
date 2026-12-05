@@ -21,9 +21,9 @@ export default function ProfessionalActivityReport({ data, tab, onPage, loading 
       <div className="bg-white border border-slate-200 rounded-2xl overflow-x-auto">
         <table className="w-full text-sm">
           <thead className="bg-slate-50 text-xs text-slate-500">
-            {tab === 'recipes' ? <tr><th className="p-3 text-left">Fecha / profesional</th><th className="p-3 text-left">Paciente / sucursal</th><th className="p-3 text-left">Receta</th><th className="p-3 text-left">Compra / cobro</th><th className="p-3 text-left">Ventas vinculadas</th></tr>
-              : tab === 'recommendations' ? <tr><th className="p-3 text-left">Venta / fecha</th><th className="p-3 text-left">Recomendado por</th><th className="p-3 text-left">Paciente / sucursal</th><th className="p-3 text-left">Productos / servicios</th><th className="p-3 text-left">Cobro</th>{data.canSeeCommissions && <th className="p-3 text-left">Comisión</th>}</tr>
-                : <tr><th className="p-3 text-left">Fecha / profesional</th><th className="p-3 text-left">Venta / paciente</th><th className="p-3 text-left">Servicio / producto</th><th className="p-3 text-left">Regla aplicada</th><th className="p-3 text-left">Comisión</th><th className="p-3 text-left">Contabilización</th></tr>}
+            {tab === 'recipes' ? <tr><th className="p-3 text-left">Fecha / profesional</th><th className="p-3 text-left">Paciente / sucursal</th><th className="p-3 text-left">Receta</th><th className="p-3 text-left">Compra / cobro</th><th className="p-3 text-left">Facturas vinculadas</th></tr>
+              : tab === 'recommendations' ? <tr><th className="p-3 text-left">Factura / fecha</th><th className="p-3 text-left">Recomendado por</th><th className="p-3 text-left">Paciente / sucursal</th><th className="p-3 text-left">Productos / servicios</th><th className="p-3 text-left">Cobro</th>{data.canSeeCommissions && <th className="p-3 text-left">Comisión</th>}</tr>
+                : <tr><th className="p-3 text-left">Fecha / profesional</th><th className="p-3 text-left">Factura / paciente</th><th className="p-3 text-left">Servicio / producto</th><th className="p-3 text-left">Regla aplicada</th><th className="p-3 text-left">Comisión</th><th className="p-3 text-left">Contabilización</th></tr>}
           </thead>
           <tbody>
             {!section.items.length && <tr><td colSpan={6} className="p-6 text-center text-slate-400">No hay {tab === 'recipes' ? 'recetas' : tab === 'recommendations' ? 'recomendaciones' : 'comisiones por recomendación'} en este período.</td></tr>}

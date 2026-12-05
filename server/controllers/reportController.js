@@ -692,7 +692,7 @@ async function datosDoctorServicios(req) {
     .populate('turns.user', 'name')
     .populate('serviceAttendants.doctors', 'name')
     .lean();
-  await anotarValorAtendido(citas);
+  await anotarValorAtendido(citas, { reconcileUnlinkedSales: true });
   const out = construirMetricas(citas, { doctor, area });
   return { ...out, desde, hasta, doctor };
 }
@@ -722,13 +722,15 @@ exports.doctorServicesExcel = async (req, res) => {
         { header: 'Citas', key: 'citas', number: true },
         { header: 'Servicios atendidos', key: 'servicios', number: true },
         { header: 'Atenciones compartidas', key: 'compartidos', number: true },
-        { header: 'Valor atendido', key: 'valor', money: true },
+        { header: 'Valor identificado', key: 'valor', money: true },
+        { header: 'Citas sin valor identificado', key: 'sinValor', number: true },
       ],
       rows: d.doctores,
       notes: [
         'Un servicio atendido por varios profesionales se le cuenta a CADA uno con su valor completo: la suma por profesional puede superar el total del filtro.',
         `Total de la clínica (cada servicio una vez): ${d.totales.citas} citas, ${d.totales.servicios} servicios, ${dinero(d.totales.valor)}.`,
-        'Valor atendido: lo facturado en la cita; las sesiones prepagadas valen en la cita donde se usan.',
+        'Valor atendido: lo facturado en la cita; las sesiones prepagadas valen en la cita donde se usan. Los cobros sin enlace solo se concilian si coinciden de forma única paciente y servicio, hasta 7 días antes o después y dentro de la misma empresa.',
+        `${d.totales.sinValor} citas sin valor identificado quedan fuera de la suma; no equivalen a servicios gratuitos.`,
       ],
     });
     XL.addSheet(wb, {
@@ -740,6 +742,7 @@ exports.doctorServicesExcel = async (req, res) => {
         { header: 'Servicio', key: 'servicio', width: 40 },
         { header: 'Cantidad', key: 'cantidad', number: true },
         { header: 'Valor', key: 'valor', money: true },
+        { header: 'Servicios sin valor identificado', key: 'sinValor', number: true },
         { header: 'Atenciones compartidas', key: 'compartidos', number: true },
         { header: 'Con quién', key: 'conQuienTxt', width: 40 },
       ],
@@ -758,11 +761,15 @@ exports.doctorServicesExcel = async (req, res) => {
         { header: 'Valor', key: 'valor', money: true },
         { header: 'Trabajado con', key: 'conOtrosTxt', width: 36 },
         { header: 'Prepagado', key: 'prepagoTxt', width: 44 },
+        { header: 'Facturas', key: 'facturasTxt', width: 40 },
+        { header: 'Identificación del valor', key: 'valorFuente', width: 60 },
       ],
       rows: d.doctores.flatMap((doc) => doc.detalle.map((x) => ({
         doctor: doc.doctor,
         ...x,
         fechaTxt: fecha(x.fecha),
+        facturasTxt: x.sales.map((v) => v.invoiceNumber || 'Sin factura emitida').join('; '),
+        valorFuente: x.valor == null ? 'Sin valor identificado' : x.sales.map((v) => v.reconciliation || 'Venta vinculada').join('; ') || 'Valor acordado o sesión prepagada',
         conOtrosTxt: x.sinDetalle ? '(cita anterior: sin detalle por servicio)' : x.conOtros.join(', '),
         prepagoTxt: [
           ...x.prepagoDejado.map((p) => `Dejó prepagado ${p.sesiones} sesiones de ${p.producto} = ${dinero(p.total)}`),

@@ -206,5 +206,5 @@ test('métricas por doctor: cada uno sus servicios, el compartido con valor comp
   assert.deepEqual(ecoB.conQuien, ['Doctor A']);
   assert.equal(porNombre['Doctor B'].detalle[0].conOtros[0], 'Doctor A');
   // Los totales cuentan cada servicio una vez.
-  assert.deepEqual(r.payload.totales, { citas: 1, servicios: 3, valor: 90 });
+  assert.deepEqual(r.payload.totales, { citas: 1, servicios: 3, valor: 90, sinValor: 0 });
 });

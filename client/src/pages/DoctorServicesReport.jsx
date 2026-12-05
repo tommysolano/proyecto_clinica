@@ -16,6 +16,7 @@ import SearchableSelect from '../components/SearchableSelect';
 import { downloadFile } from '../utils/download';
 import { doctorOptionLabel } from '../utils/roles';
 import ProfessionalActivityReport from '../components/ProfessionalActivityReport';
+import ProfessionalProductSales from '../components/ProfessionalProductSales';
 import { useAuth } from '../context/AuthContext';
 
 const hoyEc = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Guayaquil' });
@@ -28,11 +29,12 @@ export default function DoctorServicesReport() {
   const [desde, setDesde] = useState(inicioMes());
   const [hasta, setHasta] = useState(hoyEc());
   const [doctor, setDoctor] = useState('');
+  const [product, setProduct] = useState('');
   const [area, setArea] = useState('doctor');
   const [clinic, setClinic] = useState('all');
   const [clinics, setClinics] = useState([]);
   const [activity, setActivity] = useState(null);
-  const [tab, setTab] = useState('atenciones');
+  const [tab, setTab] = useState('productSales');
   const [applied, setApplied] = useState(null);
   const [doctores, setDoctores] = useState([]);
   const [data, setData] = useState(null);
@@ -49,7 +51,7 @@ export default function DoctorServicesReport() {
     return () => { active = false; };
   }, [area, clinic]);
 
-  const params = { startDate: desde, endDate: hasta, area, clinic, ...(doctor ? { doctor } : {}) };
+  const params = { startDate: desde, endDate: hasta, area, clinic, ...(doctor ? { doctor } : {}), ...(product ? { product } : {}) };
   const consultar = async () => {
     setCargando(true);
     try {
@@ -86,7 +88,7 @@ export default function DoctorServicesReport() {
             <HiOutlineUserGroup className="w-6 h-6 text-emerald-600" /> Métricas por profesional
           </h1>
           <p className="text-sm text-slate-500">
-            Atenciones, recetas y ventas recomendadas por médicos y enfermería.
+            Productos comprados de recetas, atenciones y recomendaciones por profesional.
           </p>
         </div>
         <button type="button" onClick={excel} disabled={!data || cargando}
@@ -122,6 +124,10 @@ export default function DoctorServicesReport() {
             />
           </div>
         </div>
+        <div className="text-xs text-slate-500 min-w-[260px]">Producto comprado de receta
+          <div className="mt-1"><SearchableSelect options={activity?.productSales?.products || []} value={product} onChange={(v) => { setProduct(v || ''); setTab('productSales'); }} placeholder="Todos los productos vendidos" allowClear wrapOptions /></div>
+          <span className="block mt-1">Aplica a Productos vendidos por receta.</span>
+        </div>
         <button type="button" onClick={consultar} disabled={cargando}
           className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700 border-none cursor-pointer disabled:opacity-50">
           <HiOutlineMagnifyingGlass className="w-4 h-4" /> {cargando ? 'Consultando…' : 'Consultar'}
@@ -130,21 +136,22 @@ export default function DoctorServicesReport() {
       {cargando && <p className="text-sm text-slate-500" role="status">Consultando métricas…</p>}
 
       {activity && <>
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        {tab !== 'productSales' && <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           {[
             ['Recetas emitidas', activity.summary.recipes], ['Recetas con venta vinculada', activity.summary.soldRecipes],
             ['Recetas con venta pagada', activity.summary.paidRecipes], ['Recetas sin venta vinculada', activity.summary.pendingRecipes],
             ['Ventas recomendadas', activity.summary.recommendations], ['Importe de ventas recomendadas', money(activity.summary.recommendedSales)],
             ...(activity.canSeeCommissions ? [['Comisión por recomendaciones', money(activity.summary.recommendationCommission)]] : []),
           ].map(([label, value]) => <div key={label} className="bg-white border border-slate-200 rounded-2xl px-4 py-3"><p className="text-xs text-slate-500">{label}</p><p className="text-2xl font-semibold text-slate-800">{value}</p></div>)}
-        </div>
+        </div>}
         {user?.isSuperAdmin && <Link className="text-sm text-emerald-700 underline" to={`/commissions?tab=${applied?.area === 'enfermeria' ? 'enfermeria' : 'doctores'}`}>Ver tarifas y pagos en Comisiones</Link>}
         {applied && JSON.stringify(params) !== JSON.stringify(applied) && <p className="text-sm text-amber-700">Hay filtros cambiados. Pulsa Consultar para actualizar los resultados y la exportación.</p>}
         <div className="flex gap-1 flex-wrap bg-emerald-50 p-1 rounded-xl w-fit">
-          {[['atenciones', 'Atenciones'], ['recipes', 'Recetas'], ['recommendations', 'Recomendaciones'], ...(activity.canSeeCommissions ? [['commissions', 'Comisiones por recomendación']] : [])].map(([key, label]) => <button type="button" key={key} onClick={() => setTab(key)} className={`px-4 py-2 rounded-lg text-sm border-none cursor-pointer ${tab === key ? 'bg-white text-emerald-700 shadow-sm' : 'bg-transparent text-slate-600'}`}>{label}</button>)}
+          {[['productSales', 'Productos vendidos por receta'], ['atenciones', 'Atenciones'], ['recipes', 'Recetas'], ['recommendations', 'Recomendaciones'], ...(activity.canSeeCommissions ? [['commissions', 'Comisiones por recomendación']] : [])].map(([key, label]) => <button type="button" key={key} onClick={() => setTab(key)} className={`px-4 py-2 rounded-lg text-sm border-none cursor-pointer ${tab === key ? 'bg-white text-emerald-700 shadow-sm' : 'bg-transparent text-slate-600'}`}>{label}</button>)}
         </div>
       </>}
-      {tab !== 'atenciones' && <ProfessionalActivityReport data={activity} tab={tab} onPage={pageActivity} loading={cargando} />}
+      {tab === 'productSales' && <ProfessionalProductSales data={activity?.productSales} canSeeSales={activity?.canSeeCommissions} onPage={pageActivity} loading={cargando} />}
+      {tab !== 'atenciones' && tab !== 'productSales' && <ProfessionalActivityReport data={activity} tab={tab} onPage={pageActivity} loading={cargando} />}
 
       {data && tab === 'atenciones' && (
         <>
@@ -158,13 +165,14 @@ export default function DoctorServicesReport() {
               <p className="text-2xl font-semibold text-slate-800">{data.totales.servicios}</p>
             </div>
             <div className="bg-white border border-slate-200 rounded-2xl px-4 py-3">
-              <p className="text-xs text-slate-500">Valor atendido del filtro</p>
+              <p className="text-xs text-slate-500">Valor atendido identificado</p>
               <p className="text-2xl font-semibold text-slate-800">{money(data.totales.valor)}</p>
+              {data.totales.sinValor > 0 && <p className="text-xs text-amber-700">{data.totales.sinValor} citas sin valor identificado</p>}
             </div>
           </div>
           <p className="text-[11px] text-slate-500 -mt-1">
             Los totales cuentan cada servicio una vez. Un servicio compartido se le cuenta a cada profesional con su
-            valor completo, así que la suma por profesional puede ser mayor. Las citas antiguas sin detalle por servicio se identifican en el listado.
+            valor completo, así que la suma por profesional puede ser mayor. Las citas antiguas sin detalle por servicio se identifican en el listado. Los cobros sin enlace a una cita solo se concilian por coincidencia única de paciente y servicio, hasta 7 días antes o después y dentro de la misma empresa; el detalle lo indica. Los valores sin identificar quedan fuera de la suma.
           </p>
 
           <div className="bg-white border border-slate-200 rounded-2xl overflow-x-auto">
@@ -175,7 +183,7 @@ export default function DoctorServicesReport() {
                   <th className="text-right px-3 py-2">Citas</th>
                   <th className="text-right px-3 py-2">Servicios</th>
                   <th className="text-right px-3 py-2">Atenciones compartidas</th>
-                  <th className="text-right px-3 py-2">Valor atendido</th>
+                  <th className="text-right px-3 py-2">Valor identificado</th>
                 </tr>
               </thead>
               <tbody>
@@ -189,7 +197,7 @@ export default function DoctorServicesReport() {
                       <td className="px-3 py-2 text-right">{d.citas}</td>
                       <td className="px-3 py-2 text-right">{d.servicios}</td>
                       <td className="px-3 py-2 text-right">{d.compartidos || '—'}</td>
-                      <td className="px-3 py-2 text-right font-semibold">{money(d.valor)}</td>
+                      <td className="px-3 py-2 text-right font-semibold">{money(d.valor)}{d.sinValor > 0 && <p className="text-xs font-normal text-amber-700">{d.sinValor} citas sin valor</p>}</td>
                     </tr>
                     {abierto === d.doctorId && (
                       <tr className="bg-slate-50/60">
@@ -208,7 +216,7 @@ export default function DoctorServicesReport() {
                                 <tr key={p.servicio} className="border-t border-slate-100">
                                   <td className="py-1">{p.servicio}</td>
                                   <td className="py-1 text-right">{p.cantidad}</td>
-                                  <td className="py-1 text-right">{money(p.valor)}</td>
+                                  <td className="py-1 text-right">{p.sinValor === p.cantidad ? "Sin valor identificado" : money(p.valor)}{p.sinValor > 0 && <p className="text-amber-700">{p.sinValor} sin valor</p>}</td>
                                   <td className="py-1 pl-4 text-slate-600">
                                     {p.compartidos ? `${p.compartidos} ${p.compartidos === 1 ? 'vez' : 'veces'} con ${p.conQuien.join(', ')}` : '—'}
                                   </td>
@@ -237,8 +245,9 @@ export default function DoctorServicesReport() {
                                     <td className="py-1 whitespace-nowrap">{fecha(x.fecha)} {x.hora}</td>
                                     <td className="py-1">{x.paciente}</td>
                                     <td className="py-1">{x.servicio}</td>
-                                    <td className="py-1 text-right">{money(x.valor)}</td>
+                                    <td className="py-1 text-right">{x.valor == null ? "Sin valor identificado" : money(x.valor)}</td>
                                     <td className="py-1 pl-4 text-slate-600">
+                                      {x.sales?.map((v) => <span key={v.id} className="block">Factura: {v.invoiceNumber || 'Sin factura emitida'}{v.reconciliation && <span className="block text-amber-700">{v.reconciliation}</span>}</span>)}
                                       {x.conOtros.length > 0 && <span className="block text-amber-700">Con {x.conOtros.join(', ')}</span>}
                                       {x.sinDetalle && <span className="block text-slate-400">Cita anterior: sin detalle por servicio</span>}
                                       {x.prepagoDejado.map((p, j) => (

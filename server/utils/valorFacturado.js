@@ -26,14 +26,14 @@ const importeLinea = (it) => (it.lineTotal != null && it.lineTotal !== 0
  * Lo facturado por cita: Map<idCita, { servicios, productos, total, ventas }>.
  * Solo ventas COMPLETADAS (una anulada no generó nada).
  */
-async function facturadoPorCita(appointmentIds) {
+async function facturadoPorCita(appointmentIds, { extraSales = [] } = {}) {
   const ids = [...new Set((appointmentIds || []).filter(Boolean).map(String))];
   const out = new Map();
   if (!ids.length) return out;
   const ventas = await Sale.find({ appointment: { $in: ids }, status: 'completada' })
     .select('appointment items.product items.category items.lineTotal items.unitPrice items.quantity items.discount items.taxAmount total')
     .lean();
-  for (const v of ventas) {
+  for (const v of [...ventas, ...extraSales]) {
     const k = String(v.appointment);
     const fila = out.get(k) || { servicios: 0, serviciosSinIva: 0, productos: 0, total: 0, ventas: 0, porProducto: {} };
     let servicios = 0;
@@ -89,9 +89,9 @@ async function facturadoPorCita(appointmentIds) {
  * Anota en cada cita (documento o lean) lo facturado en `_facturado` (o null si no tiene
  * ventas). Devuelve la misma lista para poder encadenar.
  */
-async function anotarFacturado(appts, { ivaCatalogo = false } = {}) {
+async function anotarFacturado(appts, { ivaCatalogo = false, extraSales = [] } = {}) {
   const lista = (appts || []).filter(Boolean);
-  const mapa = await facturadoPorCita(lista.map((a) => a._id));
+  const mapa = await facturadoPorCita(lista.map((a) => a._id), { extraSales });
   for (const a of lista) a._facturado = mapa.get(String(a._id)) || null;
   if (ivaCatalogo) await anotarIvaCatalogo(lista.filter((a) => !(a._facturado?.ventas > 0)));
   return appts;

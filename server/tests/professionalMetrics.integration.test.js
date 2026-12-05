@@ -21,6 +21,8 @@ test.beforeEach(async () => { await H.resetDb(); invalidateCompanyCache(); });
 const oid = () => new mongoose.Types.ObjectId();
 const when = (date) => new Date(`${date}T12:00:00-05:00`);
 const range = { startDate: '2026-01-01', endDate: '2026-01-31' };
+const Invoice = require('../models/Invoice');
+const invoice = (sale, overrides = {}) => Invoice.create({ clinic: sale.clinic, sale: sale._id, estab: '1', ptoEmi: '9', secuencial: '123', ambiente: '2', fechaEmision: '15/01/2026', claveAcceso: String(oid()), estado: 'AUTORIZADO', ...overrides });
 
 async function seed() {
   const { clinicId, userId } = await H.seedClinic();
@@ -163,7 +165,8 @@ test('paginación conserva totales y Excel exporta todas las recomendaciones y r
   await wb.xlsx.load(excel.payload);
   const sheet = wb.getWorksheet('Recomendaciones');
   assert.ok(sheet);
-  assert.equal(sheet.getRows(1, sheet.rowCount).filter((row) => row.values.includes('EXTRA-53')).length, 1);
+  assert.equal(sheet.getRows(1, sheet.rowCount).filter((row) => row.values.includes('Sin factura emitida')).length, 55);
+  assert.equal(sheet.getRows(1, sheet.rowCount).filter((row) => row.values.includes('EXTRA-53')).length, 0);
   assert.ok(wb.getWorksheet('Comisiones recomendación'));
 });
 
@@ -197,7 +200,139 @@ test('dos enfermeros en una visita: cada uno cuenta su servicio y el total filtr
     _atendido: { porServicio: { [sa]: 30, [sb]: 70 }, servicios: 100 },
   };
   const result = construirMetricas([apt], { area: 'enfermeria', doctor: String(a._id) });
-  assert.deepEqual(result.totales, { citas: 1, servicios: 1, valor: 30 });
+  assert.deepEqual(result.totales, { citas: 1, servicios: 1, valor: 30, sinValor: 0 });
   assert.deepEqual(result.doctores[0].porServicio.map((s) => s.servicio), ['Terapia A']);
   assert.equal(result.doctores[0].detalle[0].sinDetalle, false);
+});
+
+test('productos realmente comprados: autor de receta, unidades vendidas, descuento proporcional y número de factura', async () => {
+  const s = await seed();
+  const sale = await s.sale({ total: 90, receta: { followUp: s.record.followUps[0]._id, doctor: s.doctor._id } });
+  await invoice(sale);
+  await s.sale({ status: 'anulada', receta: { followUp: s.record.followUps[0]._id } });
+  const r = (await H.runController(ctrl.activity, s.req())).payload;
+  const p = r.productSales;
+  assert.equal(p.summary.quantity, 2, 'no cuenta las 3 unidades recetadas ni el otro producto no recetado');
+  assert.equal(p.summary.total, 36, 'solo la línea recetada, con descuento global proporcional');
+  assert.equal(p.items[0].professionalId, String(s.doctor._id), 'no usa recomendado por ni cajero');
+  assert.equal(p.items[0].source, 'Receta vinculada');
+  assert.equal(p.items[0].invoiceNumber, '001-009-000000123', 'también encuentra facturas sin Sale.invoice');
+  assert.equal(r.recipes.items.find((r) => r.hasSale).sales[0].number, '001-009-000000123');
+  const nurse = (await H.runController(ctrl.activity, s.req({ area: 'enfermeria' }))).payload;
+  assert.equal(nurse.productSales.summary.quantity, 0);
+  assert.equal(nurse.recommendations.items[0].number, '001-009-000000123');
+  await s.sale({ total: 0, receta: { followUp: s.record.followUps[0]._id } });
+  const zero = (await H.runController(ctrl.activity, s.req())).payload.productSales;
+  assert.equal(zero.summary.quantity, 4);
+  assert.equal(zero.summary.total, 36, 'un total real de cero no se reemplaza por el precio de catálogo');
+});
+
+test('compras del período incluyen recetas anteriores; filtro por producto y ranking incluyen todas las páginas', async () => {
+  const s = await seed();
+  await ClinicalRecord.updateOne({ _id: s.record._id }, { $set: { 'followUps.0.fecha': when('2025-12-20') } });
+  const first = await s.sale({ receta: { followUp: s.record.followUps[0]._id } });
+  await Sale.collection.insertMany(Array.from({ length: 54 }, (_, i) => ({ ...first.toObject(), _id: oid(), saleNumber: `PRODUCT-${i}` })));
+  await s.sale({ clinic: s.other, receta: { followUp: s.record.followUps[0]._id } });
+  const response = await H.runController(ctrl.activity, s.req({ product: String(s.product._id), page: '2' }));
+  assert.equal(response.statusCode, 200);
+  const p = response.payload.productSales;
+  assert.equal(p.total, 55);
+  assert.equal(p.items.length, 5);
+  assert.equal(p.summary.quantity, 110);
+  assert.equal(p.byDoctor[0].total, 2200);
+  assert.equal(p.trend[0].quantity, 110);
+  assert.equal(p.items[0].invoiceNumber, null);
+  const other = (await H.runController(ctrl.activity, s.req({ product: String(s.extra._id) }))).payload.productSales;
+  assert.equal(other.summary.quantity, 0, 'un producto agregado a la factura no fue necesariamente recetado');
+  assert.equal((await H.runController(ctrl.activity, s.req({ product: 'incorrecto' }))).statusCode, 400);
+  const { res, state } = H.mockRes();
+  const done = new Promise((resolve, reject) => { res.on('finish', resolve); res.on('error', reject); });
+  await ctrl.excel(s.req({ product: String(s.product._id), page: '2' }), res);
+  await done;
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(state.payload);
+  const sheet = wb.getWorksheet('Productos de recetas');
+  assert.equal(sheet.getRows(1, sheet.rowCount).filter((r) => r.values.includes('Sin factura emitida')).length, 55);
+  assert.ok(wb.getWorksheet('Ranking productos por doctor'));
+});
+
+test('ventas antiguas: coincidencia única, prescriptores ambiguos fuera del filtro y límite de 60 días', async () => {
+  const s = await seed();
+  await s.sale();
+  let p = (await H.runController(ctrl.activity, s.req())).payload.productSales;
+  assert.equal(p.summary.quantity, 2);
+  assert.match(p.items[0].source, /Coincidencia/);
+  await ClinicalRecord.updateOne({ _id: s.record._id }, { $push: { followUps: { fecha: when('2026-01-14'), createdBy: s.nurse._id, recetaItems: [{ product: s.product._id, name: 'Medicina', quantity: 1 }] } } });
+  p = (await H.runController(ctrl.activity, s.req({ doctor: String(s.doctor._id) }))).payload.productSales;
+  assert.equal(p.summary.quantity, 0, 'filtrar doctora no oculta la ambigüedad con la enfermera');
+  assert.equal(p.summary.ambiguousUnits, 2);
+  await ClinicalRecord.updateOne({ _id: s.record._id }, { $set: { followUps: [{ fecha: when('2025-11-01'), createdBy: s.doctor._id, recetaItems: [{ product: s.product._id, name: 'Medicina', quantity: 1 }] }] } });
+  p = (await H.runController(ctrl.activity, s.req())).payload.productSales;
+  assert.equal(p.summary.quantity, 0, 'una receta demasiado antigua no se atribuye por proximidad');
+});
+
+test('productos: respeta ventas por fecha efectiva y la reserva de terapia', async () => {
+  const s = await seed();
+  await ClinicalRecord.updateOne({ _id: s.record._id }, { $set: { 'followUps.0.createdByRole': 'terapeuta' } });
+  await s.sale({ createdAt: when('2026-02-02'), date: when('2026-01-31'), receta: { followUp: s.record.followUps[0]._id } });
+  await s.sale({ date: when('2026-02-02'), receta: { followUp: s.record.followUps[0]._id } });
+  const admin = (await H.runController(ctrl.activity, s.req())).payload.productSales;
+  assert.equal(admin.summary.quantity, 2);
+  const marketing = (await H.runController(ctrl.activity, s.req({}, 'marketing'))).payload.productSales;
+  assert.equal(marketing.summary.quantity, 0);
+  assert.deepEqual(marketing.products, []);
+  assert.deepEqual(marketing.items, []);
+  assert.equal(marketing.summary.reservedUnits, 2);
+});
+
+test('19 atenciones con cobros sin enlace: concilia otra sede de la empresa y distingue valores desconocidos', async () => {
+  const s = await seed();
+  await Appointment.deleteMany({});
+  const product = await H.makeProduct(s.clinicId, { name: 'Consulta', category: 'servicio', salePrice: 25 });
+  const svc = await require('../models/AppointmentServiceItem').create({ clinic: s.clinicId, name: 'Consulta', slug: 'consulta', product: product._id });
+  const appointments = [];
+  for (let i = 0; i < 19; i++) {
+    const patient = await Patient.create({ clinic: s.clinicId, firstName: `Paciente ${i}` });
+    const a = await Appointment.create({ clinic: s.clinicId, patient: patient._id, doctor: s.doctor._id, date: when('2026-01-10'), startTime: '10:00', status: 'completada', serviceItem: svc._id, serviceName: 'Consulta', advancePayment: i === 18 ? 'total' : '', advanceAmount: 0 });
+    appointments.push(a);
+    if (i === 18) continue;
+    const sale = await s.sale({ patient: patient._id, clinic: i < 2 ? s.clinicId : s.branch, appointment: i < 2 ? a._id : null, createdAt: when('2026-01-11'), total: 25, items: [{ product: product._id, productName: 'Consulta', category: 'servicio', quantity: 1, unitPrice: 25, subtotal: 25, lineTotal: 25 }] });
+    if (i === 2) await invoice(sale);
+  }
+  const res = await H.runController(reports.doctorServices, s.req({ doctor: String(s.doctor._id), clinic: String(s.clinicId) }));
+  assert.equal(res.statusCode, 200, JSON.stringify(res.payload));
+  assert.equal(res.payload.totales.citas, 19);
+  assert.equal(res.payload.totales.valor, 450, 'suma 18 cobros identificados, no solo los 2 enlazados');
+  assert.equal(res.payload.totales.sinValor, 1);
+  const d = res.payload.doctores[0];
+  assert.equal(d.sinValor, 1);
+  assert.equal(d.detalle.find((r) => r.citaId === String(appointments[18]._id)).valor, null);
+  assert.equal(d.detalle.find((r) => r.citaId === String(appointments[2]._id)).sales[0].invoiceNumber, '001-009-000000123');
+  assert.equal(await Sale.countDocuments({ appointment: { $in: appointments.map((a) => a._id) } }), 2, 'no modifica enlaces ni datos de facturación');
+});
+
+test('conciliación no adivina entre citas de otros profesionales, empresas o paquetes prepagados', async () => {
+  const s = await seed();
+  await Appointment.deleteMany({});
+  const product = await H.makeProduct(s.clinicId, { name: 'Consulta', category: 'servicio' });
+  const svc = await require('../models/AppointmentServiceItem').create({ clinic: s.clinicId, name: 'Consulta', slug: 'consulta', product: product._id });
+  const make = (extra = {}) => Appointment.create({ clinic: s.clinicId, patient: s.patient._id, doctor: s.doctor._id, date: when('2026-01-10'), startTime: '10:00', status: 'completada', serviceItem: svc._id, serviceName: 'Consulta', ...extra });
+  const apt = await make();
+  await make({ doctor: s.nurse._id });
+  await s.sale({ createdAt: when('2026-01-11'), total: 25, items: [{ product: product._id, productName: 'Consulta', category: 'servicio', quantity: 1, unitPrice: 25, subtotal: 25, lineTotal: 25 }] });
+  const annotate = require('../utils/valorAtendido').anotarValorAtendido;
+  let list = [apt.toObject()];
+  await annotate(list, { reconcileUnlinkedSales: true });
+  assert.equal(list[0]._atendido.servicios, null, 'no ignora otras citas al filtrar un profesional');
+  await Appointment.deleteMany({ _id: { $ne: apt._id } });
+  await Sale.updateMany({}, { $set: { clinic: s.other } });
+  list = [apt.toObject()];
+  await annotate(list, { reconcileUnlinkedSales: true });
+  assert.equal(list[0]._atendido.servicios, null, 'no cruza empresas');
+  await Sale.updateMany({}, { $set: { clinic: s.clinicId } });
+  const sale = await Sale.findOne();
+  await require('../models/PrepaidService').create({ clinic: s.clinicId, patient: s.patient._id, product: product._id, sale: sale._id, quantity: 5 });
+  list = [apt.toObject()];
+  await annotate(list, { reconcileUnlinkedSales: true });
+  assert.equal(list[0]._atendido.servicios, null, 'los paquetes conservan el valor por sesión usada');
 });

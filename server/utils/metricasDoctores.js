@@ -74,12 +74,12 @@ function serviciosConAtendientes(c, { area = 'doctor' } = {}) {
  */
 function construirMetricas(citas, { doctor = null, area = 'doctor' } = {}) {
   const porDoctor = new Map();
-  const totales = { citas: 0, servicios: 0, valor: 0 };
+  const totales = { citas: 0, servicios: 0, valor: 0, sinValor: 0 };
   const filaDoctor = (d) => {
     if (!porDoctor.has(d.id)) {
       porDoctor.set(d.id, {
         doctorId: d.id, doctor: d.name || 'Doctor', citas: new Set(), servicios: 0, valor: 0,
-        compartidos: 0, porServicio: new Map(), detalle: [],
+        compartidos: 0, porServicio: new Map(), detalle: [], sinValor: new Set(),
       });
     }
     return porDoctor.get(d.id);
@@ -93,14 +93,16 @@ function construirMetricas(citas, { doctor = null, area = 'doctor' } = {}) {
       if (s.id && porServicio[s.id] != null) return Number(porServicio[s.id]) || 0;
       // Sin reparto (cita sin servicio o sin valor por servicio): lo de la visita entre sus servicios.
       const serv = c._atendido?.servicios;
-      return serv == null ? 0 : (Number(serv) || 0) / servicios.length;
+      return serv == null ? null : (Number(serv) || 0) / servicios.length;
     };
     let contoLaCita = false;
+    let sinValor = false;
     for (const s of servicios) {
       // Al filtrar enfermería o una persona, los totales corresponden a su trabajo.
       if ((area === 'enfermeria' && !s.doctores.length) || (doctor && !s.doctores.some((d) => d.id === String(doctor)))) continue;
       contoLaCita = true;
       const valor = valorServicio(s);
+      if (valor === null) sinValor = true;
       totales.servicios += 1;
       totales.valor += valor;
       if (s.kind !== 'doctor') continue;
@@ -109,12 +111,14 @@ function construirMetricas(citas, { doctor = null, area = 'doctor' } = {}) {
         const otros = s.doctores.filter((x) => x.id !== d.id);
         const f = filaDoctor(d);
         f.citas.add(idDe(c._id));
+        if (valor === null) f.sinValor.add(idDe(c._id));
         f.servicios += 1;
         f.valor += valor;
         if (otros.length && !s.legado) f.compartidos += 1;
-        const ps = f.porServicio.get(s.name) || { servicio: s.name, cantidad: 0, valor: 0, compartidos: 0, conQuien: new Set() };
+        const ps = f.porServicio.get(s.name) || { servicio: s.name, cantidad: 0, valor: 0, sinValor: 0, compartidos: 0, conQuien: new Set() };
         ps.cantidad += 1;
         ps.valor += valor;
+        if (valor === null) ps.sinValor += 1;
         if (otros.length && !s.legado) {
           ps.compartidos += 1;
           otros.forEach((o) => ps.conQuien.add(o.name || 'otro doctor'));
@@ -126,7 +130,8 @@ function construirMetricas(citas, { doctor = null, area = 'doctor' } = {}) {
           hora: c.startTime || '',
           paciente: c.patient ? `${c.patient.firstName || ''} ${c.patient.lastName || ''}`.trim() : '',
           servicio: s.name,
-          valor: r2(valor),
+          valor: valor === null ? null : r2(valor),
+          sales: c._atendido?.sales || [],
           // Con quién compartió ESTE servicio (dic-2026: el reporte tiene que decirlo).
           conOtros: s.legado ? [] : otros.map((o) => o.name || 'otro doctor'),
           sinDetalle: s.legado,
@@ -136,6 +141,7 @@ function construirMetricas(citas, { doctor = null, area = 'doctor' } = {}) {
       }
     }
     if (contoLaCita) totales.citas += 1;
+    if (contoLaCita && sinValor) totales.sinValor += 1;
   }
 
   const doctores = [...porDoctor.values()]
@@ -145,6 +151,7 @@ function construirMetricas(citas, { doctor = null, area = 'doctor' } = {}) {
       citas: f.citas.size,
       servicios: f.servicios,
       valor: r2(f.valor),
+      sinValor: f.sinValor.size,
       compartidos: f.compartidos,
       porServicio: [...f.porServicio.values()]
         .map((p) => ({ ...p, valor: r2(p.valor), conQuien: [...p.conQuien].sort() }))

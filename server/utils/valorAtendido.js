@@ -33,7 +33,7 @@ const importeLinea = (it) => (it.lineTotal != null && it.lineTotal !== 0
 /** Lo cobrado por cada línea de una venta, repartiendo el total de la venta (incluye IVA). */
 function importesDeVenta(v) {
   const lineas = (v.items || []).reduce((s, it) => s + importeLinea(it), 0);
-  const total = Number(v.total) || lineas;
+  const total = v.total != null && Number.isFinite(Number(v.total)) ? Number(v.total) : lineas;
   const factor = lineas > 0 ? total / lineas : 1;
   return (v.items || []).map((it) => importeLinea(it) * factor);
 }
@@ -77,10 +77,11 @@ function precioPorSesion(paquetes, ventaDe) {
  * `porServicio` reparte `servicios` entre los servicios de la visita; null si la
  * cita no tiene valor de ningún tipo.
  */
-async function anotarValorAtendido(citas) {
+async function anotarValorAtendido(citas, { reconcileUnlinkedSales = false } = {}) {
   const lista = (citas || []).filter(Boolean);
   if (!lista.length) return citas;
-  await anotarFacturado(lista);
+  const reconciled = reconcileUnlinkedSales ? await require('../services/reconcileAppointmentSales')(lista) : [];
+  await anotarFacturado(lista, { extraSales: reconciled });
   const ids = lista.map((c) => idDe(c._id));
 
   // Producto de cada servicio de agenda (para repartir por servicio).
@@ -97,7 +98,9 @@ async function anotarValorAtendido(citas) {
 
   // Ventas de las citas y paquetes vendidos en ellas o usados en ellas.
   const ventas = await Sale.find({ appointment: { $in: ids }, status: 'completada' })
-    .select('appointment items.product items.category items.lineTotal items.unitPrice items.quantity items.discount total createdAt').lean();
+    .select('appointment invoice items.product items.category items.lineTotal items.unitPrice items.quantity items.discount total createdAt').lean();
+  ventas.push(...reconciled);
+  const invoiceLabels = reconcileUnlinkedSales ? await require('./invoiceNumbers').invoiceNumbers(ventas) : new Map();
   const paquetes = await PrepaidService.find({
     status: 'activo',
     $or: [{ sale: { $in: ventas.map((v) => v._id) } }, { 'uses.appointment': { $in: ids } }],
@@ -163,7 +166,9 @@ async function anotarValorAtendido(citas) {
     if (servicios === null) {
       // Sin venta ni sesión prepagada: el valor escrito de siempre.
       const escrito = valorDeCita(c);
-      servicios = escrito;
+      // La marca operativa «total» sin importe no prueba que el servicio fue gratuito.
+      servicios = reconcileUnlinkedSales && escrito === 0 && !c.isCanje && !c.isCortesia
+        && c.agreedValue == null && !(Number(c.advanceAmount) > 0) ? null : escrito;
     }
     const servs = [];
     const vistos = new Set();
@@ -188,6 +193,7 @@ async function anotarValorAtendido(citas) {
       for (const s of sinPrecio) porServicio[s] = r2(resto / sinPrecio.length);
     }
     c._atendido = {
+      sales: ventas.filter((v) => idDe(v.appointment) === cid).map((v) => ({ id: idDe(v), ...invoiceLabels.get(idDe(v)), reconciliation: v.reconciliation || null })),
       servicios: servicios === null ? null : r2(Math.max(0, servicios)),
       productos: r2(productos),
       total: servicios === null && !productos ? null : r2(Math.max(0, servicios || 0) + productos),
@@ -199,4 +205,4 @@ async function anotarValorAtendido(citas) {
   return citas;
 }
 
-module.exports = { anotarValorAtendido };
+module.exports = { anotarValorAtendido, importesDeVenta };

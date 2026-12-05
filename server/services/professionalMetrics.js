@@ -85,6 +85,7 @@ async function activity(req, { all = false } = {}) {
   if (s.professional && !allowed.has(id(s.professional))) throw error(403, 'El profesional no pertenece al alcance del reporte');
   const ids = (s.professional ? [s.professional] : [...allowed.keys()]).map((v) => new mongoose.Types.ObjectId(v));
   const selected = new Set(ids.map(String));
+  const productSales = await require('./prescribedProductSales')(req, { s, allowed, selected });
   const clinicDocs = await Clinic.find(s.clinics === null ? {} : { _id: { $in: s.clinics } }).select('name nombreComercial').lean();
   const clinicNames = new Map(clinicDocs.map((c) => [id(c), c.nombreComercial || c.name]));
 
@@ -100,15 +101,17 @@ async function activity(req, { all = false } = {}) {
   const patients = [...new Set(recipesWithProducts.map((r) => id(r.patient)))];
   const [recipeSales, appts, sales, patientDocs] = await Promise.all([
     Sale.find({ status: { $ne: 'anulada' }, 'receta.followUp': { $in: followUpIds } })
-      .select('clinic receta saleNumber patient items total balance paid createdAt cashier createdBy').populate('cashier createdBy', 'name').lean(),
+      .select('clinic receta invoice patient items total balance paid createdAt cashier createdBy').populate('cashier createdBy', 'name').lean(),
     Appointment.find({ patient: { $in: patients }, $or: [
       { 'turns.followUp': { $in: followUpIds } },
       { date: { $gte: s.start, $lte: s.end } },
     ] }).select('clinic patient date doctor turns.user turns.followUp').lean(),
     Sale.find({ ...s.clinicFilter, status: { $ne: 'anulada' }, recommendedBy: { $in: ids }, createdAt: { $gte: s.start, $lte: s.end } })
-      .select('clinic saleNumber patient clientName items total balance paid createdAt cashier createdBy recommendedBy receta').populate('patient', 'firstName lastName').populate('cashier createdBy', 'name').lean(),
+      .select('clinic invoice patient clientName items total balance paid createdAt cashier createdBy recommendedBy receta').populate('patient', 'firstName lastName').populate('cashier createdBy', 'name').lean(),
     require('../models/Patient').find({ _id: { $in: patients } }).select('firstName lastName').lean(),
   ]);
+  const invoiceLabels = await require('../utils/invoiceNumbers').invoiceNumbers([...recipeSales, ...sales]);
+  const number = (v) => invoiceLabels.get(id(v))?.invoiceNumber || 'Sin factura emitida';
   const patientNames = new Map(patientDocs.map((p) => [id(p), name(p)]));
   const salesByRecipe = new Map();
   for (const sale of recipeSales) {
@@ -143,7 +146,7 @@ async function activity(req, { all = false } = {}) {
       coverage: linked.length ? coverage(items, linked) : 'Sin compra vinculada',
       hasSale: linked.length > 0,
       hiddenSales: linked.filter((v) => !visibleClinic(v.clinic)).length,
-      sales: linked.filter((v) => visibleClinic(v.clinic)).map((v) => ({ id: id(v), number: v.saleNumber, date: v.createdAt, total: v.total, balance: v.balance || 0, payment: payment(v), cashier: v.cashier?.name || v.createdBy?.name || '' })),
+      sales: linked.filter((v) => visibleClinic(v.clinic)).map((v) => ({ id: id(v), number: number(v), date: v.createdAt, total: v.total, balance: v.balance || 0, payment: payment(v), cashier: v.cashier?.name || v.createdBy?.name || '' })),
     });
   }
 
@@ -155,14 +158,14 @@ async function activity(req, { all = false } = {}) {
       const { detail } = await computeRecommendationCommissions(clinicId, s.start, s.end);
       const postings = await CommissionPosting.find({ clinic: clinicId, status: 'CONTABILIZADO', start: { $lte: s.end }, end: { $gte: s.start } }).select('start end byUser.userId').lean();
       for (const d of detail.filter((d) => d.source === 'recomendación' && selected.has(d.userId))) {
-        commissions.push({ ...d, clinic: clinicNames.get(clinicId) || 'Sucursal',
+        commissions.push({ ...d, invoiceNumber: number(d.saleId), clinic: clinicNames.get(clinicId) || 'Sucursal',
           posting: postings.some((p) => new Date(d.date) >= p.start && new Date(d.date) <= p.end && p.byUser.some((u) => id(u.userId) === d.userId)) ? 'Período contabilizado' : 'Sin contabilizar',
         });
       }
     }
   }
   const recommendations = sales.map((v) => ({
-    id: id(v), number: v.saleNumber, date: v.createdAt, patientId: id(v.patient), patient: name(v.patient) || v.clientName || 'Cliente',
+    id: id(v), number: number(v), date: v.createdAt, patientId: id(v.patient), patient: name(v.patient) || v.clientName || 'Cliente',
     professionalId: id(v.recommendedBy), professional: allowed.get(id(v.recommendedBy))?.name || 'Profesional',
     clinic: clinicNames.get(id(v.clinic)) || 'Sucursal', cashier: v.cashier?.name || v.createdBy?.name || '',
     items: v.items.map((i) => ({ name: i.productName, quantity: i.quantity, total: i.lineTotal ?? i.subtotal ?? 0 })),
@@ -179,6 +182,7 @@ async function activity(req, { all = false } = {}) {
     return { items: all ? rows : rows.slice((actualPage - 1) * limit, actualPage * limit), total: rows.length, page: actualPage, pages };
   };
   return {
+    productSales: { ...productSales, rows: undefined, ...paginate(productSales.rows) },
     summary: { recipes: recipes.length, soldRecipes: recipes.filter((r) => r.hasSale).length, paidRecipes: recipes.filter((r) => r.status === 'Pagada').length,
       pendingRecipes: recipes.filter((r) => !r.hasSale).length, recommendations: recommendations.length,
       recommendedSales: round(recommendations.reduce((sum, v) => sum + Number(v.total || 0), 0)),
