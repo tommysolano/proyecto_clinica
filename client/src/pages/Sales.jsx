@@ -868,6 +868,12 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
   const [pacienteCita, setPacienteCita] = useState(null);
   const [facturarA, setFacturarA] = useState('paciente');
   const [additionalChargeConfirmed, setAdditionalChargeConfirmed] = useState(false);
+  /**
+   * ¿Hay que confirmar el «cobro adicional»? Solo al cobrar OTRA VEZ la visita. La
+   * receta (o la compra de productos) de una cita ya cobrada es un cobro aparte
+   * esperado (dic-2026: el botón quedaba deshabilitado y la casilla, arriba, no se veía).
+   */
+  const pideConfirmarAdicional = !!citaPorCobrar?.cobro && !!form.appointment && !modoReceta;
   const datosDePaciente = (p) => ({
     clientName: `${p?.firstName || ''} ${p?.lastName || ''}`.trim(),
     clientCedula: p?.cedula || '',
@@ -1413,7 +1419,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (citaPorCobrar?.cobro && form.appointment && !additionalChargeConfirmed) {
+    if (pideConfirmarAdicional && !additionalChargeConfirmed) {
       return toast.error('La cita ya tiene cobros. Confirma que deseas registrar un cobro adicional.');
     }
     // Habilitado para facturar pero sin punto de emisión: no cobra (también lo rechaza el servidor).
@@ -1623,7 +1629,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
           ? {
               patient: String(citaPorCobrar.patient?._id || citaPorCobrar.patient || '') || null,
               idempotencyKey: claveCobroRef.current || undefined,
-              additionalChargeConfirmed,
+              additionalChargeConfirmed: modoReceta || additionalChargeConfirmed,
             }
           : {}),
       });
@@ -1946,7 +1952,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
             </div>
           )}
           <form onSubmit={handleSubmit} onKeyDown={enterNoEnvia} className="space-y-4">
-            {citaPorCobrar?.cobro && form.appointment && (
+            {pideConfirmarAdicional && (
               <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 space-y-2 text-sm text-amber-900" role="status">
                 <p><b>Esta cita ya está cobrada.</b> Tiene {citaPorCobrar.cobro.ventas.length} {citaPorCobrar.cobro.ventas.length === 1 ? 'cobro registrado' : 'cobros registrados'} por un total de <b>${Number(citaPorCobrar.cobro.total || 0).toFixed(2)}</b>.</p>
                 <ul className="text-xs space-y-1">{citaPorCobrar.cobro.ventas.map((v) => <li key={v._id}>{v.saleNumber || 'Venta'} · ${Number(v.total || 0).toFixed(2)}{v.cobradoPor ? ` · ${v.cobradoPor}` : ''}</li>)}</ul>
@@ -2977,7 +2983,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
                 // Solo con CLIC: un clic de ratón trae `detail` ≥ 1; Enter/espacio sobre el
                 // botón (o el envío implícito del formulario) llegan con 0 y no cobran.
                 onClick={(e) => { if (e.detail === 0) e.preventDefault(); }}
-                disabled={saving || form.items.length === 0 || (!!citaPorCobrar?.cobro && !!form.appointment && !additionalChargeConfirmed)}
+                disabled={saving || form.items.length === 0 || (pideConfirmarAdicional && !additionalChargeConfirmed)}
                 className="px-6 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white rounded-xl text-sm font-medium disabled:opacity-50 cursor-pointer border-none shadow-lg shadow-emerald-200/50"
               >
                 {saving ? 'Procesando...' : `Cobrar $${total.toFixed(2)}`}
