@@ -3528,7 +3528,9 @@ exports.printHcu005 = async (req, res) => {
 
     const patient = await Patient.findById(patientId);
     const Clinic = require('../models/Clinic');
-    const clinic = await Clinic.findById(req.clinicId);
+    // El «Establecimiento» de la HCU-005 es la EMPRESA, no la sucursal (dic-2026).
+    const clinic = await Clinic.findById(req.clinicId).populate('company', 'name nombreComercial').lean();
+    const establecimiento = clinic?.company?.nombreComercial || clinic?.company?.name || clinic?.nombreComercial || clinic?.name;
 
     const esc = (s) =>
       String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -3756,7 +3758,7 @@ exports.printHcu005 = async (req, res) => {
   <div class="bar">EVOLUCIÓN Y PRESCRIPCIONES</div>
   <table class="info">
     <tr>
-      <td class="lbl">Establecimiento</td><td>${val(clinic?.nombreComercial || clinic?.name)}</td>
+      <td class="lbl">Establecimiento</td><td>${val(establecimiento)}</td>
       <td class="lbl">N.º historia clínica</td><td>${val(patient?.cedula)}</td>
       <td class="lbl">Sexo (M-F)</td><td>${val(sexo)}</td>
       <td class="lbl">Edad</td><td>${val(edad)}</td>
