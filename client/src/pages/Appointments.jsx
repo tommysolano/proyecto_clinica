@@ -3391,14 +3391,14 @@ export default function Appointments() {
                     if (canCharge && ['pendiente', 'confirmada', 'asistida', 'no_asistio', 'completada'].includes(apt.status)) {
                       /**
                        * FACTURA DESDE LA AGENDA: cobrar la cita (con la venta
-                       * de verdad) cuando todavía no tiene su cobro. Al recibir
+                       * de verdad), también cuando ya tiene cobros. Al recibir
                        * al paciente «Asignar atención» ya pasa por aquí solo;
                        * esto sirve también para cobrar después.
                        */
-                      if (facturaEnAgenda && !apt.cobro) {
+                      if (facturaEnAgenda) {
                         opciones.push({
                           id: 'cobrar',
-                          label: 'Cobrar la cita',
+                          label: apt.cobro ? 'Cobrar la cita · ya cobrada' : 'Cobrar la cita',
                           icon: HiOutlineBanknotes,
                           fn: () => setCobrarCita({ appointment: apt }),
                         });
@@ -3901,6 +3901,7 @@ export default function Appointments() {
                               title={apt.cobro.ventas.map((v) => `${v.saleNumber || 'Venta'} · $${Number(v.total || 0).toFixed(2)}${v.cobradoPor ? ` · cobró ${v.cobradoPor}` : ''}`).join('\n')}
                             >
                               <HiOutlineBanknotes className="w-3 h-3" /> Cobrada · ${Number(apt.cobro.total || 0).toFixed(2)}
+                              {apt.cobro.ventas.length > 1 && ` · ${apt.cobro.ventas.length} cobros`}
                             </span>
                             {!!apt.cobro.cobradoPor?.length && (
                               <div className="text-[10px] text-emerald-800 mt-0.5">

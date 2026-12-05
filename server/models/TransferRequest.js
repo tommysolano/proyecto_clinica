@@ -19,7 +19,7 @@ const itemSchema = new mongoose.Schema(
     productCode: String,
     productName: String,
     quantity: { type: Number, required: true, min: 0 },       // lo pedido
-    approvedQty: { type: Number, default: null },             // lo que se trasladó (al aprobar)
+    approvedQty: { type: Number, default: null },             // total trasladado entre todas las entregas
     // Bodega de la que salió ESTE ítem (nov-2026): el administrador puede sacar ítems sueltos de
     // otra bodega distinta de la principal (`fromWarehouse` de la solicitud). null = la principal.
     fromWarehouse: { type: mongoose.Schema.Types.ObjectId, ref: 'Warehouse', default: null },
@@ -45,6 +45,20 @@ const transferRequestSchema = new mongoose.Schema(
     transferGroup: { type: mongoose.Schema.Types.ObjectId, default: null },
     // Un traslado por cada bodega de origen (si hubo ítems de varias bodegas).
     transferGroups: { type: [mongoose.Schema.Types.ObjectId], default: [] },
+    // Cada entrega conserva sus cantidades reales, origen, fecha y responsable.
+    deliveries: { type: [new mongoose.Schema({
+      date: { type: Date, required: true },
+      recordedAt: { type: Date, required: true },
+      user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+      note: String,
+      items: [{
+        _id: false,
+        product: { type: mongoose.Schema.Types.ObjectId, ref: 'Product' },
+        quantity: Number,
+        fromWarehouse: { type: mongoose.Schema.Types.ObjectId, ref: 'Warehouse' },
+      }],
+      transferGroups: [mongoose.Schema.Types.ObjectId],
+    }, { _id: false })], default: [] },
   },
   { timestamps: true }
 );

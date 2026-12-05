@@ -66,10 +66,12 @@ export const ROLE_LABELS = {
 // cambia una hay que cambiar la otra, o la pantalla pintaría un campo que no le
 // van a mandar (o lo esconderá teniéndolo). 'optica' va enumerada porque en el
 // cliente NO expande desde 'doctor' (ver DOCTOR_SPECIALTY_ROLES arriba).
-export const ROLES_VEN_CEDULA = ['admin', 'cajero', 'doctor', 'optica'];
+// Call center y marketing ven los datos completos del perfil. Estas listas se
+// comparten entre Datos, la cabecera del paciente y su formulario de edición.
+export const ROLES_VEN_CEDULA = ['admin', 'cajero', 'doctor', 'optica', 'call_center', 'marketing'];
 
 /**
- * Quién ve el CORREO del paciente: el admin, quien lo atiende y mostrador.
+ * Quién ve el CORREO: administración, quien atiende, mostrador y el CRM.
  *
  * El médico manda por correo un resultado, una receta o las indicaciones de un
  * examen; tenerlo que pedir a administración cada vez acababa con el dato en un
@@ -80,10 +82,10 @@ export const ROLES_VEN_CEDULA = ['admin', 'cajero', 'doctor', 'optica'];
  * solo decide si se pinta el hueco. 'optica' va enumerada porque en el cliente
  * NO expande desde 'doctor' (ver DOCTOR_SPECIALTY_ROLES arriba).
  */
-export const ROLES_VEN_CORREO = ['admin', 'doctor', 'optica', 'cajero'];
+export const ROLES_VEN_CORREO = ['admin', 'doctor', 'optica', 'cajero', 'call_center', 'marketing'];
 
 /**
- * Quién ve la DIRECCIÓN del paciente: el admin y mostrador (sep-2026).
+ * Quién ve la DIRECCIÓN: administración, mostrador, call center y marketing.
  *
  * Cédula + dirección + correo son los tres campos que lleva el comprobante
  * electrónico, y caja ya los recibía al facturar (`?withContact=1`): la ficha se
@@ -91,10 +93,10 @@ export const ROLES_VEN_CORREO = ['admin', 'doctor', 'optica', 'cajero'];
  *
  * Espejo de la capacidad `patients.address`.
  */
-export const ROLES_VEN_DIRECCION = ['admin', 'cajero'];
+export const ROLES_VEN_DIRECCION = ['admin', 'cajero', 'call_center', 'marketing'];
 
 /**
- * Quién ve el TELÉFONO y el WHATSAPP del paciente: el admin y mostrador.
+ * Quién ve el TELÉFONO y WHATSAPP: administración, mostrador, call center y marketing.
  *
  * Van juntos porque son el mismo número en dos campos. Recepción es quien llama
  * —confirma la cita, avisa de un resultado, localiza a quien no llegó—, y tenía
@@ -104,7 +106,7 @@ export const ROLES_VEN_DIRECCION = ['admin', 'cajero'];
  * lo que NO tiene es la capacidad entera `patients.contactData`, que además abre
  * la hoja MSP completa y las columnas del Excel de pacientes.
  */
-export const ROLES_VEN_TELEFONO = ['admin', 'cajero'];
+export const ROLES_VEN_TELEFONO = ['admin', 'cajero', 'call_center', 'marketing'];
 
 /**
  * Quién VE Y OPERA toda la organización, no solo su sucursal: administración,

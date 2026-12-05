@@ -13,7 +13,8 @@
  * POR CAMPO, y están explicadas abajo: `patients.billingData` (los selectores de cliente al
  * facturar), `patients.cedula`, `patients.address`, `patients.phone` (teléfono y WhatsApp,
  * que van juntos) y `patients.email` — este último es el único que sale de mostrador: lo
- * tiene también quien atiende, porque por ahí manda el resultado.
+ * tiene también quien atiende, porque por ahí manda el resultado. Call center y marketing
+ * ven los cinco campos en el perfil, mediante esas capacidades individuales.
  *
  * `patients.observations.moderate` es la otra capacidad exclusiva del admin: una observación
  * del paciente la edita quien la escribió, y el admin además de eso (queda registrado como
@@ -92,8 +93,10 @@ const CAPS = {
   doctor: ['patients.email', 'patients.cedula'],
   // Enfermería y bodega consultan existencias; nada de dinero.
   enfermeria: ['inventory.view', 'count.start', 'count.edit', 'warehouse.view'],
-  // Marketing solo mira ventas (sin costos ni márgenes) y no exporta.
-  marketing: ['sales.report'],
+  // CRM: datos completos del perfil del paciente, sin conceder la capacidad
+  // global patients.contactData (que también habilita columnas de exportación).
+  call_center: ['patients.cedula', 'patients.email', 'patients.address', 'patients.phone'],
+  marketing: ['sales.report', 'patients.cedula', 'patients.email', 'patients.address', 'patients.phone'],
 };
 
 /** Roles que funcionalmente son doctores (misma expansión que `requireRole`). */

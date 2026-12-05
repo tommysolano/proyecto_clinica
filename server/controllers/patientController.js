@@ -14,16 +14,11 @@ const { patientIdentificationFilter } = require('../utils/patientIdentity');
 /**
  * DATOS DE CONTACTO del paciente: cédula, dirección, teléfono, WhatsApp y correo.
  *
- * Los ve SOLO el administrador (capacidad `patients.contactData`). El resto del
- * personal trabaja con el nombre: quien agenda, quien atiende y quien hace marketing
- * no necesita saber por dónde contactar al paciente por su cuenta.
- *
- * Con excepciones POR CAMPO, no por rol: la CÉDULA, el CORREO y la DIRECCIÓN los
- * ve además mostrador (son los tres datos que lleva la factura electrónica), y el
- * CORREO y la CÉDULA los ve también quien atiende (por el correo manda el
- * resultado; la cédula identifica al paciente que tiene delante). El TELÉFONO y
- * el WHATSAPP no se mueven de ahí: son la vía de contacto directa con el paciente
- * y siguen siendo solo del administrador.
+ * Administración tiene la capacidad global `patients.contactData`. Mostrador,
+ * call center y marketing ven todos los campos mediante capacidades individuales.
+ * Quien atiende ve el correo y la cédula para identificar al paciente y enviar
+ * resultados. Las identificaciones, teléfonos y correos adicionales, y los valores
+ * alternos de la ficha física, siguen el permiso del campo principal.
  *
  * Se censura en el SERVIDOR, no en React: ocultar una columna no es un permiso —
  * cualquiera abre la pestaña de red y lee el JSON. Lo que no se envía, no se filtra.
@@ -33,8 +28,8 @@ const { patientIdentificationFilter } = require('../utils/patientIdentity');
  * cartera. Esos roles reciben los datos solo si la petición los pide expresamente
  * —`GET /patients?withContact=1`, capacidad `patients.billingData`—, que es lo que
  * hacen los selectores de cliente de Nueva venta, Cotizaciones y Pagos. La ficha del
- * paciente (`GET /patients/:id`) y el listado de Clientes NO lo piden: ahí van
- * censurados para todos menos el admin.
+ * paciente (`GET /patients/:id`) y el listado de Clientes aplican las capacidades
+ * individuales sin necesitar ese parámetro.
  */
 const CONTACT_FIELDS = [
   'cedula', 'identificationAliases', 'address', 'phone', 'whatsapp', 'email', 'otherPhones', 'otherEmails',

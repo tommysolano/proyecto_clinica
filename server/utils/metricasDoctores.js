@@ -22,7 +22,7 @@ const nombreDe = (v) => (v && typeof v === 'object' ? v.name || '' : '');
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
 /** Servicios de la visita con quién los atendió: [{ id, name, kind, doctores:[{id,name}], legado }]. */
-function serviciosConAtendientes(c) {
+function serviciosConAtendientes(c, { area = 'doctor' } = {}) {
   const servicios = [];
   const vistos = new Set();
   const sumar = (si, name) => {
@@ -35,19 +35,33 @@ function serviciosConAtendientes(c) {
   for (const s of c.additionalServices || []) sumar(s.serviceItem, s.name);
   const lista = c.serviceAttendants || [];
   const legado = !lista.length;
-  const deLaCita = doctoresDeLaCita(c).map((d) => ({ id: idDe(d), name: nombreDe(d) }));
+  const turnosEnfermeria = (c.turns || []).filter((t) => t.kind === 'enfermeria' && t.status === 'completado' && t.user);
+  const enfermeros = turnosEnfermeria.map((t) => t.user);
+  if (!enfermeros.length && !(c.turns || []).some((t) => t.kind === 'enfermeria') && c.attendedByNurse) enfermeros.push(c.attendedByNurse);
+  const participantes = area === 'enfermeria' ? [...new Map(enfermeros.map((u) => [idDe(u), u])).values()] : doctoresDeLaCita(c);
+  const deLaCita = participantes.map((d) => ({ id: idDe(d), name: nombreDe(d) }));
   if (!servicios.length) {
     // Cita sin servicio: una sola fila «Sin servicio» para sus doctores.
     return deLaCita.length ? [{ id: '', name: 'Sin servicio', kind: 'doctor', doctores: deLaCita, legado: true }] : [];
   }
   return servicios.map((s) => {
+    if (area === 'enfermeria') {
+      const a = lista.find((x) => idDe(x.serviceItem) === s.id);
+      if (!legado && a?.kind !== 'enfermeria') return { ...s, kind: 'sin_asignar', doctores: [], legado: false };
+      const especificos = turnosEnfermeria.filter((t) => idDe(t.serviceItem) === s.id);
+      // Los turnos antiguos sin servicio conservan el respaldo, identificado como tal.
+      const candidatos = especificos.length ? especificos.map((t) => t.user)
+        : turnosEnfermeria.length ? turnosEnfermeria.filter((t) => !t.serviceItem).map((t) => t.user) : participantes;
+      const unicos = [...new Map(candidatos.map((u) => [idDe(u), u])).values()];
+      return { ...s, kind: 'doctor', doctores: unicos.map((u) => ({ id: idDe(u), name: nombreDe(u) })), legado: !especificos.length };
+    }
     if (legado) return { ...s, kind: 'doctor', doctores: deLaCita, legado: true };
     const a = lista.find((x) => idDe(x.serviceItem) === s.id);
     if (!a) return { ...s, kind: 'sin_asignar', doctores: [], legado: false };
     return {
       ...s,
-      kind: a.kind,
-      doctores: a.kind === 'doctor' ? (a.doctors || []).map((d) => ({ id: idDe(d), name: nombreDe(d) })) : [],
+      kind: a.kind === area ? 'doctor' : 'sin_asignar',
+      doctores: a.kind !== area ? [] : (a.doctors || []).map((d) => ({ id: idDe(d), name: nombreDe(d) })),
       legado: false,
     };
   });
@@ -58,7 +72,7 @@ function serviciosConAtendientes(c) {
  * @param opts.doctor  id para quedarse con un solo doctor (opcional).
  * @returns { doctores: [...], totales }
  */
-function construirMetricas(citas, { doctor = null } = {}) {
+function construirMetricas(citas, { doctor = null, area = 'doctor' } = {}) {
   const porDoctor = new Map();
   const totales = { citas: 0, servicios: 0, valor: 0 };
   const filaDoctor = (d) => {
@@ -72,7 +86,7 @@ function construirMetricas(citas, { doctor = null } = {}) {
   };
 
   for (const c of citas) {
-    const servicios = serviciosConAtendientes(c);
+    const servicios = serviciosConAtendientes(c, { area });
     if (!servicios.length) continue;
     const porServicio = c._atendido?.porServicio || {};
     const valorServicio = (s) => {
@@ -83,6 +97,9 @@ function construirMetricas(citas, { doctor = null } = {}) {
     };
     let contoLaCita = false;
     for (const s of servicios) {
+      // Al filtrar enfermería o una persona, los totales corresponden a su trabajo.
+      if ((area === 'enfermeria' && !s.doctores.length) || (doctor && !s.doctores.some((d) => d.id === String(doctor)))) continue;
+      contoLaCita = true;
       const valor = valorServicio(s);
       totales.servicios += 1;
       totales.valor += valor;
@@ -118,7 +135,7 @@ function construirMetricas(citas, { doctor = null } = {}) {
         });
       }
     }
-    if (!contoLaCita) { totales.citas += 1; contoLaCita = true; }
+    if (contoLaCita) totales.citas += 1;
   }
 
   const doctores = [...porDoctor.values()]

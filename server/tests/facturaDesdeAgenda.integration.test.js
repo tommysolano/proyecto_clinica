@@ -158,3 +158,84 @@ test('el super admin ve el personal de caja; la ficha da los datos de facturaci�
     ['_id', 'address', 'cedula', 'email', 'firstName', 'lastName', 'phone'].sort()
   );
 });
+
+test('una cita cobrada permite un cobro adicional confirmado y muestra ambos en lista y detalle', async () => {
+  const s = await seed();
+  s.cajero.canBill = true;
+  const first = await ventaDeCita(s.clinicId, s.cajero, s.patient, s.cita, s.servicio, { paymentMethod: 'efectivo', idempotencyKey: 'primera-visita' });
+  assert.equal(first.statusCode, 201, JSON.stringify(first.payload));
+  const entries = await JournalEntry.countDocuments({});
+  const denied = await ventaDeCita(s.clinicId, s.cajero, s.patient, s.cita, s.servicio, { paymentMethod: 'efectivo', idempotencyKey: 'adicional' });
+  assert.equal(denied.statusCode, 409);
+  assert.equal(denied.payload.code, 'APPOINTMENT_ALREADY_CHARGED');
+  assert.equal(denied.payload.cobro.ventas.length, 1);
+  assert.equal(await Sale.countDocuments({}), 1);
+  assert.equal(await JournalEntry.countDocuments({}), entries, 'el rechazo no mueve dinero');
+  const second = await ventaDeCita(s.clinicId, s.cajero, s.patient, s.cita, s.servicio, { paymentMethod: 'efectivo', idempotencyKey: 'adicional', additionalChargeConfirmed: true });
+  assert.equal(second.statusCode, 201, JSON.stringify(second.payload));
+  assert.equal(second.payload.additionalAppointmentCharge, true);
+  assert.deepEqual(second.payload.previousAppointmentSales.map(String), [String(first.payload._id)]);
+  const repeated = await ventaDeCita(s.clinicId, s.cajero, s.patient, s.cita, s.servicio, { paymentMethod: 'efectivo', idempotencyKey: 'adicional' });
+  assert.equal(repeated.statusCode, 200, 'reintentar la misma venta no exige un nuevo cobro');
+  assert.equal(String(repeated.payload._id), String(second.payload._id));
+  assert.equal(await Sale.countDocuments({}), 2);
+  const detail = await H.runController(appt.getAppointment, comoCajero(s.clinicId, s.cajero, {}, { params: { id: String(s.cita._id) } }));
+  assert.equal(detail.statusCode, 200, JSON.stringify(detail.payload));
+  assert.equal(detail.payload.cobro.ventas.length, 2);
+  assert.equal(detail.payload.cobro.total, 60);
+  assert.equal(detail.payload.cobro.ventas.filter((v) => v.additionalAppointmentCharge).length, 1);
+  const list = await H.runController(appt.getAppointments, comoCajero(s.clinicId, s.cajero, {}, { query: {} }));
+  assert.equal(list.payload.find((a) => String(a._id) === String(s.cita._id)).cobro.ventas.length, 2);
+});
+
+test('dos cajas cobrando simultáneamente deben confirmar la segunda venta, y un doble envío no duplica', async () => {
+  const s = await seed();
+  s.cajero.canBill = true;
+  const charge = (key) => ventaDeCita(s.clinicId, s.cajero, s.patient, s.cita, s.servicio, { paymentMethod: 'efectivo', idempotencyKey: key });
+  const results = await Promise.all([charge('caja-uno'), charge('caja-dos')]);
+  assert.deepEqual(results.map((r) => r.statusCode).sort(), [201, 409]);
+  assert.equal(await Sale.countDocuments({}), 1);
+  const first = results.find((r) => r.statusCode === 201);
+  const key = (await Sale.findById(first.payload._id)).idempotencyKey;
+  const retried = await Promise.all([charge(key), charge(key)]);
+  assert.ok(retried.every((r) => r.statusCode === 200));
+  assert.equal(await Sale.countDocuments({}), 1);
+});
+
+test('facturar a otra persona conserva el paciente, sus servicios y los datos fiscales del destinatario', async () => {
+  const s = await seed();
+  s.cajero.canBill = true;
+  const buyer = await Patient.create({ clinic: s.clinicId, firstName: 'Madre', lastName: 'Pérez', cedula: '0912345678' });
+  const response = await ventaDeCita(s.clinicId, s.cajero, s.patient, s.cita, s.servicio, {
+    paymentMethod: 'efectivo', patient: undefined, clientName: 'Madre Pérez', clientCedula: buyer.cedula,
+    clientEmail: 'madre@example.com', clientPhone: '0988887777', clientAddress: 'Dirección de la madre',
+  });
+  assert.equal(response.statusCode, 201, JSON.stringify(response.payload));
+  const sale = await Sale.findById(response.payload._id).populate('patient').lean();
+  assert.equal(String(sale.patient._id), String(s.patient._id), 'no se enlaza al paciente que coincide con la cédula del receptor');
+  assert.equal(String(sale.items[0].product), String(s.servicio._id));
+  assert.equal(sale.total, 30);
+  const { _armarFactura } = require('../controllers/invoiceController');
+  const build = (overrides = {}) => _armarFactura({ sale: { ...sale, ...overrides }, config: {}, clinic: null, serie: {}, secuencial: '000000001', claveAcceso: 'prueba', fechaEmision: H.docDate() }).factura;
+  const invoice = build();
+  assert.equal(invoice.infoFactura.identificacionComprador, buyer.cedula);
+  assert.equal(invoice.infoFactura.razonSocialComprador, 'Madre Pérez');
+  assert.equal(invoice.infoFactura.direccionComprador, 'Dirección de la madre');
+  assert.ok(invoice.infoAdicional.some((i) => i.nombre === 'Email' && i.valor === 'madre@example.com'));
+  const withoutContact = build({ clientEmail: '', clientPhone: '', clientAddress: '' });
+  assert.equal(withoutContact.infoFactura.direccionComprador, undefined);
+  assert.ok(!withoutContact.infoAdicional.some((i) => ['Email', 'Telefono'].includes(i.nombre)), 'no mezcla el contacto del paciente con el de otra persona');
+  const wrongPatient = await ventaDeCita(s.clinicId, s.cajero, s.patient, s.cita, s.servicio, { paymentMethod: 'efectivo', patient: String(buyer._id), additionalChargeConfirmed: true });
+  assert.equal(wrongPatient.statusCode, 400);
+});
+
+test('las ventas anuladas no impiden cobrar de nuevo la cita', async () => {
+  const s = await seed();
+  s.cajero.canBill = true;
+  const first = await ventaDeCita(s.clinicId, s.cajero, s.patient, s.cita, s.servicio, { paymentMethod: 'efectivo' });
+  await Sale.updateOne({ _id: first.payload._id }, { $set: { status: 'anulada' } });
+  const second = await ventaDeCita(s.clinicId, s.cajero, s.patient, s.cita, s.servicio, { paymentMethod: 'efectivo' });
+  assert.equal(second.statusCode, 201, JSON.stringify(second.payload));
+  assert.equal(second.payload.additionalAppointmentCharge, false);
+  assert.deepEqual(second.payload.previousAppointmentSales, []);
+});

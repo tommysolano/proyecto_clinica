@@ -1,11 +1,12 @@
 /**
  * DATOS DE CONTACTO DEL PACIENTE: cédula, dirección, teléfono, WhatsApp y correo.
  *
- * La regla es que los ve SOLO el administrador, con excepciones POR CAMPO:
+ * La capacidad global es del administrador, con permisos POR CAMPO:
  *  · MOSTRADOR ve los CINCO, uno a uno: cédula, dirección y correo son lo que
  *    lleva el comprobante electrónico (y ya los recibía al facturar con
  *    `?withContact=1`); teléfono y WhatsApp, porque recepción es quien llama
  *    para confirmar una cita o avisar de un resultado.
+ *  · CALL CENTER Y MARKETING ven los cinco campos y sus valores adicionales.
  *  · QUIEN ATIENDE ve el correo y la CÉDULA (`patients.email`, `patients.cedula`):
  *    por el correo manda el resultado de un examen o la receta, y la cédula es el
  *    número con el que identifica al paciente antes de escribir en su historia
@@ -72,7 +73,7 @@ const getOne = (clinicId, userId, role, id) =>
 const list = (clinicId, userId, role, query = {}) =>
   H.runController(patients.getPatients, H.mockReq(clinicId, userId, {}, { role, query }));
 
-test('P1) la ficha del paciente llega con los datos de contacto solo para el admin', async () => {
+test('P1) la ficha respeta los permisos de contacto de cada rol, incluyendo call center y marketing', async () => {
   const { clinicId, userId } = await H.seedClinic();
   const patient = await seedPaciente(clinicId);
 
@@ -81,7 +82,7 @@ test('P1) la ficha del paciente llega con los datos de contacto solo para el adm
     assert.ok(comoAdmin[f], `el admin debe ver ${f}`);
   }
 
-  for (const rol of ['call_center', 'enfermero', 'marketing']) {
+  for (const rol of ['enfermero']) {
     const visto = ok(await getOne(clinicId, userId, rol, patient._id));
     assert.equal(visto.firstName, 'ANA', `${rol} sigue viendo el nombre`);
     for (const f of CONTACT_FIELDS) {
@@ -121,10 +122,11 @@ test('P1) la ficha del paciente llega con los datos de contacto solo para el adm
    * que caja ya recibía por la otra puerta, `?withContact=1`—; teléfono y
    * WhatsApp, porque recepción es quien llama.
    */
-  const comoCajero = ok(await getOne(clinicId, userId, 'cajero', patient._id));
-  for (const f of CONTACT_FIELDS) {
-    assert.ok(comoCajero[f], `mostrador necesita ${f}`);
+  for (const rol of ['cajero', 'call_center', 'marketing']) {
+    const visto = ok(await getOne(clinicId, userId, rol, patient._id));
+    for (const f of CONTACT_FIELDS) assert.equal(visto[f], comoAdmin[f], `${rol} ve ${f} completo`);
   }
+  const comoCajero = ok(await getOne(clinicId, userId, 'cajero', patient._id));
   assert.equal(comoCajero.cedula, '0102030405');
   assert.equal(comoCajero.phone, '0991112233');
   assert.equal(comoCajero.whatsapp, '0991112233');
@@ -170,7 +172,7 @@ test('P3) el listado censura igual, y solo el selector de facturación pide el c
   // comprobación desde sep-2026: la cédula ya la ve por su propia capacidad, así
   // que aquí no probaría nada. Lo que sí sigue sin conseguir es el teléfono, y
   // eso se comprueba justo debajo.)
-  for (const rol of ['call_center', 'enfermero', 'marketing']) {
+  for (const rol of ['enfermero']) {
     const r = ok(await list(clinicId, userId, rol, { withContact: '1' }));
     assert.equal(r.patients[0].cedula, undefined, `${rol} no puede saltarse la regla con withContact`);
   }
@@ -239,13 +241,13 @@ test('P5) guardar desde un rol sin acceso NO borra la cédula ni el teléfono', 
   assert.equal(corregido.email, 'ana.nueva@example.com', 'y el correo');
   assert.equal(corregido.phone, '0991112233', 'lo que no mandó, no se toca');
 
-  // QUIEN NO LO VE NO LO BORRA: el formulario del call center recibe los cinco
+  // QUIEN NO LO VE NO LO BORRA: el formulario de enfermería recibe los cinco
   // campos vacíos, y sin el filtro del PUT un guardado cualquiera los vaciaría.
   ok(await H.runController(
     patients.updatePatient,
     H.mockReq(clinicId, userId, {
       firstName: 'ANA', cedula: '', phone: '', email: '', address: '', whatsapp: '',
-    }, { role: 'call_center', params: { id: String(patient._id) } })
+    }, { role: 'enfermero', params: { id: String(patient._id) } })
   ));
   const enBase = await Patient.findById(patient._id);
   assert.equal(enBase.firstName, 'ANA', 'lo que sí puede editar se guarda');
@@ -353,12 +355,12 @@ test('P7) el buscador de referidores no devuelve cédulas a quien no puede verla
 
   // Quien NO puede verla sigue encontrando al paciente y sin la cédula al lado:
   // eso es lo que este test vigila de verdad.
-  const marketing = ok(await H.runController(
-    patients.searchReferralCandidates, H.mockReq(clinicId, userId, {}, { role: 'marketing', query: { q: 'ANA' } })
+  const enfermero = ok(await H.runController(
+    patients.searchReferralCandidates, H.mockReq(clinicId, userId, {}, { role: 'enfermero', query: { q: 'ANA' } })
   ));
-  const filaMkt = marketing.find((r) => r.type === 'patient');
-  assert.ok(filaMkt, 'lo encuentra por el nombre');
-  assert.equal(filaMkt.detail, '', 'pero sin la cédula al lado');
+  const filaEnf = enfermero.find((r) => r.type === 'patient');
+  assert.ok(filaEnf, 'lo encuentra por el nombre');
+  assert.equal(filaEnf.detail, '', 'pero sin la cédula al lado');
 });
 
 test('P8) el OTRO valor de la ficha física se censura igual que el campo', async () => {
@@ -392,8 +394,35 @@ test('P8) el OTRO valor de la ficha física se censura igual que el campo', asyn
 
   // Mostrador ve los cinco datos de contacto: también los que dice el papel,
   // que son justo los que necesita comparar cuando no cuadran.
-  const comoCajero = ok(await getOne(clinicId, userId, 'cajero', patient._id));
-  assert.deepEqual(campos(comoCajero), ['cedula', 'celular', 'correo', 'direccion', 'edad']);
+  for (const rol of ['cajero', 'call_center', 'marketing']) {
+    const visto = ok(await getOne(clinicId, userId, rol, patient._id));
+    assert.deepEqual(campos(visto), ['cedula', 'celular', 'correo', 'direccion', 'edad'], `${rol} ve también los datos alternos`);
+  }
+});
+
+test('CRM: perfil, listado y formulario reciben todos los contactos e identificaciones adicionales', async () => {
+  const { clinicId, userId } = await H.seedClinic();
+  const patient = await seedPaciente(clinicId);
+  await Patient.updateOne({ _id: patient._id }, { $set: {
+    identificationAliases: ['1790012345001'], otherPhones: ['0987654000'], otherEmails: ['ana.alterno@example.com'],
+  } });
+  const { pathToFileURL } = require('node:url');
+  const frontendRoles = await import(pathToFileURL(require.resolve('../../client/src/utils/roles.js')).href);
+  const { can } = require('../utils/permissions');
+  for (const rol of ['call_center', 'marketing']) {
+    const detalle = ok(await getOne(clinicId, userId, rol, patient._id));
+    const listado = ok(await list(clinicId, userId, rol)).patients[0];
+    for (const visto of [detalle, listado]) {
+      for (const field of CONTACT_FIELDS) assert.equal(visto[field], patient[field], `${rol} recibe ${field}`);
+      assert.deepEqual(visto.identificationAliases, ['1790012345001']);
+      assert.deepEqual(visto.otherPhones, ['0987654000']);
+      assert.deepEqual(visto.otherEmails, ['ana.alterno@example.com']);
+    }
+    for (const key of ['ROLES_VEN_CEDULA', 'ROLES_VEN_CORREO', 'ROLES_VEN_DIRECCION', 'ROLES_VEN_TELEFONO']) {
+      assert.ok(frontendRoles.roleSatisfies(rol, frontendRoles[key]), `${rol}: la pantalla muestra ${key}`);
+    }
+    assert.equal(can(rol, 'patients.contactData'), false, 'el cambio del perfil no habilita la exportación de todos los contactos');
+  }
 });
 
 /**
@@ -423,29 +452,22 @@ test('P9) quien atiende corrige el correo y la cédula, y sigue sin tocar el res
   assert.equal(enBase.address, 'Av. Siempre Viva 123', 'ni la dirección');
 });
 
-/**
- * MARKETING REGISTRA Y CORRIGE PACIENTES (sep-2026), y eso NO le abre ningún dato
- * nuevo: no tiene ninguna capacidad de contacto, así que sigue leyéndolo todo
- * censurado y —lo importante— tampoco puede pisarlo, porque su formulario recibe
- * esos campos vacíos y los devolvería vacíos. Es el mismo filtro que protege al
- * call center (P5), aplicado a un rol que hasta ahora solo miraba.
- */
-test('P10) marketing registra y corrige, sin ver ni borrar los datos de contacto', async () => {
+test('P10) marketing ve los datos completos y los conserva al editar el nombre', async () => {
   const { clinicId, userId } = await H.seedClinic();
   const patient = await seedPaciente(clinicId);
 
-  // Lo que ve: nada de contacto.
+  // El formulario de edición recibe los datos de contacto completos.
   const ficha = ok(await H.runController(
     patients.getPatient,
     H.mockReq(clinicId, userId, {}, { role: 'marketing', params: { id: String(patient._id) } })
   ));
-  CONTACT_FIELDS.forEach((f) => assert.equal(ficha[f], undefined, `marketing no ve ${f}`));
+  CONTACT_FIELDS.forEach((f) => assert.equal(ficha[f], patient[f], `marketing ve ${f}`));
 
   // Lo que corrige: lo que sí ve.
   ok(await H.runController(
     patients.updatePatient,
     H.mockReq(clinicId, userId, {
-      firstName: 'ANA MARIA', cedula: '', phone: '', whatsapp: '', email: '', address: '',
+      firstName: 'ANA MARIA', ...Object.fromEntries(CONTACT_FIELDS.map((f) => [f, ficha[f]])),
     }, { role: 'marketing', params: { id: String(patient._id) } })
   ));
   const enBase = await Patient.findById(patient._id);

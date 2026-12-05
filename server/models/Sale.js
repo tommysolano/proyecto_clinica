@@ -258,6 +258,8 @@ const saleSchema = new mongoose.Schema(
       fecha: { type: Date, default: null },
     },
     appointment: { type: mongoose.Schema.Types.ObjectId, ref: 'Appointment' },
+    additionalAppointmentCharge: { type: Boolean, default: false },
+    previousAppointmentSales: { type: [mongoose.Schema.Types.ObjectId], ref: 'Sale', default: [] },
     // Clave de idempotencia provista por el cliente para evitar ventas duplicadas
     // por doble-submit / reintento de red. Único por clínica (índice parcial).
     idempotencyKey: { type: String, default: null },

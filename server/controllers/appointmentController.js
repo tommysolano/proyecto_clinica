@@ -534,39 +534,8 @@ exports.getAppointments = async (req, res) => {
      * cobra: la agenda pide cobrar antes de asignar, y para eso tiene que saber
      * si la cita ya tiene su venta. Son las ventas vigentes enlazadas a la cita.
      */
-    if (req.user?.isSuperAdmin || ['admin', 'cajero'].includes(req.role)) {
-      const Sale = require('../models/Sale');
-      const ventas = appointments.length
-        ? await Sale.find({ appointment: { $in: appointments.map((a) => a._id) }, status: 'completada' })
-          .select('appointment saleNumber total createdAt createdBy')
-          // «Cobrado por»: quien registró la venta (y la facturó desde su punto).
-          .populate('createdBy', 'name')
-          .sort({ createdAt: 1 })
-          .lean()
-        : [];
-      if (ventas.length) {
-        const porCita = new Map();
-        for (const v of ventas) {
-          const k = String(v.appointment);
-          if (!porCita.has(k)) porCita.set(k, []);
-          porCita.get(k).push({ _id: v._id, saleNumber: v.saleNumber, total: v.total, cobradoPor: v.createdBy?.name || '' });
-        }
-        return res.json(await conSesionesPrepagadas(req, appointments.map((a) => {
-          const o = a.toJSON();
-          const lista = porCita.get(String(a._id));
-          if (lista) {
-            o.cobro = {
-              ventas: lista,
-              total: Math.round(lista.reduce((s, v) => s + (Number(v.total) || 0), 0) * 100) / 100,
-              cobradoPor: [...new Set(lista.map((v) => v.cobradoPor).filter(Boolean))],
-            };
-          }
-          return o;
-        })));
-      }
-    }
-
-    res.json(await conSesionesPrepagadas(req, appointments.map((a) => a.toJSON())));
+    const conCobros = await require('../services/appointmentCharges').attachAppointmentCharges(req, appointments.map((a) => a.toJSON()));
+    res.json(await conSesionesPrepagadas(req, conCobros));
   } catch (error) {
     console.error('[getAppointments] ERROR:', error);
     res.status(500).json({ message: 'Error al obtener citas', error: error.message, stack: error.stack });
@@ -706,7 +675,8 @@ exports.getAppointment = async (req, res) => {
     if (!canAccess) return res.status(404).json({ message: 'Cita no encontrada' });
     // Con sus sesiones prepagadas: el cobro no precarga lo que ya está pagado.
     const [conSesiones] = await conSesionesPrepagadas(req, [appointment.toJSON()]);
-    res.json(conSesiones);
+    const [conCobros] = await require('../services/appointmentCharges').attachAppointmentCharges(req, [conSesiones]);
+    res.json(conCobros);
   } catch (error) {
     // Con el motivo: el resto del archivo lo devuelve y aquí no, así que un fallo
     // de esta ruta llegaba como un 500 mudo imposible de diagnosticar.

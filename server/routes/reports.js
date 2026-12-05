@@ -34,5 +34,10 @@ router.get('/doctor-times', requireRole('admin', 'marketing', 'call_center'), ct
 // Métricas por doctor y por servicio (dic-2026).
 router.get('/doctor-services', requireRole('admin', 'contabilidad', 'marketing'), ctrl.doctorServices);
 router.get('/doctor-services.xlsx', requireRole('admin', 'contabilidad', 'marketing'), ctrl.doctorServicesExcel);
+const professionals = require('../controllers/professionalMetricsController');
+router.get('/professionals', requireRole('admin', 'contabilidad', 'marketing'), professionals.options);
+router.get('/professional-clinics', requireRole('admin', 'contabilidad', 'marketing'), professionals.clinics);
+router.get('/professional-activity', requireRole('admin', 'contabilidad', 'marketing'), professionals.activity);
+router.get('/professional-activity.xlsx', requireRole('admin', 'contabilidad', 'marketing'), professionals.excel);
 
 module.exports = router;

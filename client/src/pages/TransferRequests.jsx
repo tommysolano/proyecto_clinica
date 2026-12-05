@@ -136,18 +136,18 @@ export default function TransferRequests() {
                     {s.requestedBy?.name || '—'}
                     {s.puntoEmision && <span className="text-slate-400"> · punto {s.puntoEmision.establecimiento}-{s.puntoEmision.codigo}</span>}
                     {' · '}para <b>{bodegaTxt(s.toWarehouse)}</b>
-                    {s.fromWarehouse && <> · desde <b>{bodegaTxt(s.fromWarehouse)}</b></>}
+                    {s.fromWarehouse && (s.deliveries?.length || 0) <= 1 && <> · desde <b>{bodegaTxt(s.fromWarehouse)}</b></>}
                   </p>
                   {s.notes && <p className="text-xs text-slate-500 mt-1 italic">«{s.notes}»</p>}
                 </div>
                 <div className="flex gap-2">
-                  {ctx?.canManage && s.status === 'PENDIENTE' && (
+                  {ctx?.canManage && ['PENDIENTE', 'APROBADA'].includes(s.status) && (
                     <button
                       type="button"
                       onClick={() => setAtender(s)}
                       className="px-3 py-1.5 bg-sky-600 text-white rounded-lg text-sm flex items-center gap-1.5 border-none cursor-pointer"
                     >
-                      <HiOutlineArrowsRightLeft className="w-4 h-4" /> Atender
+                      <HiOutlineArrowsRightLeft className="w-4 h-4" /> {s.status === 'APROBADA' ? 'Editar despacho' : 'Atender'}
                     </button>
                   )}
                   {s.status === 'PENDIENTE' && String(s.requestedBy?._id) === String(ctx?.userId) && (
@@ -168,11 +168,25 @@ export default function TransferRequests() {
                     <span className="whitespace-nowrap text-slate-600">
                       Pedido <b>{fmt(it.quantity)}</b>
                       {it.approvedQty != null && <> · trasladado <b className={it.approvedQty < it.quantity ? 'text-amber-700' : 'text-emerald-700'}>{fmt(it.approvedQty)}</b></>}
-                      {it.fromWarehouse && <span className="text-sky-700"> · desde {bodegaTxt(it.fromWarehouse)}</span>}
+                      {it.approvedQty != null && <> · falta <b>{fmt(Math.max(0, it.quantity - it.approvedQty))}</b></>}
+                      {it.fromWarehouse && !s.deliveries?.length && <span className="text-sky-700"> · desde {bodegaTxt(it.fromWarehouse)}</span>}
                     </span>
                   </li>
                 ))}
               </ul>
+              {s.deliveries?.length > 0 && (
+                <details className="mt-2 text-xs text-slate-600">
+                  <summary className="cursor-pointer">Historial de entregas ({s.deliveries.length})</summary>
+                  {s.deliveries.map((d, index) => (
+                    <div key={index} className="mt-2 border-l-2 border-emerald-200 pl-3">
+                      <p>{fechaCorta(d.date)} · {d.user?.name || '—'}{d.note ? ` · ${d.note}` : ''}</p>
+                      {d.items.map((it) => (
+                        <p key={String(it.product)}>{s.items.find((p) => String(p.product) === String(it.product))?.productName || 'Producto'}: <b>{fmt(it.quantity)}</b> · desde {bodegaTxt(it.fromWarehouse)}</p>
+                      ))}
+                    </div>
+                  ))}
+                </details>
+              )}
               {s.status !== 'PENDIENTE' && (s.resolvedBy || s.resolutionNote) && (
                 <p className="text-xs text-slate-500 mt-2">
                   {s.status === 'CANCELADA' ? 'Retirada' : s.status === 'APROBADA' ? 'Aprobada' : 'Rechazada'}
@@ -298,6 +312,7 @@ function NuevaSolicitudModal({ isOpen, onClose, bodega, products, onDone }) {
  * está en la principal pero sí en otra. Se hace un traslado por bodega de origen.
  */
 function AtenderModal({ solicitud, onClose, onDone }) {
+  const editando = solicitud?.status === 'APROBADA';
   const [warehouses, setWarehouses] = useState([]);
   const [stock, setStock] = useState([]);
   const [fisico, setFisico] = useState([]);
@@ -312,12 +327,12 @@ function AtenderModal({ solicitud, onClose, onDone }) {
 
   useEffect(() => {
     if (!solicitud) return;
-    setOrigen('');
+    setOrigen(solicitud.fromWarehouse?._id || solicitud.fromWarehouse || '');
     setOrigenItem({});
     setDate(hoy());
     setNote('');
     setRechazando(false);
-    setCant(Object.fromEntries(solicitud.items.map((it) => [String(it.product), String(it.quantity)])));
+    setCant(Object.fromEntries(solicitud.items.map((it) => [String(it.product), String(solicitud.status === 'APROBADA' ? it.approvedQty || 0 : it.quantity)])));
     api.get('/inventory-advanced/warehouses', { params: { active: true } }).then((r) => setWarehouses(r.data || [])).catch(() => setWarehouses([]));
     api.get('/inventory-advanced/warehouse-stock').then((r) => setStock(r.data || [])).catch(() => setStock([]));
     api.get('/inventory-advanced/physical-stock').then((r) => setFisico(r.data || [])).catch(() => setFisico([]));
@@ -351,23 +366,27 @@ function AtenderModal({ solicitud, onClose, onDone }) {
       return linea;
     });
     if (lineas.some((l) => !Number.isFinite(l.quantity) || l.quantity < 0)) return toast.error('Revisa las cantidades');
-    if (!lineas.some((l) => l.quantity > 0)) return toast.error('Todas las cantidades están en cero: si no se va a atender, recházala');
+    const anterior = (pid) => editando ? Number(solicitud.items.find((it) => String(it.product) === pid)?.approvedQty || 0) : 0;
+    if (lineas.some((l) => l.quantity < anterior(l.product))) return toast.error('No puedes reducir las cantidades ya entregadas');
+    if (!lineas.some((l) => l.quantity > anterior(l.product))) return toast.error('Aumenta el total de al menos un producto para registrar una entrega');
     for (const l of lineas) {
       const desde = l.fromWarehouse || origen;
       const hay = sistema(l.product, desde);
-      if (l.quantity > hay) {
+      if (Number((l.quantity - anterior(l.product)).toFixed(4)) > hay) {
         const nombre = solicitud.items.find((i) => String(i.product) === l.product)?.productName || 'un producto';
         return toast.error(`Solo hay ${fmt(hay)} de "${nombre}" en ${nombreBodega(desde)}`);
       }
     }
     setSaving(true);
     try {
-      await api.post(`/transfer-requests/${solicitud._id}/approve`, { fromWarehouse: origen, items: lineas, date, note });
-      toast.success(`Solicitud ${solicitud.code} aprobada y trasladada`);
+      const payload = { fromWarehouse: origen, items: lineas, date, note, version: solicitud.__v };
+      if (editando) await api.put(`/transfer-requests/${solicitud._id}/dispatch`, payload);
+      else await api.post(`/transfer-requests/${solicitud._id}/approve`, payload);
+      toast.success(editando ? `Nueva entrega de ${solicitud.code} registrada` : `Solicitud ${solicitud.code} aprobada y trasladada`);
       onDone?.();
       onClose?.();
     } catch (e) {
-      toast.error(e.response?.data?.message || 'No se pudo aprobar');
+      toast.error(e.response?.data?.message || 'No se pudo guardar el despacho');
     } finally {
       setSaving(false);
     }
@@ -389,8 +408,9 @@ function AtenderModal({ solicitud, onClose, onDone }) {
   };
 
   return (
-    <Modal isOpen={!!solicitud} onClose={onClose} title={`Atender solicitud ${solicitud.code}`} size="lg">
+    <Modal isOpen={!!solicitud} onClose={onClose} title={`${editando ? 'Editar despacho' : 'Atender solicitud'} ${solicitud.code}`} size="lg">
       <div className="space-y-4">
+        {editando && <p className="text-sm text-sky-800 bg-sky-50 rounded-xl p-3">Indica el nuevo total entregado de cada producto. Solo se trasladará la cantidad adicional, desde las bodegas que escojas para esta entrega. Las entregas anteriores se conservan.</p>}
         <p className="text-sm text-slate-600">
           {solicitud.requestedBy?.name || '—'} pide para <b>{bodegaTxt(solicitud.toWarehouse)}</b>.
           {solicitud.notes && <span className="block text-xs italic text-slate-500 mt-0.5">«{solicitud.notes}»</span>}
@@ -412,13 +432,16 @@ function AtenderModal({ solicitud, onClose, onDone }) {
             const hay = desde ? sistema(pid, desde) : null;
             const toma = desde ? contado(pid, desde) : null;
             const q = Number(cant[pid] || 0);
-            const excede = hay != null && q > hay;
+            const entregado = editando ? Number(it.approvedQty || 0) : 0;
+            const adicional = Number((q - entregado).toFixed(4));
+            const excede = hay != null && adicional > hay;
             const otras = dondeHay(pid);
             return (
               <div key={pid} className="p-3 grid grid-cols-12 gap-2 items-start">
                 <div className="col-span-12 sm:col-span-8 text-sm">
                   <p className="font-medium text-slate-800">{it.productName}</p>
                   <p className="text-xs text-slate-500">Pedido: <b>{fmt(it.quantity)}</b></p>
+                  {editando && <p className="text-xs text-slate-500">Ya entregado: <b>{fmt(entregado)}</b> · Falta: <b>{fmt(Math.max(0, it.quantity - entregado))}</b></p>}
                   {origen ? (
                     <div className="text-[11px] mt-0.5 space-y-0.5">
                       <div className="flex items-center gap-1.5 flex-wrap mt-1">
@@ -468,12 +491,12 @@ function AtenderModal({ solicitud, onClose, onDone }) {
                 </div>
                 <div className="col-span-12 sm:col-span-4">
                   <NumericInput
-                    min="0" step="any"
+                    min={entregado} step="any"
                     value={cant[pid] ?? ''}
                     onChange={(e) => setCant((c) => ({ ...c, [pid]: e.target.value }))}
                     className={`w-full border rounded-xl px-3.5 py-2.5 text-right ${excede ? 'border-rose-300 bg-rose-50' : 'border-slate-200'}`}
                   />
-                  <p className="text-[11px] text-slate-400 mt-1">A trasladar (0 = no se envía)</p>
+                  <p className="text-[11px] text-slate-400 mt-1">{editando ? `Total entregado · esta entrega: ${fmt(Math.max(0, adicional))}` : 'A trasladar (0 = no se envía)'}</p>
                 </div>
               </div>
             );
@@ -490,7 +513,7 @@ function AtenderModal({ solicitud, onClose, onDone }) {
         </div>
 
         <div className="flex justify-between gap-2 flex-wrap">
-          {rechazando ? (
+          {!editando && (rechazando ? (
             <button type="button" disabled={saving} onClick={rechazar} className="px-4 py-2 bg-rose-600 text-white rounded-xl disabled:opacity-50 cursor-pointer border-none">
               Confirmar rechazo
             </button>
@@ -498,7 +521,7 @@ function AtenderModal({ solicitud, onClose, onDone }) {
             <button type="button" onClick={() => setRechazando(true)} className="px-4 py-2 bg-rose-50 text-rose-700 rounded-xl cursor-pointer border border-rose-200">
               Rechazar
             </button>
-          )}
+          ))}
           <div className="flex gap-2">
             <button type="button" onClick={onClose} className="px-4 py-2 bg-slate-200 rounded-xl cursor-pointer border-none">Cancelar</button>
             {!rechazando && (
@@ -508,7 +531,7 @@ function AtenderModal({ solicitud, onClose, onDone }) {
                 onClick={aprobar}
                 className="px-4 py-2 bg-sky-600 text-white rounded-xl disabled:opacity-50 inline-flex items-center gap-2 cursor-pointer border-none"
               >
-                <HiOutlineArrowsRightLeft className="w-4 h-4" /> {saving ? 'Trasladando…' : 'Aprobar y trasladar'}
+                <HiOutlineArrowsRightLeft className="w-4 h-4" /> {saving ? 'Trasladando…' : editando ? 'Guardar nueva entrega' : 'Aprobar y trasladar'}
               </button>
             )}
           </div>

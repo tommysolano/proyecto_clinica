@@ -7,6 +7,7 @@
  * atendido: las sesiones prepagadas valen en la cita donde se usan.
  */
 import { Fragment, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { HiOutlineArrowDownTray, HiOutlineMagnifyingGlass, HiOutlineUserGroup } from 'react-icons/hi2';
 import api from '../api/axios';
@@ -14,6 +15,8 @@ import DateInput from '../components/DateInput';
 import SearchableSelect from '../components/SearchableSelect';
 import { downloadFile } from '../utils/download';
 import { doctorOptionLabel } from '../utils/roles';
+import ProfessionalActivityReport from '../components/ProfessionalActivityReport';
+import { useAuth } from '../context/AuthContext';
 
 const hoyEc = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Guayaquil' });
 const inicioMes = () => `${hoyEc().slice(0, 8)}01`;
@@ -21,9 +24,16 @@ const money = (n) => `$${Number(n || 0).toLocaleString('es-EC', { minimumFractio
 const fecha = (d) => new Date(d).toLocaleDateString('es-EC', { timeZone: 'America/Guayaquil' });
 
 export default function DoctorServicesReport() {
+  const { user } = useAuth();
   const [desde, setDesde] = useState(inicioMes());
   const [hasta, setHasta] = useState(hoyEc());
   const [doctor, setDoctor] = useState('');
+  const [area, setArea] = useState('doctor');
+  const [clinic, setClinic] = useState('all');
+  const [clinics, setClinics] = useState([]);
+  const [activity, setActivity] = useState(null);
+  const [tab, setTab] = useState('atenciones');
+  const [applied, setApplied] = useState(null);
   const [doctores, setDoctores] = useState([]);
   const [data, setData] = useState(null);
   const [cargando, setCargando] = useState(false);
@@ -31,15 +41,24 @@ export default function DoctorServicesReport() {
   const [verDetalle, setVerDetalle] = useState(null);
 
   useEffect(() => {
-    api.get('/users/doctors').then(({ data: d }) => setDoctores(d || [])).catch(() => setDoctores([]));
+    api.get('/reports/professional-clinics').then(({ data: d }) => setClinics(d || [])).catch(() => setClinics([]));
   }, []);
+  useEffect(() => {
+    let active = true;
+    api.get('/reports/professionals', { params: { area, clinic } }).then(({ data: d }) => { if (active) setDoctores(d || []); }).catch(() => { if (active) setDoctores([]); });
+    return () => { active = false; };
+  }, [area, clinic]);
 
-  const params = { startDate: desde, endDate: hasta, ...(doctor ? { doctor } : {}) };
+  const params = { startDate: desde, endDate: hasta, area, clinic, ...(doctor ? { doctor } : {}) };
   const consultar = async () => {
     setCargando(true);
     try {
-      const { data: d } = await api.get('/reports/doctor-services', { params });
+      const [{ data: d }, { data: a }] = await Promise.all([
+        api.get('/reports/doctor-services', { params }), api.get('/reports/professional-activity', { params }),
+      ]);
       setData(d);
+      setActivity(a);
+      setApplied(params);
       setAbierto(d.doctores.length === 1 ? d.doctores[0].doctorId : null);
     } catch (e) {
       toast.error(e.response?.data?.message || 'No se pudo armar el reporte');
@@ -47,9 +66,16 @@ export default function DoctorServicesReport() {
       setCargando(false);
     }
   };
+  const pageActivity = async (page) => {
+    if (cargando) return;
+    setCargando(true);
+    try { setActivity((await api.get('/reports/professional-activity', { params: { ...applied, page } })).data); }
+    catch (e) { toast.error(e.response?.data?.message || 'No se pudo cargar la página'); }
+    finally { setCargando(false); }
+  };
   useEffect(() => { consultar(); /* primera carga */ }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const excel = () => downloadFile('/reports/doctor-services.xlsx', { params, filename: 'metricas_doctores.xlsx' })
+  const excel = () => downloadFile(tab === 'atenciones' ? '/reports/doctor-services.xlsx' : '/reports/professional-activity.xlsx', { params: applied, filename: 'metricas_profesionales.xlsx' })
     .catch(() => toast.error('No se pudo descargar el Excel'));
 
   return (
@@ -57,13 +83,13 @@ export default function DoctorServicesReport() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold text-slate-800 flex items-center gap-2">
-            <HiOutlineUserGroup className="w-6 h-6 text-emerald-600" /> Métricas por doctor
+            <HiOutlineUserGroup className="w-6 h-6 text-emerald-600" /> Métricas por profesional
           </h1>
           <p className="text-sm text-slate-500">
-            Citas, servicios y valor atendido de cada doctor, por servicio.
+            Atenciones, recetas y ventas recomendadas por médicos y enfermería.
           </p>
         </div>
-        <button type="button" onClick={excel} disabled={!data}
+        <button type="button" onClick={excel} disabled={!data || cargando}
           className="flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-200 bg-white text-sm text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-40">
           <HiOutlineArrowDownTray className="w-4 h-4" /> Excel
         </button>
@@ -76,14 +102,22 @@ export default function DoctorServicesReport() {
         <label className="text-xs text-slate-500 flex flex-col">Hasta
           <DateInput value={hasta} min={desde} onChange={(e) => setHasta(e.target.value)} className="block mt-1 border border-slate-200 rounded-xl px-2 py-1.5 text-sm" />
         </label>
-        <div className="text-xs text-slate-500 min-w-[260px]">Doctor
+        <label className="text-xs text-slate-500">Área
+          <select value={area} onChange={(e) => { setArea(e.target.value); setDoctor(''); }} className="block mt-1 border border-slate-200 rounded-xl px-2 py-2 text-sm">
+            <option value="doctor">Doctores</option><option value="enfermeria">Enfermería</option>
+          </select>
+        </label>
+        <div className="text-xs text-slate-500 min-w-[220px]">Sucursal
+          <div className="mt-1"><SearchableSelect options={clinics} value={clinic === 'all' ? '' : clinic} onChange={(v) => { setClinic(v || 'all'); setDoctor(''); }} placeholder="Todas las accesibles" allowClear /></div>
+        </div>
+        <div className="text-xs text-slate-500 min-w-[260px]">Profesional
           <div className="mt-1">
             <SearchableSelect
               options={doctores}
               value={doctor}
               onChange={(v) => setDoctor(v || '')}
-              getLabel={doctorOptionLabel}
-              placeholder="Todos los doctores"
+              getLabel={(d) => `${area === 'doctor' ? doctorOptionLabel(d) : d.name}${d.active === false ? ' (inactivo)' : ''}`}
+              placeholder={area === 'doctor' ? 'Todos los doctores' : 'Todo el personal de enfermería'}
               allowClear
             />
           </div>
@@ -93,8 +127,26 @@ export default function DoctorServicesReport() {
           <HiOutlineMagnifyingGlass className="w-4 h-4" /> {cargando ? 'Consultando…' : 'Consultar'}
         </button>
       </div>
+      {cargando && <p className="text-sm text-slate-500" role="status">Consultando métricas…</p>}
 
-      {data && (
+      {activity && <>
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          {[
+            ['Recetas emitidas', activity.summary.recipes], ['Recetas con venta vinculada', activity.summary.soldRecipes],
+            ['Recetas con venta pagada', activity.summary.paidRecipes], ['Recetas sin venta vinculada', activity.summary.pendingRecipes],
+            ['Ventas recomendadas', activity.summary.recommendations], ['Importe de ventas recomendadas', money(activity.summary.recommendedSales)],
+            ...(activity.canSeeCommissions ? [['Comisión por recomendaciones', money(activity.summary.recommendationCommission)]] : []),
+          ].map(([label, value]) => <div key={label} className="bg-white border border-slate-200 rounded-2xl px-4 py-3"><p className="text-xs text-slate-500">{label}</p><p className="text-2xl font-semibold text-slate-800">{value}</p></div>)}
+        </div>
+        {user?.isSuperAdmin && <Link className="text-sm text-emerald-700 underline" to={`/commissions?tab=${applied?.area === 'enfermeria' ? 'enfermeria' : 'doctores'}`}>Ver tarifas y pagos en Comisiones</Link>}
+        {applied && JSON.stringify(params) !== JSON.stringify(applied) && <p className="text-sm text-amber-700">Hay filtros cambiados. Pulsa Consultar para actualizar los resultados y la exportación.</p>}
+        <div className="flex gap-1 flex-wrap bg-emerald-50 p-1 rounded-xl w-fit">
+          {[['atenciones', 'Atenciones'], ['recipes', 'Recetas'], ['recommendations', 'Recomendaciones'], ...(activity.canSeeCommissions ? [['commissions', 'Comisiones por recomendación']] : [])].map(([key, label]) => <button type="button" key={key} onClick={() => setTab(key)} className={`px-4 py-2 rounded-lg text-sm border-none cursor-pointer ${tab === key ? 'bg-white text-emerald-700 shadow-sm' : 'bg-transparent text-slate-600'}`}>{label}</button>)}
+        </div>
+      </>}
+      {tab !== 'atenciones' && <ProfessionalActivityReport data={activity} tab={tab} onPage={pageActivity} loading={cargando} />}
+
+      {data && tab === 'atenciones' && (
         <>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="bg-white border border-slate-200 rounded-2xl px-4 py-3">
@@ -106,23 +158,23 @@ export default function DoctorServicesReport() {
               <p className="text-2xl font-semibold text-slate-800">{data.totales.servicios}</p>
             </div>
             <div className="bg-white border border-slate-200 rounded-2xl px-4 py-3">
-              <p className="text-xs text-slate-500">Valor atendido de la clínica</p>
+              <p className="text-xs text-slate-500">Valor atendido del filtro</p>
               <p className="text-2xl font-semibold text-slate-800">{money(data.totales.valor)}</p>
             </div>
           </div>
           <p className="text-[11px] text-slate-500 -mt-1">
-            Los totales cuentan cada servicio una vez. Un servicio con varios doctores se le cuenta a cada uno con su
-            valor completo, así que la suma por doctor puede ser mayor.
+            Los totales cuentan cada servicio una vez. Un servicio compartido se le cuenta a cada profesional con su
+            valor completo, así que la suma por profesional puede ser mayor. Las citas antiguas sin detalle por servicio se identifican en el listado.
           </p>
 
           <div className="bg-white border border-slate-200 rounded-2xl overflow-x-auto">
             <table className="w-full text-sm">
               <thead className="bg-slate-50 text-slate-500 text-xs">
                 <tr>
-                  <th className="text-left px-3 py-2">Doctor</th>
+                  <th className="text-left px-3 py-2">Profesional</th>
                   <th className="text-right px-3 py-2">Citas</th>
                   <th className="text-right px-3 py-2">Servicios</th>
-                  <th className="text-right px-3 py-2">Con otros doctores</th>
+                  <th className="text-right px-3 py-2">Atenciones compartidas</th>
                   <th className="text-right px-3 py-2">Valor atendido</th>
                 </tr>
               </thead>
@@ -148,7 +200,7 @@ export default function DoctorServicesReport() {
                                 <th className="text-left py-1">Servicio</th>
                                 <th className="text-right py-1">Cantidad</th>
                                 <th className="text-right py-1">Valor</th>
-                                <th className="text-left py-1 pl-4">Trabajado con otros doctores</th>
+                                <th className="text-left py-1 pl-4">Trabajado con otros profesionales</th>
                               </tr>
                             </thead>
                             <tbody>

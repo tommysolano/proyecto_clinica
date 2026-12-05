@@ -29,8 +29,8 @@ function isInlineDataUrl(url) {
  * URL pública de un adjunto ya almacenado. Relativa a propósito cuando no hay
  * PUBLIC_API_URL: el frontend se sirve desde el mismo origen que la API, y el
  * gateway QR localiza el adjunto por el id de la ruta (no necesita el host).
- * Meta sí necesita URL absoluta, pero solo para las cabeceras de plantilla, que
- * siguen construyéndose con `publicMediaUrl(req, id)` en el controlador.
+ * Instagram y los gateways de WhatsApp leen los bytes propios por el id;
+ * los flujos que publican una URL para Meta deben construirla absoluta.
  */
 function mediaUrlForId(id) {
   const base = String(process.env.PUBLIC_API_URL || '')

@@ -37,9 +37,13 @@ function installFetchMock(responder) {
   const calls = [];
   const original = global.fetch;
   global.fetch = async (url, opts) => {
-    const body = JSON.parse(opts.body);
-    calls.push({ url, body });
-    return responder(body, calls.length);
+    const multipart = opts.body instanceof FormData;
+    const body = multipart
+      ? Object.fromEntries([...opts.body].filter(([key]) => key !== 'filedata').map(([key, value]) => [key, JSON.parse(value)]))
+      : JSON.parse(opts.body);
+    const file = multipart ? opts.body.get('filedata') : null;
+    calls.push({ url, body, file, headers: opts.headers });
+    return responder(body, calls.length, file);
   };
   return { calls, restore: () => { global.fetch = original; } };
 }
@@ -178,7 +182,7 @@ test('Messenger: "plantilla" con cabecera de imagen manda el adjunto y luego el 
 });
 
 
-test('Instagram: grabación de navegador y reintento entregan por HTTP M4A/AAC, nunca Ogg ni MP3', async () => {
+test('Instagram: grabación de navegador y reintento suben bytes M4A/AAC, nunca Ogg ni MP3', async () => {
   const { spawnSync } = require('node:child_process');
   const express = require('express');
   const { once } = require('node:events');
@@ -198,25 +202,20 @@ test('Instagram: grabación de navegador y reintento entregan por HTTP M4A/AAC, 
   const previousBase = process.env.PUBLIC_API_URL;
   process.env.PUBLIC_API_URL = `${base}/api`;
   const nativeFetch = global.fetch;
-  // Meta sigue simulado, pero descarga los bytes desde el endpoint HTTP REAL.
-  const mock = installFetchMock(async (body, callNumber) => {
+  // Meta recibe los bytes directamente; no descarga desde nuestro endpoint.
+  const mock = installFetchMock(async (body, callNumber, file) => {
     const attachment = body.message.attachment;
     if (!attachment) return { ok: true, json: async () => ({ message_id: `mid_text_${callNumber}` }) };
     assert.equal(attachment.type, 'audio');
-    const response = await nativeFetch(attachment.payload.url);
-    assert.equal(response.status, 200);
-    assert.equal(response.headers.get('content-type'), 'audio/mp4');
-    const bytes = Buffer.from(await response.arrayBuffer());
-    assert.equal(Number(response.headers.get('content-length')), bytes.length);
+    assert.equal(attachment.payload, undefined);
+    assert.equal(file.type, 'audio/mp4');
+    const bytes = Buffer.from(await file.arrayBuffer());
     assert.equal(bytes.subarray(4, 8).toString(), 'ftyp', 'contenedor MP4/M4A real');
     assert.ok(bytes.indexOf('moov') < bytes.indexOf('mdat'), 'cabecera disponible antes del audio para descarga progresiva');
     const probe = spawnSync(resolveFfmpegPath(), ['-i', 'pipe:0', '-f', 'null', '-'], { input: bytes });
     assert.equal(probe.status, 0, String(probe.stderr));
     assert.match(probe.stderr.toString(), /Audio: aac \(LC\)/, 'codec AAC-LC admitido por Instagram');
     assert.match(probe.stderr.toString(), /Duration: 00:01:16\./);
-    const range = await nativeFetch(attachment.payload.url, { headers: { Range: 'bytes=0-63' } });
-    assert.equal(range.status, 206);
-    assert.deepEqual(Buffer.from(await range.arrayBuffer()), bytes.subarray(0, 64));
     return { ok: true, json: async () => ({ message_id: `mid_audio_${callNumber}` }) };
   });
   try {
@@ -235,7 +234,7 @@ test('Instagram: grabación de navegador y reintento entregan por HTTP M4A/AAC, 
       }, { params: { id: String(conv._id) } }));
       assert.equal(sent.statusCode, 201, JSON.stringify(sent.payload));
       await H.waitForStatus(sent.payload._id, 'sent', 10000);
-      assert.notEqual(mock.calls[attempt].body.message.attachment.payload.url, originalUrl);
+      assert.ok(mock.calls[attempt].file);
     }
   } finally {
     mock.restore();
@@ -256,5 +255,82 @@ test('Instagram no llama a Meta si el audio local está dañado', async () => {
     assert.equal(result.message.deliveryStatus, 'failed');
     assert.match(result.message.errorMessage, /convertir el audio para Instagram/);
     assert.equal(mock.calls.length, 0);
+  } finally { mock.restore(); }
+});
+
+test('Instagram: imagen propia con URL relativa o host antiguo se envía y reintenta por bytes', async () => {
+  const { clinicId } = await H.seedClinic();
+  const conv = await seedChannel(clinicId, 'instagram');
+  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3ioAAAAASUVORK5CYII=', 'base64');
+  const stored = await require('../utils/chatMedia').storeBufferMedia({ clinicId, buffer: bytes, mimeType: 'image/png', name: 'catálogo.png' });
+  const mock = installFetchMock(async (body, n, file) => {
+    if (body.message.attachment) {
+      assert.deepEqual(body.message.attachment, { type: 'image' });
+      assert.equal(file.type, 'image/png');
+      assert.equal(file.name, 'adjunto.png');
+      assert.deepEqual(Buffer.from(await file.arrayBuffer()), bytes);
+    }
+    return { ok: true, json: async () => ({ message_id: `image_${n}` }) };
+  });
+  try {
+    for (const prefix of ['', 'http://servidor-anterior.invalid']) {
+      const result = await messaging.send({ clinicId, channel: 'instagram', conversation: conv, to: conv.phone,
+        mediaUrl: `${prefix}/api/public/media/${stored.id}`, mediaType: 'image', body: 'Catálogo', background: false });
+      assert.equal(result.ok, true, JSON.stringify(result));
+    }
+    assert.equal(mock.calls.length, 4);
+    assert.equal(mock.calls[0].headers['Content-Type'], undefined, 'fetch debe generar el boundary multipart');
+    assert.equal(mock.calls[1].body.message.text, 'Catálogo');
+  } finally { mock.restore(); }
+});
+
+test('Instagram: una cabecera guardada en base64 antiguo también se sube por bytes', async () => {
+  const { clinicId } = await H.seedClinic();
+  const conv = await seedChannel(clinicId, 'instagram');
+  const dataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3ioAAAAASUVORK5CYII=';
+  const doc = await require('../models/ChatGalleryImage').create({ clinic: clinicId, name: 'antigua', dataUrl, mimeType: 'image/png', kind: 'attachment' });
+  await MessageTemplate.create({ clinic: clinicId, channel: 'whatsapp', name: 'catalogo_local', status: 'approved',
+    headerType: 'image', headerMediaUrl: `/api/public/media/${doc._id}`, body: 'Nuestro catálogo' });
+  const mock = installFetchMock(async () => ({ ok: true, json: async () => ({ message_id: 'legacy' }) }));
+  try {
+    const result = await messaging.send({ clinicId, channel: 'instagram', conversation: conv, to: conv.phone,
+      template: { name: 'catalogo_local', language: 'es' }, background: false });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.ok(mock.calls[0].file);
+    assert.equal(mock.calls[1].body.message.text, 'Nuestro catálogo');
+  } finally { mock.restore(); }
+});
+
+test('Instagram: archivo ausente o de otra clínica falla antes de llamar a Meta', async () => {
+  const { clinicId } = await H.seedClinic();
+  const conv = await seedChannel(clinicId, 'instagram');
+  const stored = await require('../utils/chatMedia').storeBufferMedia({ clinicId, buffer: Buffer.from('%PDF-1.4'), mimeType: 'application/pdf', name: 'ficha.pdf' });
+  const mock = installFetchMock(async () => { throw new Error('No debe llamar a Meta'); });
+  try {
+    await require('../models/ChatGalleryImage').updateOne({ _id: stored.id }, { $set: { clinic: new (require('mongoose').Types.ObjectId)() } });
+    for (const id of [stored.id, new (require('mongoose').Types.ObjectId)()]) {
+      const result = await messaging.send({ clinicId, channel: 'instagram', conversation: conv, to: conv.phone,
+        mediaUrl: `/api/public/media/${id}`, mediaType: 'document', body: 'No enviar', background: false });
+      assert.equal(result.ok, false);
+      assert.match(result.message.errorMessage, /Vuelve a subir/);
+    }
+    assert.equal(mock.calls.length, 0);
+  } finally { mock.restore(); }
+});
+
+test('Instagram: rechazo de la subida binaria mantiene fallido y no envía el texto', async () => {
+  const { clinicId } = await H.seedClinic();
+  const conv = await seedChannel(clinicId, 'instagram');
+  const stored = await require('../utils/chatMedia').storeBufferMedia({ clinicId, buffer: Buffer.from('%PDF-1.4'), mimeType: 'application/pdf', name: 'ficha.pdf' });
+  const mock = installFetchMock(async (_body, _n, file) => {
+    assert.equal(file.type, 'application/pdf');
+    return { ok: false, status: 400, json: async () => ({ error: { code: 100, message: 'Error al subir el archivo adjunto.' } }) };
+  });
+  try {
+    const result = await messaging.send({ clinicId, channel: 'instagram', conversation: conv, to: conv.phone,
+      mediaUrl: `/api/public/media/${stored.id}`, mediaType: 'document', body: 'No enviar', background: false });
+    assert.equal(result.ok, false);
+    assert.equal(result.message.deliveryStatus, 'failed');
+    assert.equal(mock.calls.length, 1);
   } finally { mock.restore(); }
 });

@@ -579,15 +579,26 @@ async function resolveConversation({ clinicId, conversation, channel, to, contac
   return conv;
 }
 
-async function postMetaMessage({ accessToken, url, payload }) {
+async function postMetaMessage({ accessToken, url, payload, file }) {
   try {
+    let body = JSON.stringify(payload);
+    if (file) {
+      body = new FormData();
+      for (const [key, value] of Object.entries(payload)) {
+        body.set(key, typeof value === 'string' ? value : JSON.stringify(value));
+      }
+      // Meta no admite nombres no ASCII. El nombre original queda en el chat.
+      const extension = require('./mediaStore').extensionFor(file.mimeType);
+      body.set('filedata', new Blob([file.buffer], { type: file.mimeType }), `adjunto.${extension}`);
+    }
     const res = await fetch(url, {
       method: 'POST',
       headers: {
-        'Content-Type': 'application/json',
+        ...(!file ? { 'Content-Type': 'application/json' } : {}),
         Authorization: `Bearer ${accessToken}`,
       },
-      body: JSON.stringify(payload),
+      body,
+      signal: AbortSignal.timeout(120000),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -773,20 +784,25 @@ async function sendToProvider({ clinicId, channel, conv, body, templateInfo, acc
     // cabecera multimedia de la plantilla (si tiene) se manda como adjunto real,
     // igual que ya hacían los números QR de WhatsApp con `templateInfo.headerMedia`.
     const hm = templateInfo?.headerMedia;
-    let effectiveMediaUrl = mediaUrl || hm?.url || null;
+    const effectiveMediaUrl = mediaUrl || hm?.url || null;
     const effectiveMediaType = mediaUrl ? mediaType : hm?.type;
-    // También convierte las notas guardadas que se vuelven a intentar.
-    const localAudio = channel === 'instagram' && effectiveMediaType === 'audio'
+    // Los archivos propios se suben por bytes: Meta no necesita descargar una
+    // URL relativa, con host antiguo o inaccesible desde fuera del servidor.
+    // También cubre cabeceras guardadas y mensajes antiguos al reintentar.
+    const localMedia = channel === 'instagram'
       && String(effectiveMediaUrl || '').match(/^(https?:\/\/[^/]+)?\/api\/public\/media\/([a-f\d]{24})(?:[?#].*)?$/i);
-    if (localAudio) {
-      const doc = await require('../models/ChatGalleryImage').findOne({ _id: localAudio[2], clinic: clinicId }).select('_id').lean();
-      const source = doc && await require('./mediaStore').loadAttachment(doc._id);
-      if (!source) return { ok: false, error: 'No se encontró el audio original para Instagram.' };
-      const converted = await require('./audioTranscode').toInstagramAudioBuffer(source.buffer, source.mimeType);
-      if (!converted.ok) return { ok: false, error: converted.error };
-      const stored = await require('./chatMedia').storeBufferMedia({ clinicId, buffer: converted.buffer, mimeType: converted.mimeType, name: 'audio-instagram.m4a', kind: 'attachment' });
-      if (!stored) return { ok: false, error: 'No se pudo guardar el audio para Instagram.' };
-      effectiveMediaUrl = (localAudio[1] || '') + '/api/public/media/' + stored.id;
+    let localFile = null;
+    if (localMedia) {
+      const doc = await require('../models/ChatGalleryImage').findOne({ _id: localMedia[2], clinic: clinicId }).select('_id').lean();
+      localFile = doc && await require('./mediaStore').loadAttachment(doc._id);
+      if (!localFile) return { ok: false, error: 'No se encontró el adjunto original para Instagram. Vuelve a subir el archivo.' };
+      if (effectiveMediaType === 'audio' || effectiveMediaType === 'image') {
+        const converted = effectiveMediaType === 'audio'
+          ? await require('./audioTranscode').toInstagramAudioBuffer(localFile.buffer, localFile.mimeType)
+          : await require('./imageTranscode').toWhatsappImageBuffer(localFile.buffer, localFile.mimeType);
+        if (!converted.ok) return { ok: false, error: converted.error.replace(/WhatsApp/g, 'Instagram') };
+        localFile = converted;
+      }
     }
     const quickReplies = messageButtons.filter((button) => button.type === 'quick_reply');
     const bodyWithCtas = appendButtonFallback(body, messageButtons);
@@ -806,9 +822,10 @@ async function sendToProvider({ clinicId, channel, conv, body, templateInfo, acc
       mediaResult = await postMetaMessage({
         accessToken: pageAccessToken,
         url,
+        file: localFile,
         payload: {
           recipient,
-          message: { attachment: { type: ATTACHMENT_TYPE[effectiveMediaType] || 'file', payload: { url: effectiveMediaUrl } } },
+          message: { attachment: { type: ATTACHMENT_TYPE[effectiveMediaType] || 'file', ...(localFile ? {} : { payload: { url: effectiveMediaUrl } }) } },
           ...extra,
         },
       });

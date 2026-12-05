@@ -289,7 +289,7 @@ exports.createSale = async (req, res) => {
     }
     // Sin paciente elegido pero facturando a la cédula/RUC de un paciente: es esa persona
     // (utils/pacientePorCedula). Así la venta queda en su historia igual que desde la cita.
-    const patient = patientBody
+    let patient = patientBody
       || (await require('../utils/pacientePorCedula').pacientePorCedula(clientCedula))
       || null;
     if (patient && !patientBody) req.body.patient = String(patient);
@@ -299,6 +299,7 @@ exports.createSale = async (req, res) => {
      * tiene `User.canBill` (lo enciende el super admin) registra ventas enlazadas
      * a una cita; y la cita tiene que existir y ser de una sucursal que ve.
      */
+    let appointmentToCharge = null;
     if (req.body.appointment) {
       if (!req.user?.isSuperAdmin && !req.user?.canBill) {
         return res.status(403).json({
@@ -313,6 +314,13 @@ exports.createSale = async (req, res) => {
       if (!cita || (visibles !== null && !visibles.some((c) => String(c) === String(cita.clinic)))) {
         return res.status(404).json({ message: 'La cita a cobrar no existe o no es de tu sucursal' });
       }
+      // El receptor fiscal puede ser otra persona; el paciente atendido lo define la cita.
+      if (patientBody && String(patientBody) !== String(cita.patient)) {
+        return res.status(400).json({ message: 'El paciente del cobro debe ser el de la cita. Los datos de la factura pueden ser de otra persona.' });
+      }
+      patient = cita.patient;
+      req.body.patient = String(cita.patient);
+      appointmentToCharge = cita;
       if (req.body.recommendedBy) {
         const recommender = await require('../services/purchaseRecommenders')
           .findRecommender(cita.clinic, req.body.recommendedBy);
@@ -383,6 +391,27 @@ exports.createSale = async (req, res) => {
       }
       const txSaleId = await runInTransaction(async (session) => {
         saleWarnings.length = 0; // idempotente ante reintentos de la transacción
+        let previousAppointmentSales = [];
+        if (appointmentToCharge) {
+          // Dos cajas que cobran a la vez no pueden omitir el aviso de cobro previo.
+          const claim = await require('../models/Appointment').updateOne(
+            { _id: appointmentToCharge._id, patient: appointmentToCharge.patient },
+            { $inc: { billingRevision: 1 } }, { session }
+          );
+          if (!claim.matchedCount) throw Object.assign(new Error('La cita cambió. Vuelve a abrir el cobro.'), { status: 409 });
+          if (idempotencyKey) {
+            const existing = await Sale.findOne({ clinic: req.clinicId, idempotencyKey }).select('_id').session(session).lean();
+            if (existing) throw Object.assign(new Error('Este cobro ya fue registrado'), { code: 'IDEMPOTENT_SALE' });
+          }
+          const previous = await Sale.find({ appointment: appointmentToCharge._id, status: 'completada' })
+            .select('_id saleNumber total createdAt').session(session).lean();
+          previousAppointmentSales = previous.map((s) => s._id);
+          if (previous.length && req.body.additionalChargeConfirmed !== true) {
+            throw Object.assign(new Error('Esta cita ya tiene cobros registrados. Confirma que deseas registrar un cobro adicional.'), {
+              status: 409, payload: { code: 'APPOINTMENT_ALREADY_CHARGED', cobro: require('../services/appointmentCharges').summarizeAppointmentSales(previous) },
+            });
+          }
+        }
         const saleDate = req.body.date ? new Date(req.body.date) : new Date();
         // Una VENTA no se registra con fecha pasada: el comprobante lo emitimos nosotros y su
         // factura electrónica se emite hoy (el SRI rechaza una emisión atrasada). Registrar la
@@ -909,6 +938,8 @@ exports.createSale = async (req, res) => {
           cardDeferredType: firstCard.cardDeferredType || 'CORRIENTE',
           cardDeferredMonths: firstCard.cardDeferredMonths || 0,
           appointment: req.body.appointment || undefined,
+          additionalAppointmentCharge: previousAppointmentSales.length > 0,
+          previousAppointmentSales,
           idempotencyKey,
           createdAt: saleDate,
           createdBy: req.user._id,
@@ -1422,7 +1453,7 @@ exports.createSale = async (req, res) => {
     }
   } catch (error) {
     // Carrera de idempotencia: otra petición con la misma clave ganó. Devolvemos esa venta.
-    if (error.code === 11000 && idempotencyKey) {
+    if ((error.code === 11000 || error.code === 'IDEMPOTENT_SALE') && idempotencyKey) {
       const existingSale = await Sale.findOne({ clinic: req.clinicId, idempotencyKey })
         .populate('patient', 'firstName lastName cedula')
         .populate('createdBy', 'name');

@@ -6,7 +6,8 @@
  *  - Atiende: administrador o contabilidad. Escoge la bodega de ORIGEN, puede ajustar las
  *    cantidades (0 = esa línea no se traslada) y aprueba: el traslado se ejecuta con el mismo
  *    núcleo que el traslado directo (`moverEntreBodegas`), en la MISMA transacción que marca la
- *    solicitud como aprobada. Si falta stock, no se mueve nada y la solicitud sigue pendiente.
+ *    solicitud como aprobada. Las aprobadas admiten entregas adicionales; solo se traslada
+ *    el incremento del total entregado. Si falta stock, se revierte toda la entrega.
  */
 const mongoose = require('mongoose');
 const TransferRequest = require('../models/TransferRequest');
@@ -49,6 +50,8 @@ const POPULATE = [
   { path: 'items.fromWarehouse', select: 'code name' },
   { path: 'requestedBy', select: 'name' },
   { path: 'resolvedBy', select: 'name' },
+  { path: 'deliveries.user', select: 'name' },
+  { path: 'deliveries.items.fromWarehouse', select: 'code name' },
   { path: 'puntoEmision', select: 'establecimiento codigo nombre' },
 ];
 
@@ -221,34 +224,40 @@ exports.create = async (req, res) => {
 };
 
 /** Aviso a quien pidió cuando se aprueba o se rechaza. */
-async function avisarSolicitante(sol, aprobada, nombreQuien) {
+async function avisarSolicitante(sol, aprobada, nombreQuien, adicional = false) {
   await Notification.create({
     clinic: sol.requesterClinic || sol.clinic,
     user: sol.requestedBy,
     type: 'transfer_request_resolved',
     severity: aprobada ? 'info' : 'warning',
-    title: `Solicitud ${sol.code} ${aprobada ? 'aprobada' : 'rechazada'}`,
+    title: `Solicitud ${sol.code} ${adicional ? 'con nueva entrega' : aprobada ? 'aprobada' : 'rechazada'}`,
     body: aprobada
-      ? `${nombreQuien} trasladó lo que pediste.`
+      ? `${nombreQuien} registró ${adicional ? 'una nueva entrega' : 'una entrega'}. Revisa las cantidades despachadas y pendientes en tu solicitud.`
       : `${nombreQuien} la rechazó${sol.resolutionNote ? `: ${sol.resolutionNote}` : '.'}`,
     meta: { requestId: String(sol._id) },
   }).catch(() => {});
 }
 
 /**
- * Aprobar = ejecutar el traslado.
+ * Aprobar = ejecutar la primera entrega. Editar una aprobada = trasladar solo el incremento.
  * body: { fromWarehouse, items: [{ product, quantity, fromWarehouse? }], date?, note? }
- * `items` es opcional: sin él se traslada exactamente lo pedido. Una cantidad 0 deja fuera esa línea.
+ * `items.quantity` expresa el TOTAL entregado. Al aprobar, sin items se traslada lo pedido;
+ * al editar, las líneas omitidas conservan su total. No se reduce lo ya entregado.
+ * Para editar se exige `version` (__v de la solicitud que se abrió).
  * `fromWarehouse` es la bodega PRINCIPAL; cada ítem puede salir de otra (nov-2026: un ítem que no
  * está en la principal pero sí en otra bodega). Se hace un traslado por bodega de origen, todos en
  * la misma transacción: o se trasladan todos o ninguno.
  */
-exports.approve = async (req, res) => {
+async function despachar(req, res, adicional = false) {
   try {
     if (!puedeGestionar(req)) throw httpError(403, 'Solo un administrador puede atender solicitudes de traslado');
     const sol = await TransferRequest.findOne({ _id: req.params.id, clinic: { $in: await sucursalesEmpresa(req.clinicId) } });
     if (!sol) throw httpError(404, 'Solicitud no encontrada');
-    if (sol.status !== 'PENDIENTE') throw httpError(409, `La solicitud ya está ${sol.status.toLowerCase()}`);
+    const estadoEsperado = adicional ? 'APROBADA' : 'PENDIENTE';
+    if (sol.status !== estadoEsperado) throw httpError(409, `La solicitud está ${sol.status.toLowerCase()}`);
+    if (adicional && req.body.version !== sol.__v) {
+      throw httpError(409, 'La solicitud cambió. Actualiza la lista antes de registrar otra entrega.');
+    }
 
     const { fromWarehouse } = req.body;
     if (!fromWarehouse || !mongoose.isValidObjectId(fromWarehouse)) throw httpError(400, 'Escoge la bodega desde la que sale el traslado');
@@ -257,22 +266,28 @@ exports.approve = async (req, res) => {
     const ajustes = new Map((Array.isArray(req.body.items) ? req.body.items : [])
       .filter((i) => i?.product)
       .map((i) => [String(i.product), i]));
+    if ([...ajustes.keys()].some((id) => !sol.items.some((it) => String(it.product) === id))) {
+      throw httpError(400, 'Solo puedes despachar productos de esta solicitud');
+    }
     const porOrigen = new Map(); // bodega de origen → líneas
     for (const it of sol.items) {
       const aj = ajustes.get(String(it.product));
-      const qty = aj && aj.quantity !== undefined ? kardex.round4(aj.quantity) : kardex.round4(it.quantity);
-      if (!Number.isFinite(qty) || qty < 0) throw httpError(400, `La cantidad de "${it.productName}" no es válida`);
+      const anterior = adicional ? Number(it.approvedQty || 0) : 0;
+      const total = aj && aj.quantity !== undefined ? kardex.round4(aj.quantity) : adicional ? anterior : kardex.round4(it.quantity);
+      if (!Number.isFinite(total) || total < 0) throw httpError(400, `La cantidad de "${it.productName}" no es válida`);
+      if (total < anterior) throw httpError(400, `No puedes reducir lo ya entregado de "${it.productName}"`);
+      const qty = kardex.round4(total - anterior);
       const propia = aj?.fromWarehouse && String(aj.fromWarehouse) !== String(fromWarehouse) ? String(aj.fromWarehouse) : null;
       if (propia && !mongoose.isValidObjectId(propia)) throw httpError(400, `La bodega de "${it.productName}" no es válida`);
-      it.approvedQty = qty;
-      it.fromWarehouse = qty > 0 ? propia : null;
+      it.approvedQty = total;
+      if (!adicional) it.fromWarehouse = qty > 0 ? propia : null;
       if (qty > 0) {
         const o = propia || String(fromWarehouse);
         if (!porOrigen.has(o)) porOrigen.set(o, []);
         porOrigen.get(o).push({ product: String(it.product), quantity: qty });
       }
     }
-    if (!porOrigen.size) throw httpError(400, 'No hay nada que trasladar: todas las cantidades están en cero. Si no se va a atender, recházala.');
+    if (!porOrigen.size) throw httpError(400, 'No hay cantidades adicionales que trasladar');
 
     // Cada bodega de origen (la principal y las de ítems sueltos) se valida igual.
     for (const o of new Set([String(fromWarehouse), ...porOrigen.keys()])) {
@@ -288,11 +303,11 @@ exports.approve = async (req, res) => {
     await runInTransaction(async (session) => {
       // Reclamo atómico: dos administradores aprobando a la vez no trasladan dos veces.
       const reclamada = await TransferRequest.findOneAndUpdate(
-        { _id: sol._id, status: 'PENDIENTE' },
-        { $set: { status: 'APROBADA', fromWarehouse, resolvedBy: req.user._id, resolvedAt: new Date(), resolutionNote } },
+        { _id: sol._id, status: estadoEsperado, __v: sol.__v },
+        { $set: adicional ? {} : { status: 'APROBADA', fromWarehouse, resolvedBy: req.user._id, resolvedAt: new Date(), resolutionNote }, $inc: { __v: 1 } },
         { session, new: true }
       );
-      if (!reclamada) throw httpError(409, 'Otra persona ya atendió esta solicitud');
+      if (!reclamada) throw httpError(409, 'Otra persona actualizó esta solicitud. Actualiza la lista.');
       // Un traslado por bodega de origen; si a una le falta stock, no se mueve nada.
       const grupos = [];
       for (const [origenId, lineas] of porOrigen) {
@@ -304,16 +319,36 @@ exports.approve = async (req, res) => {
       }
       await TransferRequest.updateOne(
         { _id: sol._id },
-        { $set: { transferGroup: grupos[0], transferGroups: grupos, items: sol.items.map((i) => i.toObject()) } },
+        {
+          $set: { transferGroup: sol.transferGroup || grupos[0], items: sol.items.map((i) => i.toObject()) },
+          $push: {
+            transferGroups: { $each: [...(sol.transferGroup && !sol.transferGroups.length ? [sol.transferGroup] : []), ...grupos] },
+            deliveries: { $each: [
+              // Las solicitudes anteriores a este cambio ya tienen una primera entrega real.
+              ...(adicional && !sol.deliveries.length ? [{
+                date: sol.resolvedAt, recordedAt: sol.resolvedAt, user: sol.resolvedBy, note: sol.resolutionNote,
+                items: reclamada.items.filter((it) => it.approvedQty > 0).map((it) => ({ product: it.product, quantity: it.approvedQty, fromWarehouse: it.fromWarehouse || sol.fromWarehouse })),
+                transferGroups: sol.transferGroups.length ? sol.transferGroups : [sol.transferGroup].filter(Boolean),
+              }] : []),
+              { date: fecha, recordedAt: new Date(), user: req.user._id, note: resolutionNote,
+                items: [...porOrigen].flatMap(([origenId, lineas]) => lineas.map((l) => ({ ...l, fromWarehouse: origenId }))),
+                transferGroups: grupos },
+            ] },
+          },
+        },
         { session }
       );
     });
 
     const hecha = await TransferRequest.findById(sol._id).populate(POPULATE).lean();
-    await avisarSolicitante(hecha, true, req.user.name || 'Un administrador');
+    await avisarSolicitante(hecha, true, req.user.name || 'Un administrador', adicional);
     res.json(hecha);
   } catch (e) { fail(res, e); }
-};
+}
+
+exports.approve = (req, res) => despachar(req, res);
+// Cantidades acumuladas: solo se mueve la diferencia respecto de lo ya entregado.
+exports.dispatch = (req, res) => despachar(req, res, true);
 
 /** Rechazar. body: { note } (motivo, obligatorio). */
 exports.reject = async (req, res) => {

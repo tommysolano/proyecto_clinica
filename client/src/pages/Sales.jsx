@@ -581,6 +581,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
     setSplitPayments([]);
     setRecibido('');
     setCcMismatch(null);
+    setAdditionalChargeConfirmed(false);
     setModalOpen(true);
   };
 
@@ -866,6 +867,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
    */
   const [pacienteCita, setPacienteCita] = useState(null);
   const [facturarA, setFacturarA] = useState('paciente');
+  const [additionalChargeConfirmed, setAdditionalChargeConfirmed] = useState(false);
   const datosDePaciente = (p) => ({
     clientName: `${p?.firstName || ''} ${p?.lastName || ''}`.trim(),
     clientCedula: p?.cedula || '',
@@ -1029,7 +1031,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
       // Lo ya abonado al agendar entra como un PAGO de esta venta con su forma;
       // lo que falta, sin método: el cajero escoge con qué lo paga.
       const neto = lineas.reduce((s, l) => s + l.unitPrice * l.quantity - descuentoDeLinea(l), 0);
-      if (apt.advancePayment && !apt.isCanje && !apt.isCortesia && neto > 0) {
+      if (apt.advancePayment && !apt.cobro && !apt.isCanje && !apt.isCortesia && neto > 0) {
         const abonado = apt.advancePayment === 'abono'
           ? Math.min(Number(apt.advanceAmount) || 0, neto)
           : neto;
@@ -1349,10 +1351,11 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
   /** Factura a una persona del maestro de Personas (rol CLIENTE): no es un paciente, no lleva ficha. */
   const handleClientSelect = (cli) => {
     cedulaEnlazadaRef.current = '';
+    if (citaPorCobrar) setFacturarA('otro');
     const nombre = cli.razonSocial || cli.nombreComercial || '';
     setForm((f) => ({
       ...f,
-      patient: '',
+      patient: citaPorCobrar ? String(citaPorCobrar.patient?._id || citaPorCobrar.patient) : '',
       clientName: nombre,
       clientCedula: cli.ruc || '',
       clientEmail: cli.email || '',
@@ -1361,17 +1364,18 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
     }));
     setPatientSearch(`${nombre} - ${cli.ruc || ''}`);
     setPickedFromList(true);
-    setTreatments([]);
+    if (!citaPorCobrar) setTreatments([]);
   };
 
   const handlePatientSelect = (patientId) => {
     cedulaEnlazadaRef.current = '';
+    if (citaPorCobrar) setFacturarA(!patientId ? 'consumidor' : String(patientId) === String(citaPorCobrar.patient?._id || citaPorCobrar.patient) ? 'paciente' : 'otro');
     const patient = patientResults.find((p) => p._id === patientId);
     setPickedFromList(!!patientId);
     if (patient) {
       setForm((f) => ({
         ...f,
-        patient: patientId,
+        patient: citaPorCobrar ? String(citaPorCobrar.patient?._id || citaPorCobrar.patient) : patientId,
         clientName: `${patient.firstName} ${patient.lastName}`,
         clientCedula: patient.cedula,
         clientEmail: patient.email || '',
@@ -1381,13 +1385,13 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
       setPatientSearch(`${patient.firstName} ${patient.lastName} - ${patient.cedula}`);
       // cargar tratamientos activos del paciente
       api
-        .get('/treatments', { params: { patient: patientId } })
+        .get('/treatments', { params: { patient: citaPorCobrar ? String(citaPorCobrar.patient?._id || citaPorCobrar.patient) : patientId } })
         .then((r) => setTreatments(r.data || []))
         .catch(() => setTreatments([]));
     } else {
       setForm((f) => ({
         ...f,
-        patient: '',
+        patient: citaPorCobrar ? String(citaPorCobrar.patient?._id || citaPorCobrar.patient) : '',
         clientName: 'Consumidor Final',
         clientCedula: '9999999999999',
         clientEmail: '',
@@ -1395,7 +1399,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
         clientAddress: '',
       }));
       setPatientSearch('');
-      setTreatments([]);
+      if (!citaPorCobrar) setTreatments([]);
     }
   };
 
@@ -1409,6 +1413,9 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (citaPorCobrar?.cobro && form.appointment && !additionalChargeConfirmed) {
+      return toast.error('La cita ya tiene cobros. Confirma que deseas registrar un cobro adicional.');
+    }
     // Habilitado para facturar pero sin punto de emisión: no cobra (también lo rechaza el servidor).
     if (miPunto.sinPuntoHabilitado) return toast.error(miPunto.mensajeSinPunto || MSG_SIN_PUNTO_HABILITADO, { duration: 9000 });
     if (cajaCerrada) {
@@ -1616,11 +1623,14 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
           ? {
               patient: String(citaPorCobrar.patient?._id || citaPorCobrar.patient || '') || null,
               idempotencyKey: claveCobroRef.current || undefined,
+              additionalChargeConfirmed,
             }
           : {}),
       });
       toast.success(
-        extra.costCenterConfirmed
+        res.data?.additionalAppointmentCharge
+          ? 'Cobro adicional registrado y enlazado a la cita'
+          : extra.costCenterConfirmed
           ? 'Venta registrada con el centro de costo elegido (diferencia auditada)'
           : form.appointment
             ? 'Venta registrada y enlazada a la cita'
@@ -1642,6 +1652,18 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
       if (embebido || soloFormulario) onCobrado?.(res.data);
     } catch (err) {
       const data = err.response?.data;
+      if (data?.code === 'APPOINTMENT_ALREADY_CHARGED') {
+        setCcMismatch(null);
+        setCitaPorCobrar((apt) => apt ? { ...apt, cobro: data.cobro } : apt);
+        setAdditionalChargeConfirmed(false);
+        // La cita pudo cobrarse en otra caja mientras este formulario estaba abierto.
+        // El abono de reserva que se precargó no se reutiliza para una nueva venta.
+        setSplitMode(false);
+        setSplitPayments([]);
+        setForm((f) => ({ ...f, paymentMethod: '' }));
+        toast.error(data.message, { duration: 8000 });
+        return;
+      }
       if (data?.code === 'DISCOUNT_CHANGED') {
         setDiscountPreview({ key: '', items: [], error: '' });
         setDiscountRefresh((n) => n + 1);
@@ -1842,7 +1864,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
                   </>
                 )}
                 {' '}La venta queda <b>enlazada a la cita</b>
-                {!modoReceta && citaPorCobrar.advancePayment ? ' y lo ya abonado entra como un pago (revisa a qué cuenta llegó)' : ''}.
+                {!modoReceta && citaPorCobrar.advancePayment && !citaPorCobrar.cobro ? ' y lo ya abonado entra como un pago (revisa a qué cuenta llegó)' : ''}.
               </p>
               {!embebido && (
                 <button
@@ -1924,15 +1946,29 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
             </div>
           )}
           <form onSubmit={handleSubmit} onKeyDown={enterNoEnvia} className="space-y-4">
+            {citaPorCobrar?.cobro && form.appointment && (
+              <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 space-y-2 text-sm text-amber-900" role="status">
+                <p><b>Esta cita ya está cobrada.</b> Tiene {citaPorCobrar.cobro.ventas.length} {citaPorCobrar.cobro.ventas.length === 1 ? 'cobro registrado' : 'cobros registrados'} por un total de <b>${Number(citaPorCobrar.cobro.total || 0).toFixed(2)}</b>.</p>
+                <ul className="text-xs space-y-1">{citaPorCobrar.cobro.ventas.map((v) => <li key={v._id}>{v.saleNumber || 'Venta'} · ${Number(v.total || 0).toFixed(2)}{v.cobradoPor ? ` · ${v.cobradoPor}` : ''}</li>)}</ul>
+                <p className="text-xs">El abono de la reserva no se precarga de nuevo. Revisa los productos y servicios antes de continuar.</p>
+                <label className="flex items-start gap-2 cursor-pointer font-medium">
+                  <input type="checkbox" checked={additionalChargeConfirmed} disabled={saving} onChange={(e) => setAdditionalChargeConfirmed(e.target.checked)} className="mt-1" />
+                  Confirmo que deseo registrar un cobro adicional para esta cita.
+                </label>
+              </div>
+            )}
             <ConsumidorFinalAlert cedula={form.clientCedula} />
 
             {/* A NOMBRE DE QUIÉN SE FACTURA (cobro de una cita). */}
             {citaPorCobrar && (
-              <div className="flex flex-wrap gap-2">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                <p className="text-sm font-semibold text-slate-800">Facturar a nombre de</p>
+                <p className="text-xs text-slate-600">Paciente atendido: <b>{[pacienteCita?.firstName || citaPorCobrar.patient?.firstName, pacienteCita?.lastName || citaPorCobrar.patient?.lastName].filter(Boolean).join(' ') || 'Paciente de la cita'}</b>. El cobro y sus servicios permanecen asociados a este paciente.</p>
+                <div className="flex flex-wrap gap-2">
                 {[
                   ['paciente', 'Datos del paciente', !pacienteCita?.cedula],
                   ['consumidor', 'Consumidor final', false],
-                  ['otro', 'A otra persona', false],
+                  ['otro', 'A nombre de otra persona', false],
                 ].map(([k, label, deshabilitado]) => (
                   <button
                     key={k}
@@ -1954,6 +1990,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
                     Búscala abajo o escribe sus datos. La venta sigue siendo del paciente de la cita.
                   </span>
                 )}
+                </div>
               </div>
             )}
 
@@ -2940,7 +2977,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
                 // Solo con CLIC: un clic de ratón trae `detail` ≥ 1; Enter/espacio sobre el
                 // botón (o el envío implícito del formulario) llegan con 0 y no cobran.
                 onClick={(e) => { if (e.detail === 0) e.preventDefault(); }}
-                disabled={saving || form.items.length === 0}
+                disabled={saving || form.items.length === 0 || (!!citaPorCobrar?.cobro && !!form.appointment && !additionalChargeConfirmed)}
                 className="px-6 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white rounded-xl text-sm font-medium disabled:opacity-50 cursor-pointer border-none shadow-lg shadow-emerald-200/50"
               >
                 {saving ? 'Procesando...' : `Cobrar $${total.toFixed(2)}`}

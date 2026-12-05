@@ -574,6 +574,8 @@ const appointmentSchema = new mongoose.Schema(
     // que desaparezca de la bandeja de los demás enfermeros.
     nurseClaimedAt: { type: Date, default: null },
     nurseAttendedAt: { type: Date },
+    // Serializa los cobros de la misma cita dentro de una transacción.
+    billingRevision: { type: Number, default: 0 },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
     // Nombre de quien agendó (snapshot). El populate de `createdBy` se queda en
     // nada si esa persona se da de baja, y "agendada por" tiene que seguir

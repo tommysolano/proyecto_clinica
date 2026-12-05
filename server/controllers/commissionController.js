@@ -415,7 +415,7 @@ const basePacienteConPrepago = (rule, appt) => {
  * reglas activas. Devuelve la lista completa de detalles (sin filtrar) y las
  * reglas. Cada detalle incluye la cuenta contable de la regla (ruleAccount).
  */
-async function computeCommissions(clinicId, startDate, endDate) {
+async function computeCommissions(clinicId, startDate, endDate, { recommendationsOnly = false } = {}) {
   const rules = await CommissionRule.find({ clinic: clinicId, active: true });
   if (!rules.length) return { rules: [], detail: [] };
   const catalogoExclusiones = await catalogoServicios();
@@ -440,7 +440,7 @@ async function computeCommissions(clinicId, startDate, endDate) {
 
   // Citas asistidas o completadas. El call center devenga al ASISTIR; el doctor /
   // enfermero / admin sólo cuando la cita se COMPLETA (fue atendida).
-  const appts = await Appointment.find({
+  const appts = recommendationsOnly ? [] : await Appointment.find({
     clinic: clinicId,
     status: { $in: ['asistida', 'completada'] },
     date: { $gte: startDate, $lte: endDate },
@@ -795,7 +795,7 @@ async function computeCommissions(clinicId, startDate, endDate) {
         // Precio que paga el paciente por la línea (incluye impuestos y cantidad).
         const linePaid = num(it.lineTotal) || num(it.subtotal);
         const candidatos = [
-          porVenta && { performer: sale.createdBy, source: 'venta' },
+          !recommendationsOnly && porVenta && { performer: sale.createdBy, source: 'venta' },
           porRecomendacion && { performer: sale.recommendedBy, source: 'recomendación' },
         ].filter(Boolean);
         for (const { performer, source } of candidatos) {
@@ -806,7 +806,7 @@ async function computeCommissions(clinicId, startDate, endDate) {
             ruleName: rule.name, ruleId: String(rule._id), ruleAccount: rule.account || null,
             amount: calcAmount(cfg, linePaid, qty),
             date: sale.createdAt, service: it.productName || '—',
-            patient: patientName, source, invoiceNumber: sale.saleNumber || '',
+            patient: patientName, source, invoiceNumber: sale.saleNumber || '', saleId: String(sale._id), productId: String(it.product),
           });
         }
       }
@@ -3475,3 +3475,5 @@ exports.doctorReportPdf = async (req, res) => {
 
 // Para auditorías y tests: el núcleo del cálculo de Comisiones > Doctores.
 exports._calcularComisionesDoctores = (...args) => calcularComisionesDoctores(...args);
+// El reporte de profesionales usa el mismo cálculo de recomendaciones que Comisiones.
+exports.computeRecommendationCommissions = (...args) => computeCommissions(...args, { recommendationsOnly: true });

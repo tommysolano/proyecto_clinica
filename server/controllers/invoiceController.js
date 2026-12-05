@@ -55,16 +55,24 @@ function tipoIdentificacion(cedula) {
 
 /** Datos del comprador de una venta (paciente o cliente escrito a mano). */
 function datosComprador(sale) {
+  // Al facturar a un tercero no se completan sus datos vacíos con los del
+  // paciente atendido: son personas distintas, aunque la venta sea del paciente.
+  const normalize = (v) => String(v || '').replace(/\s+/g, '').trim();
+  const { candidatas } = require('../utils/pacientePorCedula');
+  const samePatient = !sale.clientCedula || normalize(sale.clientCedula) === normalize(sale.patient?.cedula)
+    || candidatas(sale.clientCedula).includes(normalize(sale.patient?.cedula))
+    || candidatas(sale.patient?.cedula).includes(normalize(sale.clientCedula));
+  const patient = samePatient ? sale.patient : null;
   const compradorIdent =
-    sale.clientCedula || (sale.patient && sale.patient.cedula) || '9999999999999';
+    sale.clientCedula || (patient && patient.cedula) || '9999999999999';
   const compradorNombre =
     sale.clientName ||
-    (sale.patient && `${sale.patient.firstName} ${sale.patient.lastName}`.trim()) ||
+    (patient && `${patient.firstName} ${patient.lastName}`.trim()) ||
     'CONSUMIDOR FINAL';
-  const compradorEmail = sale.clientEmail || (sale.patient && sale.patient.email) || '';
-  const compradorTel = sale.clientPhone || (sale.patient && sale.patient.phone) || '';
+  const compradorEmail = sale.clientEmail || (patient && patient.email) || '';
+  const compradorTel = sale.clientPhone || (patient && patient.phone) || '';
   const compradorDir =
-    sale.clientAddress || (sale.patient && sale.patient.address) || '';
+    sale.clientAddress || (patient && patient.address) || '';
 
   return { compradorIdent, compradorNombre, compradorEmail, compradorTel, compradorDir };
 }

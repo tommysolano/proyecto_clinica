@@ -42,6 +42,69 @@ const stockEn = async (clinicId, userId, productId) => {
   return Object.fromEntries((fila?.warehouses || []).map((w) => [w.warehouse?.name, w.qty]));
 };
 
+test('una solicitud aprobada recibe entregas sucesivas y conserva cantidades, orígenes e historial', async () => {
+  const { clinicId, adminId, matriz, gasas, comoCajero, comoAdmin } = await setup();
+  const sol = (await H.runController(ctrl.create, comoCajero({ items: [{ product: String(gasas._id), quantity: 8 }] }))).payload;
+  const params = { params: { id: String(sol._id) } };
+  const inicial = await H.runController(ctrl.approve, comoAdmin({ fromWarehouse: String(matriz._id), items: [{ product: String(gasas._id), quantity: 3 }] }, params));
+  assert.equal(inicial.statusCode, 200, JSON.stringify(inicial.payload));
+  const otroOrigen = await Warehouse.create({ clinic: clinicId, code: 'OTRA', name: 'Otra' });
+  await H.runController(productCtrl.createMovement, H.mockReq(clinicId, adminId, {
+    product: String(gasas._id), type: 'entrada', quantity: 2, unitCost: 5, warehouse: String(otroOrigen._id),
+  }));
+  const body = { fromWarehouse: String(otroOrigen._id), version: inicial.payload.__v, items: [{ product: String(gasas._id), quantity: 5 }], note: 'Segunda entrega' };
+  const segunda = await H.runController(ctrl.dispatch, comoAdmin(body, params));
+  assert.equal(segunda.statusCode, 200, JSON.stringify(segunda.payload));
+  assert.equal(segunda.payload.status, 'APROBADA');
+  assert.equal(segunda.payload.items[0].quantity, 8);
+  assert.equal(segunda.payload.items[0].approvedQty, 5);
+  assert.deepEqual(segunda.payload.deliveries.map((d) => d.items[0].quantity), [3, 2]);
+  assert.deepEqual(segunda.payload.deliveries.map((d) => d.items[0].fromWarehouse.name), ['Matriz', 'Otra']);
+  assert.equal(segunda.payload.deliveries[1].note, 'Segunda entrega');
+  assert.equal(segunda.payload.transferGroups.length, 2);
+  assert.equal(String(segunda.payload.transferGroup), String(inicial.payload.transferGroup));
+  assert.deepEqual(await stockEn(clinicId, adminId, gasas._id), { Matriz: 7, Laboratorio: 5 });
+  // Reintentar el mismo envío no ejecuta otra entrega.
+  assert.equal((await H.runController(ctrl.dispatch, comoAdmin(body, params))).statusCode, 409);
+  assert.equal(await InventoryMovement.countDocuments({ type: 'traslado' }), 4);
+});
+
+test('edición de aprobadas: permisos, reducción, falta de stock y edición simultánea', async () => {
+  const { clinicId, adminId, matriz, gasas, comoCajero, comoAdmin } = await setup();
+  const sol = (await H.runController(ctrl.create, comoCajero({ items: [{ product: String(gasas._id), quantity: 10 }] }))).payload;
+  const params = { params: { id: String(sol._id) } };
+  const ap = (await H.runController(ctrl.approve, comoAdmin({ fromWarehouse: String(matriz._id), items: [{ product: String(gasas._id), quantity: 3 }] }, params))).payload;
+  const body = { fromWarehouse: String(matriz._id), version: ap.__v, items: [{ product: String(gasas._id), quantity: 5 }] };
+  assert.equal((await H.runController(ctrl.dispatch, comoCajero(body, params))).statusCode, 403);
+  for (const quantity of [2, 3, 11]) {
+    const r = await H.runController(ctrl.dispatch, comoAdmin({ ...body, items: [{ product: String(gasas._id), quantity }] }, params));
+    assert.equal(r.statusCode, 400, JSON.stringify(r.payload));
+  }
+  const intacta = await TransferRequest.findById(sol._id).lean();
+  assert.equal(intacta.__v, ap.__v, 'el fallo de stock revierte el reclamo');
+  assert.equal(intacta.items[0].approvedQty, 3);
+  assert.equal(intacta.deliveries.length, 1);
+  assert.deepEqual(await stockEn(clinicId, adminId, gasas._id), { Matriz: 7, Laboratorio: 3 });
+  const concurrentes = await Promise.all([
+    H.runController(ctrl.dispatch, comoAdmin(body, params)),
+    H.runController(ctrl.dispatch, comoAdmin(body, params)),
+  ]);
+  assert.deepEqual(concurrentes.map((r) => r.statusCode).sort(), [200, 409]);
+  assert.deepEqual(await stockEn(clinicId, adminId, gasas._id), { Matriz: 5, Laboratorio: 5 });
+});
+
+test('las aprobadas antiguas conservan su entrega original al agregar un despacho', async () => {
+  const { matriz, gasas, comoCajero, comoAdmin } = await setup();
+  const sol = (await H.runController(ctrl.create, comoCajero({ items: [{ product: String(gasas._id), quantity: 5 }] }))).payload;
+  const params = { params: { id: String(sol._id) } };
+  const ap = (await H.runController(ctrl.approve, comoAdmin({ fromWarehouse: String(matriz._id), items: [{ product: String(gasas._id), quantity: 2 }] }, params))).payload;
+  await TransferRequest.updateOne({ _id: sol._id }, { $unset: { deliveries: 1, transferGroups: 1 } });
+  const r = await H.runController(ctrl.dispatch, comoAdmin({ fromWarehouse: String(matriz._id), version: ap.__v, items: [{ product: String(gasas._id), quantity: 5 }] }, params));
+  assert.equal(r.statusCode, 200, JSON.stringify(r.payload));
+  assert.deepEqual(r.payload.deliveries.map((d) => d.items[0].quantity), [2, 3]);
+  assert.equal(r.payload.transferGroups.length, 2);
+});
+
 test('el usuario del punto pide para SU bodega y el administrador aprueba desde otra', async () => {
   const { clinicId, adminId, matriz, lab, gasas, comoCajero, comoAdmin } = await setup();
 

@@ -14,6 +14,7 @@ router.get('/my-warehouse', conPunto, c.myWarehouse);
 router.get('/', conPunto, c.list);
 router.post('/', conPunto, c.create);
 router.post('/:id/approve', requireRole('admin', 'contabilidad'), c.approve);
+router.put('/:id/dispatch', requireRole('admin', 'contabilidad'), c.dispatch);
 router.post('/:id/reject', requireRole('admin', 'contabilidad'), c.reject);
 router.post('/:id/cancel', conPunto, c.cancel);
 

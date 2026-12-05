@@ -419,6 +419,7 @@ export default function VentaDetalle() {
               <Dato label="Bodega">{nombre(sale.warehouse)}</Dato>
               <Dato label="Centro de costo">{sale.costCenter ? `${sale.costCenter.code || ''} ${sale.costCenter.name || ''}`.trim() : ''}</Dato>
               <Dato label="Cita">{sale.appointment ? `${String(sale.appointment.date || '').slice(0, 10).split('-').reverse().join('/')} ${sale.appointment.startTime || ''}`.trim() : ''}</Dato>
+              {sale.additionalAppointmentCharge && <Dato label="Tipo de cobro">Cobro adicional de la cita · {sale.previousAppointmentSales?.length || 0} cobros previos</Dato>}
               <Dato label="Doctor">{nombre(sale.doctor)}</Dato>
               <Dato label="Enfermería">{nombre(sale.nurse)}</Dato>
               <Dato label="Recomendado por">{nombre(sale.recommendedBy)}</Dato>
