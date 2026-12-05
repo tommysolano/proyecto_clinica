@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import NursingRecommendations from '../components/NursingRecommendations';
 import { useSearchParams } from 'react-router-dom';
 import api from '../api/axios';
 import toast from 'react-hot-toast';
@@ -746,6 +747,8 @@ export default function Commissions() {
       </div>
 
       {loading && <div className="text-slate-500">Cargando...</div>}
+
+      {isSuper && tab === 'enfermeria' && <NursingRecommendations start={start} end={end} clinic={clinic} nurses={doctorFilter.join(',')} services={serviceFilter.join(',')} refresh={loading} />}
 
       {esPersonal && data && (
         <div className="space-y-3">
