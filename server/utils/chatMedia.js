@@ -20,6 +20,35 @@
 
 const { parseDataUrl } = require('./dataUrl');
 
+function mediaKindOf(mimeType) {
+  const kind = String(mimeType || '').toLowerCase().split('/')[0];
+  return ['image', 'video', 'audio'].includes(kind) ? kind : 'document';
+}
+
+function storedMediaId(url) {
+  return String(url || '').match(/^(?:https?:\/\/[^/]+)?\/api\/public\/media\/([a-f\d]{24})(?:[?#].*)?$/i)?.[1]?.toLowerCase() || null;
+}
+
+// El tipo enviado por el cliente puede estar mal (la galería clasificaba los
+// PDF como imagen). Se usa el archivo de ESTA clínica, sin descargar sus bytes.
+// También corrige la presentación de mensajes antiguos sin cambiar su estado.
+async function normalizeStoredMessageMedia(messages, clinicId) {
+  const ids = [...new Set(messages.map((m) => storedMediaId(m.mediaUrl)).filter(Boolean))];
+  if (!ids.length) return messages;
+  const docs = await require('../models/ChatGalleryImage').find({ _id: { $in: ids }, clinic: clinicId })
+    .select('_id mimeType name size').lean();
+  const byId = new Map(docs.map((d) => [String(d._id), d]));
+  return messages.map((message) => {
+    const doc = byId.get(storedMediaId(message.mediaUrl));
+    if (!doc) return message;
+    const plain = typeof message.toObject === 'function' ? message.toObject() : message;
+    const mediaType = mediaKindOf(doc.mimeType);
+    return { ...plain, mediaType, mediaName: doc.name || plain.mediaName || '', mediaSize: doc.size || plain.mediaSize || 0,
+      ...(mediaType === 'document' && plain.body === '[media]' ? { body: `📎 ${doc.name || 'Archivo'}` } : {}),
+    };
+  });
+}
+
 /** ¿Es un data URL inline (los bytes viajan dentro del propio campo)? */
 function isInlineDataUrl(url) {
   return typeof url === 'string' && url.startsWith('data:');
@@ -159,6 +188,8 @@ function legacyInlineMediaUrl(messageId) {
 }
 
 module.exports = {
+  mediaKindOf,
+  normalizeStoredMessageMedia,
   externalizeMedia,
   isInlineDataUrl,
   legacyInlineMediaUrl,

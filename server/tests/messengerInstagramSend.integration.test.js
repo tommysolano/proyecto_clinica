@@ -334,3 +334,61 @@ test('Instagram: rechazo de la subida binaria mantiene fallido y no envía el te
     assert.equal(mock.calls.length, 1);
   } finally { mock.restore(); }
 });
+
+test('Instagram: el PDF del catálogo sale de la galería como file y un reintento mal clasificado se corrige', async () => {
+  const chat = require('../controllers/chatController');
+  const { clinicId, userId } = await H.seedClinic();
+  const conv = await seedChannel(clinicId, 'instagram');
+  const bytes = Buffer.from('%PDF-1.4\nCatalogo de prueba\n%%EOF');
+  const stored = await require('../utils/chatMedia').storeBufferMedia({ clinicId, buffer: bytes,
+    mimeType: 'application/pdf', name: 'CATALAGO SHILUV (2).pdf', kind: 'attachment' });
+  const mock = installFetchMock(async (body, n, file) => {
+    assert.equal(body.message.attachment.type, 'file', 'un PDF nunca se envía como imagen');
+    assert.equal(file.type, 'application/pdf');
+    assert.deepEqual(Buffer.from(await file.arrayBuffer()), bytes);
+    return { ok: true, json: async () => ({ message_id: `catalogo_${n}` }) };
+  });
+  try {
+    const sent = await H.runController(chat.sendGalleryImage, H.mockReq(clinicId, userId,
+      { imageId: String(stored.id) }, { params: { id: String(conv._id) } }));
+    assert.equal(sent.statusCode, 201, JSON.stringify(sent.payload));
+    assert.equal(sent.payload.mediaType, 'document');
+    assert.equal(sent.payload.mediaName, 'CATALAGO SHILUV (2).pdf');
+    await H.waitForStatus(sent.payload._id, 'sent');
+
+    // El navegador puede conservar una copia antigua que todavía dice image.
+    const retried = await H.runController(chat.sendMessage, H.mockReq(clinicId, userId,
+      { mediaUrl: stored.url, mediaType: 'image' }, { params: { id: String(conv._id) } }));
+    assert.equal(retried.statusCode, 201, JSON.stringify(retried.payload));
+    const saved = await H.waitForStatus(retried.payload._id, 'sent');
+    assert.equal(saved.mediaType, 'document');
+    assert.equal(saved.mediaName, 'CATALAGO SHILUV (2).pdf');
+    assert.equal(saved.mediaSize, bytes.length);
+    assert.equal(mock.calls.length, 2);
+  } finally { mock.restore(); }
+});
+
+test('historial: el PDF antiguo se presenta como documento sin alterar el fallo ni leer archivos de otra clínica', async () => {
+  const chat = require('../controllers/chatController');
+  const Message = require('../models/Message');
+  const { clinicId, userId } = await H.seedClinic();
+  const conv = await seedChannel(clinicId, 'instagram');
+  const stored = await require('../utils/chatMedia').storeBufferMedia({ clinicId, buffer: Buffer.from('%PDF-1.4'),
+    mimeType: 'application/pdf', name: 'Catalogo.pdf' });
+  const old = await Message.create({ clinic: clinicId, conversation: conv._id, direction: 'out', body: '[media]',
+    mediaUrl: stored.url, mediaType: 'image', deliveryStatus: 'failed', errorMessage: 'Fallo anterior' });
+  const listed = await H.runController(chat.listMessages, H.mockReq(clinicId, userId, {}, { params: { id: String(conv._id) } }));
+  assert.equal(listed.statusCode, 200);
+  const shown = listed.payload.find((m) => String(m._id) === String(old._id));
+  assert.equal(shown.mediaType, 'document');
+  assert.equal(shown.mediaName, 'Catalogo.pdf');
+  assert.match(shown.body, /Catalogo.pdf/);
+  assert.equal(shown.deliveryStatus, 'failed');
+  assert.equal(shown.errorMessage, 'Fallo anterior');
+  assert.equal((await Message.findById(old._id)).mediaType, 'image', 'la consulta no modifica el historial');
+  const [foreign] = await require('../utils/chatMedia').normalizeStoredMessageMedia([
+    { mediaUrl: stored.url, mediaType: 'image' },
+  ], new H.mongoose.Types.ObjectId());
+  assert.equal(foreign.mediaType, 'image');
+  assert.equal(foreign.mediaName, undefined);
+});

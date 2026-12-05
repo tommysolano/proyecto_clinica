@@ -3147,8 +3147,14 @@ export default function Chats() {
 
 // Miniatura de una imagen de la galería. Carga la imagen real (por `url` público
 // o dataUrl) con carga diferida; si falla, cae a un icono para no dejar el hueco.
-function GalleryThumb({ src, alt }) {
+function GalleryThumb({ src, alt, mimeType }) {
   const [failed, setFailed] = useState(false);
+  if (mimeType && !mimeType.startsWith('image/')) {
+    const label = mimeType === 'application/pdf' ? 'PDF'
+      : mimeType.startsWith('video/') ? 'Video'
+        : mimeType.startsWith('audio/') ? 'Audio' : 'Archivo';
+    return <span className="text-sm font-semibold text-slate-600">📎 {label}</span>;
+  }
   if (!src || failed) {
     return <span className="text-3xl" role="img" aria-label="imagen">🖼</span>;
   }
@@ -3202,7 +3208,7 @@ function GalleryModal({ images, onClose, onChange, onSend }) {
   };
 
   return (
-    <ModalShell title="Galería de imágenes" onClose={onClose} size="lg">
+    <ModalShell title="Galería de adjuntos" onClose={onClose} size="lg">
       <div className="space-y-3">
         <input
           ref={fileRef}
@@ -3223,7 +3229,7 @@ function GalleryModal({ images, onClose, onChange, onSend }) {
             <div key={img._id} className={`border rounded p-1 cursor-pointer ${selected === img._id ? 'border-emerald-500 ring-2 ring-emerald-200' : 'border-slate-200'}`}
               onClick={() => setSelected(img._id)}>
               <div className="aspect-square bg-slate-100 rounded overflow-hidden flex items-center justify-center">
-                <GalleryThumb src={img.url || img.dataUrl} alt={img.name} />
+                <GalleryThumb src={img.url || img.dataUrl} alt={img.name} mimeType={img.mimeType} />
               </div>
               <div className="text-[10px] text-slate-500 truncate mt-1" title={img.name}>{img.name}</div>
               <button
@@ -3235,7 +3241,7 @@ function GalleryModal({ images, onClose, onChange, onSend }) {
           ))}
         </div>
         <div>
-          <label className="text-xs font-semibold text-slate-600 block mb-1">Texto que acompaña a la imagen (opcional)</label>
+          <label className="text-xs font-semibold text-slate-600 block mb-1">Texto que acompaña al archivo (opcional)</label>
           <input
             placeholder="Escribe un pie de foto"
             value={caption}

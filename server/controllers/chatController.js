@@ -163,11 +163,7 @@ exports.requireConversationAccess = async (req, res, next) => {
 // Clasifica un tipo MIME en la categoría de media de WhatsApp. Todo lo que no sea
 // imagen/video/audio (PDF, Word, Excel, ZIP…) se envía como DOCUMENTO adjunto.
 function mediaKindOf(mimeType) {
-  const m = String(mimeType || '').toLowerCase();
-  if (m.startsWith('image/')) return 'image';
-  if (m.startsWith('video/')) return 'video';
-  if (m.startsWith('audio/')) return 'audio';
-  return 'document';
+  return chatMedia.mediaKindOf(mimeType);
 }
 
 // Motivos por los que un envío se OMITE (no llegó a intentarse con el proveedor).
@@ -2423,7 +2419,7 @@ exports.sendGalleryImage = async (req, res) => {
     // mensaje en la BD (deliveryStatus por defecto 'sent') y NUNCA contactaba a
     // WhatsApp — la imagen se veía "enviada" pero jamás le llegaba al contacto.
     const mime = String(img.mimeType || '');
-    const kind = mime.startsWith('video') ? 'video' : mime.startsWith('audio') ? 'audio' : 'image';
+    const kind = mediaKindOf(mime);
     const result = await messaging.send({
       clinicId: req.clinicId,
       channel: conv.channel || 'whatsapp',
@@ -2433,6 +2429,7 @@ exports.sendGalleryImage = async (req, res) => {
       body: (req.body.caption || '').toString().trim(),
       mediaUrl: publicMediaUrl(req, img._id),
       mediaType: kind,
+      mediaName: img.name,
       sentBy: req.user._id,
       sentByName: req.user.name,
       clientId: String(req.body.clientId || '').slice(0, 60),
@@ -3447,7 +3444,8 @@ exports.listMessages = async (req, res) => {
     // "no leído" debe permanecer hasta que el agente RESPONDA (ver messaging.send
     // y sendGalleryImage). Así, si el agente lee un mensaje y salta a otro chat,
     // el pendiente sigue visible y no se pierde entre tantas conversaciones.
-    res.json(messages.map((m) => chatMedia.sanitizeMessageForSocket(m)));
+    const normalized = await chatMedia.normalizeStoredMessageMedia(messages, req.clinicId);
+    res.json(normalized.map((m) => chatMedia.sanitizeMessageForSocket(m)));
   } catch (err) {
     res.status(500).json({ message: 'Error al listar mensajes', error: err.message });
   }

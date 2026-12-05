@@ -1183,6 +1183,20 @@ async function send({
     }
   }
 
+  // La clasificación del almacén prevalece sobre el tipo del compositor,
+  // la galería o un reintento antiguo. Se guarda y se envía el mismo tipo.
+  const mediaToNormalize = mediaUrl ? { mediaUrl, mediaType, mediaName, mediaSize }
+    : templateInfo?.headerMedia ? { mediaUrl: templateInfo.headerMedia.url } : null;
+  if (mediaToNormalize) {
+    const [normalized] = await require('./chatMedia').normalizeStoredMessageMedia([mediaToNormalize], clinicId);
+    if (mediaUrl) {
+      ({ mediaType, mediaName, mediaSize } = normalized);
+    } else if (normalized.mediaType) {
+      templateInfo.headerMedia.type = normalized.mediaType;
+      mediaName = normalized.mediaName;
+      mediaSize = normalized.mediaSize;
+    }
+  }
   const textBody = String(body || '').trim();
   const messageButtons = normalizeMessageButtons(buttons);
   // Para plantillas guardamos el TEXTO renderizado (cuerpo con las variables ya
