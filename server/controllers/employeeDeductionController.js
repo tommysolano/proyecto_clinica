@@ -146,14 +146,13 @@ exports.internalConsumption = async (req, res) => {
         const qty = Number(it.quantity);
         const issue = await kardex.issueStock({
           clinicId: req.clinicId, product: it.product, quantity: qty, allowNegative: true,
+          unitCost: Number(prod.averageCost || prod.purchasePrice || 0),
         }, session);
         let cost = issue.totalCost;
         if (issue.shortfall > 0.00001) {
           cost = +(cost + issue.shortfall * Number(prod.averageCost || prod.purchasePrice || 0)).toFixed(2);
         }
-        await Product.updateOne({ _id: it.product, clinic: require('../utils/catalogoEmpresa').filtroCatalogo(req.clinicId) }, { $inc: { stock: -qty } }, { session });
         const cur = await kardex.currentStock({ clinicId: req.clinicId, product: it.product }, session);
-        await Product.updateOne({ _id: it.product, clinic: require('../utils/catalogoEmpresa').filtroCatalogo(req.clinicId) }, { $set: { averageCost: cur.averageCost } }, { session });
 
         movements.push({
           clinic: req.clinicId,

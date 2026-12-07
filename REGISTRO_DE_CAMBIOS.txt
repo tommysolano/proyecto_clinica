@@ -1,7 +1,162 @@
 REGISTRO DE CAMBIOS DEL SISTEMA
 Actualizado: 7 de diciembre de 2026
 
-Cambios realizados durante esta revisión:
+GUÍA DE USO: INVENTARIO, PRECANCELADOS Y APLICACIONES
+
+Esta actualización separa el cobro, la entrega y la aplicación. Un servicio pagado
+no significa que el paciente ya fue atendido. Un producto pagado que permanece en
+la clínica queda a nombre del paciente, sin apartarlo del inventario disponible.
+
+1. Qué debe configurar administración antes de utilizar el nuevo flujo
+
+En Inventario, abra la edición de cada producto o servicio que vaya a utilizar.
+La regla se configura por servicio; no depende de que su nombre sea Sueroterapia,
+Detox u otro. No es necesario solicitar un cambio de código para definirla.
+
+- Clasifique los insumos como componentes, equipos o soluciones base. Por ejemplo:
+  una ampolla como componente, un venoclipe como equipo y un cloruro como base.
+- Indique el contenido de cada presentación y su unidad de medida. Una bolsa de
+  cloruro de 500 ml representa una unidad física de inventario, no 500 bolsas.
+- Defina si se consume el envase completo o si admite fracciones reutilizables.
+  Si abre una bolsa de 500 ml, aplica 250 ml y descarta el resto, registre una bolsa
+  consumida, 250 ml aplicados y el sobrante como desperdicio. Use fraccionamiento
+  únicamente cuando corresponda a la forma real de manejar ese producto.
+- En cada servicio, elija si consume al cobrar o al confirmar la aplicación.
+  Para el flujo de enfermería, seleccione el consumo al confirmar la aplicación.
+- Seleccione la bodega predeterminada y las presentaciones de solución base
+  permitidas. Así, escoger un cloruro también identifica el producto a descontar.
+- Configure los materiales habituales, cantidades y condiciones: obligatorios,
+  opcionales o alternativas, y si se utilizan siempre, con base o por vía directa.
+- Revise qué componentes están incluidos, sus límites, si se permiten sustituciones
+  justificadas y si los adicionales se rechazan o quedan pendientes de cobro.
+- Defina si se permite atender antes del pago y si un lote vencido debe bloquear
+  la aplicación o mostrar una advertencia.
+- En paquetes y programas configure los servicios individuales que los componen.
+  Revise los materiales vinculados al paquete para evitar cobrarlos o consumirlos
+  también en el servicio individual.
+
+Las nuevas ventas conservan la configuración con la que se compraron. Cambiar un
+servicio después no modifica automáticamente las condiciones de compras anteriores.
+Los servicios que continúen configurados para consumir al cobrar mantienen ese flujo.
+
+2. Cómo debe trabajar caja
+
+- Si el paciente compra un producto y se lo lleva, confirme la entrega y la bodega.
+  Esa entrega descuenta el producto del inventario.
+- Si paga un producto y lo deja para retirarlo o aplicárselo después, regístrelo
+  como pendiente. No confirme una entrega que todavía no ocurrió.
+- Si paga un servicio configurado para aplicación posterior, queda una sesión
+  prepagada. El cobro no gasta la sesión ni los materiales de la aplicación.
+- La opción de dejar productos para aplicar aquí no confirma que ya se utilizaron.
+  Enfermería debe registrar la aplicación efectiva desde la atención del paciente.
+
+Ejemplo: hay 10 ampollas y un paciente paga 3 que deja en la clínica. El sistema
+conserva esas 3 unidades pendientes a su nombre, pero las 10 siguen disponibles
+para vender. Cuando retire o utilice sus ampollas, se descontarán las entregadas
+o utilizadas. El precancelado no garantiza una reserva física de existencias.
+
+3. Cómo debe trabajar enfermería al aplicar un suero o servicio configurado
+
+En la atención del paciente, abra la confirmación de la aplicación correspondiente.
+Seleccione el servicio o la sesión prepagada y revise los materiales propuestos.
+
+- Confirme la bodega de la que realmente salen los materiales.
+- Seleccione la presentación de cloruro o solución base utilizada; indique el
+  volumen aplicado y las cantidades físicas que se consumieron.
+- Revise ampollas, moléculas y equipos. Ajuste las cantidades a lo realmente usado,
+  seleccione los lotes cuando corresponda y justifique las sustituciones exigidas.
+- Indique la procedencia de cada material: inventario de la clínica, precancelado
+  del paciente que permanece aquí o producto que el paciente trajo consigo.
+- Si una parte está cubierta por el precancelado y otra la aporta la clínica,
+  indique la cantidad cubierta. No registre todo como traído por el paciente.
+- Confirme la aplicación cuando la atención se haya realizado. Guardar el
+  seguimiento o marcar asistencia a la cita no sustituye esta confirmación.
+
+Al confirmar, se registra el responsable, se utiliza la sesión correspondiente y
+se descuentan los materiales de la clínica. Si se utilizan productos precancelados,
+también disminuye el pendiente del paciente. Lo que él trae se registra, pero no
+se vuelve a descontar del inventario de la clínica. Los reintentos de la misma
+confirmación no deben duplicar el consumo.
+
+Ejemplo: el paciente paga hoy y se aplica el suero la próxima semana. Hoy conserva
+su sesión pendiente. La próxima semana, al confirmar enfermería, se consume esa
+sesión y salen las ampollas, el equipo y la presentación de cloruro utilizados.
+Los tratamientos asociados avanzan con la aplicación, no con el cobro o asistencia.
+
+Si se preparó material pero no se aplicó el servicio, utilice el registro de
+preparación sin aplicación: deja constancia de lo desperdiciado sin gastar la sesión.
+
+4. Dónde consultar dinero, productos y servicios pendientes
+
+Abra Reportería > Saldos y pendientes de pacientes. La consulta abarca la empresa
+activa y distingue tres conceptos; tener productos pendientes no equivale a tener
+dinero disponible para gastarlo en cualquier otra compra.
+
+- Saldos a favor: dinero disponible del paciente.
+- Productos precancelados: unidades pagadas pendientes de entregar o utilizar.
+- Servicios prepagados: sesiones pendientes, con sus reservas cuando corresponda.
+
+Use la búsqueda y los filtros para localizar al paciente, consultar pendientes o
+incluir completados. Puede revisar el historial y exportar la consulta a Excel.
+En los productos pendientes, confirme Entregar cuando se produzca el retiro físico.
+Los materiales configurados para aplicación se utilizan desde el flujo de enfermería.
+
+En esta misma página encontrará las aplicaciones y materiales pendientes de cobro.
+En Ventas, asocie esos pendientes a la línea correspondiente de la factura: así
+cobra lo ya utilizado sin provocar una segunda salida de inventario. La atención
+antes del pago solo está disponible cuando el servicio lo permite. Las cortesías
+y canjes requieren la autorización del servicio en la cita asociada.
+
+5. Cómo revisar y corregir una aplicación
+
+Consulte el historial de aplicaciones del paciente para revisar quién confirmó,
+cuándo, desde qué bodega, qué materiales y lotes se usaron y qué quedó por cobrar.
+Una corrección exige un motivo y conserva el registro original para su revisión.
+No elimine la receta o el seguimiento para intentar borrar una aplicación confirmada.
+
+Corregir el registro no devuelve automáticamente materiales al inventario. Solo
+administración puede confirmar la devolución física de materiales intactos mediante
+la opción correspondiente. Un material abierto, utilizado o desperdiciado no debe
+registrarse como si hubiera regresado físicamente a bodega.
+
+6. Qué ocurre con ventas y aplicaciones anteriores
+
+Las ventas anteriores no se convierten automáticamente al nuevo flujo. Al utilizar
+un saldo antiguo, revise la venta y sus movimientos: algunos materiales ya pudieron
+descontarse al cobrar. El registro permite identificar ese caso con su respaldo y
+motivo para evitar una segunda salida. Un servicio antiguo que consume al cobrar
+puede registrar la atención sin generar un nuevo consumo de materiales.
+
+Las devoluciones de materiales ya descontados en una venta antigua requieren un
+ajuste de inventario documentado; no se reponen solo por corregir la aplicación.
+
+7. Compras, existencias del sistema y toma física
+
+El inventario del sistema se alimenta de entradas y salidas por bodega. La toma
+física es el conteo real para compararlo con ese registro y documentar un ajuste
+cuando existe una diferencia; no es un segundo inventario independiente.
+
+- Editar solamente datos de una compra no vuelve a ingresar los productos que ya
+  se habían consumido. Si existen consumos o traslados, los cambios que afectan
+  cantidades o costos y las anulaciones requieren revisar y ajustar con respaldo.
+- Los faltantes quedan registrados; no se ocultan convirtiéndolos silenciosamente
+  en cero. Deben revisarse los movimientos y las entradas que los compensen.
+- Inventario incorpora un diagnóstico de diferencias y recálculo del resumen desde
+  el kardex. Recalcular corrige el resumen mostrado; no crea productos físicos ni
+  reemplaza una toma física o un ajuste justificado.
+- Los productos compuestos descuentan sus componentes físicos. El kardex y el
+  historial permiten seguir la bodega, las cantidades, los lotes y su origen.
+
+Validación de esta actualización:
+- Se aprobaron 34 pruebas del flujo de aplicaciones y pruebas adicionales de
+  inventario, sesiones, permisos, enfermería y facturación relacionadas.
+  La última ejecución conjunta de aplicaciones y precancelados aprobó 48 de 48 casos.
+- Se verificaron los formularios en navegador, incluida la vista móvil, y pasaron
+  la revisión de código del cliente y la compilación de producción.
+- La configuración y la comprobación con las existencias reales deben realizarse
+  al activar el flujo. Estas pruebas locales no modificaron datos de producción.
+
+Otros cambios y revisiones anteriores:
 
 - Se permite continuar y editar los despachos de bodega confirmados.
 - Se ampliaron las métricas por profesional, con productos recetados y vendidos,
@@ -10,6 +165,13 @@ Cambios realizados durante esta revisión:
 - Las citas cobradas conservan la opción de cobro y advierten sobre cobros repetidos.
 - El cobro desde la cita permite facturar a nombre de otra persona.
 - Se corrigieron problemas del envío de archivos por Instagram.
+- WhatsApp: cuando Meta falla de forma momentánea («Service temporarily unavailable»,
+  «Something went wrong»), el mensaje se reintenta solo antes de darlo por no enviado.
+  Si aun así falla, el chat lo explica: espere unos minutos y pulse Reintentar en
+  el mensaje. Las automatizaciones reintentan el paso cada 5 minutos, hasta unas
+  3 horas. Los errores definitivos, como una ventana de contacto cerrada, no se
+  resuelven con estos reintentos y requieren revisar la causa indicada.
+  Validación: 13 pruebas de fallos temporales, errores definitivos y automatizaciones.
 - Se incorporaron las recomendaciones de bioresonancias de enfermería a Comisiones.
 - El antiguo Administrador se identifica como Director general. El nuevo
   Administrador tiene restricciones en facturas, inventario y reportes contables.
@@ -50,7 +212,7 @@ Revisión de pruebas y compilación:
   según las reglas actuales, manteniendo las comprobaciones de acceso restringido.
 - La suite limita la concurrencia para evitar saturar el arranque de MongoDB temporal.
 
-Validación local de esta revisión:
+Validación local previa de temas, odontograma y caja:
 - Suite completa: 2.775 pruebas; 2.766 pasaron en ese recorrido. Los 8 casos
   corregidos durante la ejecución pasaron al repetir sus archivos completos.
 - Una prueba de reducción de imagen se omitió porque la muestra no superó 5 MB.

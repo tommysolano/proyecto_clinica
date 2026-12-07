@@ -17,6 +17,16 @@ const { getAccount } = require('../utils/accountMap');
 const { openPayable, voidPayable } = require('../utils/subledger');
 const { invoiceDate } = require('../utils/dates');
 const kardex = require('../utils/kardex');
+const { syncProductStock } = require('../utils/inventoryStock');
+
+function inventorySignature(inv) {
+  const id = (v) => String(v?._id || v || '');
+  return JSON.stringify({ date: new Date(inv.fechaEmision).toISOString(), items: (inv.items || [])
+    .filter((i) => i.product && Number(i.quantity) > 0)
+    .map((i) => [id(i.product), Number(i.quantity), Number(i.unitPrice || 0),
+      id(i.warehouse), id(i.costCenter || inv.costCenter), i.lot || '',
+      i.expiryDate ? new Date(i.expiryDate).toISOString() : '']).sort() });
+}
 const { parsePurchaseInvoiceXml } = require('../utils/sriXmlParser');
 const { computeRetention, groupLineRetentions, lineRetentionList } = require('../utils/retentionCalculator');
 const { assetCategoryIssues } = require('../utils/fixedAssetConfig');
@@ -980,11 +990,9 @@ async function postInventoryEntries(inv, req, session) {
       userId: req.user._id,
     }, session);
     // El stock y el costo promedio del producto pasan a ser un cache de las capas vivas.
-    const cur = await kardex.currentStock({ clinicId: req.clinicId, product: prod._id }, session);
-    prod.stock = cur.qty;
-    prod.averageCost = cur.averageCost;
     if (unitCost > 0) prod.purchasePrice = unitCost;
     await prod.save({ session });
+    await syncProductStock(prod._id, session);
     const warehouseStock = await kardex.currentStock({ clinicId: req.clinicId, product: prod._id, warehouse: it.warehouse }, session);
     await InventoryMovement.create([{
       clinic: req.clinicId,
@@ -1104,7 +1112,7 @@ exports.update = async (req, res) => {
             session,
           });
         }
-        await revertInventoryEntries(inv, req, session);
+        const previousInventory = inventorySignature(inv);
         // La clasificación (estricta) se hace sobre los ítems CRUDOS del body (antes del casteo)
         // para conservar la señal de `lineType` explícito vs ausente; si no vienen ítems en el
         // body, se reclasifican los ya almacenados.
@@ -1125,6 +1133,8 @@ exports.update = async (req, res) => {
         // La edición re-contabiliza: vuelve a verificar contra los totales del SRI.
         if (await guardSriTotals(inv, req, session)) inv.sriMismatchAccepted = true;
         const avisosCC = await applyCostCenterPolicy(inv, req, session);
+        const inventoryChanged = previousInventory !== inventorySignature(inv);
+        if (inventoryChanged) await revertInventoryEntries(inv, req, session);
         await auditarDiferencias(avisosCC, {
           clinicId: req.clinicId, req, entity: 'purchase-invoices', entityId: inv._id, session,
         });
@@ -1132,7 +1142,10 @@ exports.update = async (req, res) => {
         aplicarAbonado(inv, abonado);
         await inv.save({ session });
         await postPurchaseJournal(inv, req, session, `UPDATE:${Date.now()}`);
-        await postInventoryEntries(inv, req, session);
+        if (inventoryChanged) await postInventoryEntries(inv, req, session);
+        else await InventoryMovement.updateMany({ clinic: req.clinicId,
+          sourceModel: 'PurchaseInvoice', sourceRef: inv._id },
+        { $set: { journalEntry: inv.journalEntry, reference: inv.serie || '' } }, { session });
         await syncFixedAssetsForInvoice(inv, req, session);
         const supForPayable = await Supplier.findById(inv.supplier).session(session);
         // Sin CxP previa, la nueva nace con lo ya abonado (si no, una compra pagada fuera del
@@ -1250,6 +1263,13 @@ exports.void = async (req, res) => {
  * promedio histórico (sigue siendo conservador y suficiente para anulación).
  */
 async function revertInventoryEntries(inv, req, session) {
+  const consumed = await require('../models/InventoryLayer').exists({ clinic: req.clinicId,
+    sourceModel: 'PurchaseInvoice', sourceRef: inv._id,
+    $expr: { $gt: [{ $subtract: ['$qtyInitial', '$qtyRemaining'] }, 0.00001] },
+  }).session(session || null);
+  if (consumed) throw Object.assign(new Error(
+    'Esta compra ya tiene unidades consumidas o trasladadas. Puedes corregir sus datos sin cambiar el inventario; para cambiar cantidades, costos o bodega registra un ajuste trazable.'
+  ), { status: 409, code: 'PURCHASE_STOCK_CONSUMED' });
   // Anula las capas de kardex creadas por esta compra (retira lo no consumido).
   await kardex.reverseReceiptBySource(
     { clinicId: req.clinicId, sourceModel: 'PurchaseInvoice', sourceRef: inv._id },
@@ -1272,10 +1292,7 @@ async function revertInventoryEntries(inv, req, session) {
   for (const productId of touched) {
     const prod = await Product.findOne({ _id: productId, clinic: require('../utils/catalogoEmpresa').filtroCatalogo(req.clinicId) }).session(session || null);
     if (!prod) continue;
-    const cur = await kardex.currentStock({ clinicId: req.clinicId, product: prod._id }, session);
-    prod.stock = cur.qty;
-    prod.averageCost = cur.averageCost;
-    await prod.save({ session });
+    await syncProductStock(prod._id, session);
   }
 }
 
@@ -1566,10 +1583,7 @@ async function purgePurchaseInvoices(clinicId, invoices, { force = false } = {})
   for (const pid of affected) {
     const prod = await Product.findOne({ _id: pid, clinic: require('../utils/catalogoEmpresa').filtroCatalogo(clinicId) });
     if (!prod) continue;
-    const cur = await kardex.currentStock({ clinicId, product: prod._id });
-    prod.stock = cur.qty;
-    prod.averageCost = cur.averageCost;
-    await prod.save();
+    await syncProductStock(prod._id);
     recalced++;
   }
   return {

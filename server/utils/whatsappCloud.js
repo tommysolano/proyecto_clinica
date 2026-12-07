@@ -66,29 +66,61 @@ function normalizePhone(raw) {
   return String(raw).replace(/[^\d]/g, '');
 }
 
-async function postToMeta(creds, payload) {
+// Errores de Meta que son un TROPIEZO de su lado, no un problema del mensaje:
+//  1 = error desconocido, 2 = «Service temporarily unavailable»,
+//  131000 = «Something went wrong», 131016 = servicio sobrecargado/no disponible.
+// Caso real (dic-2026): plantillas de «Recepcion 4» quedaron «No se envió» con #2 y
+// #131000 en el mismo minuto; reintentar a los segundos las habría enviado. Con
+// estos códigos la respuesta NO trae wamid (Meta no aceptó el mensaje), así que
+// reintentar no duplica. NO van aquí 4/80007/130429 (límites de ritmo: reintentar
+// en segundos solo empeora) ni nada de la ventana 24h, plantillas o destinatario.
+const META_TRANSIENT_CODES = new Set([1, 2, 131000, 131016]);
+// Errores de red ANTES de que el POST llegara a Meta (no pudo haber salido).
+const NET_TRANSIENT_CODES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT']);
+const META_RETRY_DELAYS_MS = [1500, 4000];
+
+function isTransientMetaError(status, data) {
+  const e = data?.error;
+  if (!e) return status >= 500;
+  return Boolean(e.is_transient) || META_TRANSIENT_CODES.has(Number(e.code));
+}
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function postToMeta(creds, payload, { retryDelaysMs = META_RETRY_DELAYS_MS } = {}) {
   if (!isConfigured(creds)) {
     return { ok: false, simulated: true, reason: 'WhatsApp Cloud no configurado' };
   }
   const apiVersion = creds.apiVersion || DEFAULT_API_VERSION;
   const url = `https://graph.facebook.com/${apiVersion}/${creds.phoneNumberId}/messages`;
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${creds.accessToken}`,
-      },
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      return { ok: false, status: res.status, error: data?.error?.message || 'WhatsApp API error', data };
+  let last = null;
+  for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
+    if (attempt > 0) await wait(retryDelaysMs[attempt - 1]);
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${creds.accessToken}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) return { ok: true, data, ...(attempt ? { attempts: attempt + 1 } : {}) };
+      const transient = isTransientMetaError(res.status, data);
+      last = { ok: false, status: res.status, error: data?.error?.message || 'WhatsApp API error', data, transient, attempts: attempt + 1 };
+      if (!transient) return last;
+    } catch (err) {
+      const code = err?.cause?.code || err?.code || '';
+      const transient = NET_TRANSIENT_CODES.has(code);
+      last = { ok: false, error: err.message, transient, attempts: attempt + 1 };
+      // Un corte a mitad (ECONNRESET, timeout de respuesta) NO se reintenta: el
+      // mensaje pudo haber salido y reenviarlo lo duplicaría.
+      if (!transient) return last;
     }
-    return { ok: true, data };
-  } catch (err) {
-    return { ok: false, error: err.message };
+    console.warn('[whatsappCloud] fallo transitorio de Meta (intento %d): %s', attempt + 1, last.error);
   }
+  return last;
 }
 
 /**
@@ -428,4 +460,4 @@ async function sendBulk(creds, recipients, builderFn) {
   return results;
 }
 
-module.exports = { DEFAULT_API_VERSION, isConfigured, sendText, sendButtons, sendMedia, uploadMedia, metaUploadMime, sendTemplate, sendBulk, downloadMedia };
+module.exports = { DEFAULT_API_VERSION, isConfigured, postToMeta, isTransientMetaError, sendText, sendButtons, sendMedia, uploadMedia, metaUploadMime, sendTemplate, sendBulk, downloadMedia };

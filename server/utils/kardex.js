@@ -39,7 +39,8 @@ function withSession(query, session) {
 async function receiveStock({ clinicId, product, warehouse = null, costCenter = null, lot = '', expiryDate = null,
   quantity, unitCost, date = new Date(), sourceModel = null, sourceRef = null, userId = null }, session) {
   const qty = round4(quantity);
-  if (qty <= 0) throw Object.assign(new Error('Cantidad de entrada inválida'), { status: 400 });
+  if (!Number.isFinite(qty) || qty <= 0) throw Object.assign(new Error('Cantidad de entrada inválida'), { status: 400 });
+  if (sourceModel !== 'Opening') await require('./inventoryStock').ensureOpeningStock(product, session);
   const [layer] = await InventoryLayer.create([{
     clinic: clinicId,
     product,
@@ -55,6 +56,7 @@ async function receiveStock({ clinicId, product, warehouse = null, costCenter = 
     sourceRef,
     createdBy: userId,
   }], session ? { session } : {});
+  await require('./inventoryStock').syncProductStock(product, session);
   return layer;
 }
 
@@ -62,12 +64,17 @@ async function receiveStock({ clinicId, product, warehouse = null, costCenter = 
  * Consume stock por FIFO (o por lote específico si se indica). Aplica el plan a
  * las capas y devuelve el costo total de la salida y el detalle consumido.
  */
-async function issueStock({ clinicId, product, warehouse = null, quantity, lot = null, allowNegative = false }, session) {
+async function issueStock({ clinicId, product, warehouse = null, quantity, lot = null, allowNegative = false,
+  unitCost = 0, sourceModel = null, sourceRef = null, date = new Date(), unassignedOnly = false }, session) {
   const qty = round4(quantity);
-  if (qty <= 0) throw Object.assign(new Error('Cantidad de salida inválida'), { status: 400 });
+  if (!Number.isFinite(qty) || qty <= 0) throw Object.assign(new Error('Cantidad de salida inválida'), { status: 400 });
+  await require('./inventoryStock').ensureOpeningStock(product, session);
 
   const filter = { clinic: clinicId, product, qtyRemaining: { $gt: 0 } };
-  if (warehouse) filter.warehouse = warehouse;
+  // La bodega autorizada identifica la ubicación; los registros importados
+  // pueden conservar una clínica de archivo distinta de la sede operativa.
+  if (warehouse) { filter.warehouse = warehouse; delete filter.clinic; }
+  else if (unassignedOnly) filter.warehouse = null;
   if (lot) filter.lot = lot;
   const layers = await withSession(
     InventoryLayer.find(filter).sort({ date: 1, createdAt: 1 }),
@@ -75,7 +82,8 @@ async function issueStock({ clinicId, product, warehouse = null, quantity, lot =
   );
 
   const { plan, totalCost, shortfall } = planConsumption(layers, qty);
-  if (shortfall > 0.00001 && !allowNegative) {
+  const balance = await currentStock({ clinicId, product, warehouse, unassignedOnly }, session);
+  if ((shortfall > 0.00001 || balance.qty + 0.00001 < qty) && !allowNegative) {
     throw Object.assign(new Error('Stock insuficiente en capas de inventario'), { status: 400 });
   }
 
@@ -91,6 +99,18 @@ async function issueStock({ clinicId, product, warehouse = null, quantity, lot =
     await layer.save({ session });
   }
 
+  // La salida completa debe persistir: un faltante no puede desaparecer al
+  // llegar a cero y reaparecer como stock disponible con la siguiente compra.
+  if (shortfall > 0.00001 && allowNegative) {
+    const [deficit] = await InventoryLayer.create([{
+      clinic: clinicId, product, warehouse, lot: lot || '', qtyInitial: 0,
+      qtyRemaining: -shortfall, unitCost: round4(Math.max(0, unitCost)), date,
+      sourceModel, sourceRef, exhausted: true,
+    }], session ? { session } : {});
+    plan.push({ layerId: deficit._id, qty: shortfall, unitCost: deficit.unitCost });
+  }
+
+  await require('./inventoryStock').syncProductStock(product, session);
   return { totalCost: round2(totalCost), consumption: plan, shortfall };
 }
 
@@ -99,6 +119,7 @@ async function issueStock({ clinicId, product, warehouse = null, quantity, lot =
  * `consumption` es el detalle guardado al emitir (layerId + qty).
  */
 async function reverseIssue({ consumption }, session) {
+  const touched = new Set();
   for (const c of consumption || []) {
     if (!c.layerId) continue;
     const layer = await withSession(InventoryLayer.findById(c.layerId), session);
@@ -106,7 +127,9 @@ async function reverseIssue({ consumption }, session) {
     layer.qtyRemaining = round4(layer.qtyRemaining + c.qty);
     if (layer.qtyRemaining > 0) layer.exhausted = false;
     await layer.save({ session });
+    touched.add(String(layer.product));
   }
+  for (const product of touched) await require('./inventoryStock').syncProductStock(product, session);
 }
 
 /**
@@ -122,6 +145,7 @@ async function reverseReceiptBySource({ clinicId, sourceModel, sourceRef }, sess
   );
   let removed = 0;
   let blocked = 0;
+  const touched = new Set();
   for (const layer of layers) {
     const consumed = round4(layer.qtyInitial - layer.qtyRemaining);
     blocked = round4(blocked + consumed);
@@ -129,16 +153,19 @@ async function reverseReceiptBySource({ clinicId, sourceModel, sourceRef }, sess
     layer.qtyRemaining = 0;
     layer.exhausted = true;
     await layer.save({ session });
+    touched.add(String(layer.product));
   }
+  for (const product of touched) await require('./inventoryStock').syncProductStock(product, session);
   return { removed, blocked };
 }
 
 /**
  * Stock y valor actuales (suma de capas vivas).
  */
-async function currentStock({ clinicId, product, warehouse = null }, session) {
-  const match = { clinic: clinicId, product, qtyRemaining: { $gt: 0 } };
-  if (warehouse) match.warehouse = warehouse;
+async function currentStock({ clinicId, product, warehouse = null, unassignedOnly = false }, session) {
+  const match = { clinic: clinicId, product, qtyRemaining: { $ne: 0 } };
+  if (warehouse) { match.warehouse = warehouse; delete match.clinic; }
+  else if (unassignedOnly) match.warehouse = null;
   const layers = await withSession(InventoryLayer.find(match), session);
   let qty = 0;
   let value = 0;

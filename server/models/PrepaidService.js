@@ -34,6 +34,7 @@ const prepaidServiceSchema = new mongoose.Schema(
     // El servicio del inventario (el mismo que enlaza el servicio de la agenda).
     product: { type: mongoose.Schema.Types.ObjectId, ref: 'Product', required: true },
     productName: { type: String, default: '' },
+    treatment: { type: mongoose.Schema.Types.ObjectId, ref: 'Treatment', default: null },
     // Si vino dentro de un PROGRAMA, el programa que se vendió.
     program: { type: mongoose.Schema.Types.ObjectId, ref: 'Product', default: null },
     programName: { type: String, default: '' },
@@ -42,6 +43,8 @@ const prepaidServiceSchema = new mongoose.Schema(
     // Cita en la que se cobró (si se cobró desde la agenda).
     appointment: { type: mongoose.Schema.Types.ObjectId, ref: 'Appointment', default: null },
     quantity: { type: Number, required: true, min: 1 },
+    applicationPolicy: { type: mongoose.Schema.Types.Mixed, default: null },
+    applicationUses: { type: [mongoose.Schema.Types.Mixed], default: [] },
     uses: { type: [useSchema], default: [] },
     // CEDIDO desde otro paciente (nov-2026): de quién venía y por qué.
     transferredFrom: {

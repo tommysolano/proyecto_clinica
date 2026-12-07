@@ -102,9 +102,20 @@ async function clasificarUsos(paquetes, session = null) {
   for (const p of paquetes) {
     const usadas = [];
     const apartadas = [];
+    {
+      for (const u of p.applicationUses || []) if (!u.voidedAt) usadas.push({
+        ...u, usedAt: u.at, cita: { date: u.at, startTime: '', status: 'completada' },
+      });
+    }
     for (const u of p.uses || []) {
       const cita = citaDe.get(String(u.appointment));
       if (!cita) continue;
+      if (usadas.some((a) => a.application && idDe(a.appointment) === idDe(u.appointment))) continue;
+      if (p.applicationPolicy?.mode === 'application') {
+        if (usadas.some((a) => idDe(a.appointment) === idDe(u.appointment))) continue;
+        if (APARTA.has(cita.status)) apartadas.push({ ...u, cita });
+        continue;
+      }
       if (ATENDIDA.has(cita.status)) usadas.push({ ...u, cita });
       else if (APARTA.has(cita.status)) apartadas.push({ ...u, cita });
     }
@@ -139,8 +150,9 @@ async function crearDesdeVenta({ sale, items, productMap, userId, session }) {
         const qty = Math.round(Number(ps.quantity || 1) * Number(it.quantity || 1));
         if (ps.product && qty > 0) entradas.push({ product: idDe(ps.product), qty, program: prod, paquete: idDe(prod._id) });
       }
-    } else if (it.prepaid && esServicio(prod)) {
-      entradas.push({ product: String(prod._id), qty: Number(it.quantity) || 0, name: prod.name });
+    } else if ((it.prepaid || it.applicationPolicy?.mode === 'application') && esServicio(prod)) {
+      entradas.push({ product: String(prod._id), qty: Number(it.quantity) || 0, name: prod.name,
+        policy: it.applicationPolicy, applicationIds: it.applicationIds || [], treatment: it.treatment });
     }
   }
   if (!entradas.length) return [];
@@ -181,18 +193,41 @@ async function crearDesdeVenta({ sale, items, productMap, userId, session }) {
     const hoy = Math.min(e.qty, deHoy.get(e.product) || 0);
     if (hoy) deHoy.set(e.product, deHoy.get(e.product) - hoy);
     // Todo es para la cita de hoy: no queda nada para después y no hace falta paquete.
-    if (e.qty - hoy <= 0) continue;
+    let policy = e.policy;
+    if (!policy) {
+      const child = await Product.findById(e.product).session(session);
+      policy = require('./applicationConfig').snapshot(child);
+    }
+    if (e.qty - hoy <= 0 && policy.mode !== 'application') continue;
+    const applicationUses = [];
+    if ((e.applicationIds || []).length) {
+      if (policy.mode !== 'application' || new Set(e.applicationIds.map(String)).size !== e.applicationIds.length || e.applicationIds.length > e.qty) {
+        throw Object.assign(new Error('Las aplicaciones a cobrar no corresponden a la cantidad del servicio.'), { status: 400 });
+      }
+      const { sucursalesDelSaldo } = require('./saldoAFavor');
+      const apps = await require('../models/CareApplication').find({ _id: { $in: e.applicationIds },
+        patient: sale.patient, service: e.product, clinic: { $in: await sucursalesDelSaldo(sale.clinic) },
+        status: 'confirmed', sale: null }).session(session);
+      if (apps.length !== e.applicationIds.length) throw Object.assign(new Error('Alguna atención ya fue cobrada o no corresponde al paciente.'), { status: 409 });
+      for (const app of apps) {
+        if (e.treatment) await require('./applicationTreatment').complete(app, e.treatment, await sucursalesDelSaldo(sale.clinic), session);
+        app.sale = sale._id; await app.save({ session });
+        applicationUses.push({ application: app._id, appointment: app.appointment, at: app.createdAt, by: app.by });
+      }
+    }
     docs.push({
       clinic: sale.clinic,
       patient: sale.patient,
       product: e.product,
       productName: e.name || nombres.get(e.product) || '',
+      treatment: e.treatment || null,
       program: e.program?._id || null,
       programName: e.program?.name || '',
       sale: sale._id,
       saleNumber: sale.saleNumber || '',
       appointment: cita?._id || null,
       quantity: e.qty,
+      applicationPolicy: policy, applicationUses,
       uses: Array.from({ length: hoy }, () => ({
         appointment: cita._id, clinic: cita.clinic, usedAt: new Date(), usedBy: userId,
       })),
@@ -200,7 +235,11 @@ async function crearDesdeVenta({ sale, items, productMap, userId, session }) {
     });
   }
   if (!docs.length) return [];
-  return PrepaidService.insertMany(docs, { session });
+  const created = await PrepaidService.insertMany(docs, { session });
+  for (const p of created) for (const u of p.applicationUses || []) {
+    await require('../models/CareApplication').updateOne({ _id: u.application }, { $set: { prepaid: p._id } }, { session });
+  }
+  return created;
 }
 
 /**
@@ -298,6 +337,7 @@ async function anularDeVenta({ saleId, session }) {
   if (!paquetes.length) return;
   const clases = await clasificarUsos(paquetes, session);
   for (const p of paquetes) {
+    if ((p.applicationUses || []).some((u) => !u.voidedAt)) throw Object.assign(new Error('Esta venta ya tiene aplicaciones confirmadas. Corrige primero la aplicación con trazabilidad.'), { status: 409 });
     const otras = clases.get(String(p._id)).usadas.filter((u) => String(u.appointment) !== String(p.appointment || ''));
     if (otras.length) {
       throw Object.assign(
@@ -403,7 +443,7 @@ async function paquetesDelPaciente(patientId, sucursales) {
   }).sort({ createdAt: -1 }).populate('clinic', 'name').lean();
   const clases = await clasificarUsos(paquetes);
   const Appointment = require('../models/Appointment');
-  const citaIds = [...new Set([...clases.values()].flatMap((c) => [...c.usadas, ...c.apartadas]).map((u) => String(u.appointment)))];
+  const citaIds = [...new Set([...clases.values()].flatMap((c) => [...c.usadas, ...c.apartadas]).map((u) => u.appointment).filter(Boolean).map(String))];
   const citas = citaIds.length
     ? await Appointment.find({ _id: { $in: citaIds } }).select('clinic').populate('clinic', 'name').lean()
     : [];
@@ -474,6 +514,7 @@ async function cederSesiones({ packageId, fromPatient, toPatient, quantity, reas
       clinic: p.clinic, patient: toPatient, product: p.product, productName: p.productName,
       program: p.program, programName: p.programName, sale: p.sale, saleNumber: p.saleNumber,
       quantity: n, uses: [], createdBy: userId,
+      applicationPolicy: p.applicationPolicy,
       transferredFrom: { patient: fromPatient, ref: p._id, reason: String(reason).trim(), by: userId, at: new Date() },
     });
   }

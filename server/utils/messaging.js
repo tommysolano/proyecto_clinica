@@ -1430,7 +1430,12 @@ async function send({
       // no del que el usuario cree estar usando.
       msg.errorMessage =
         providerErrorMessage(providerResult) +
-        (account?.label ? ` — enviado vía «${account.label}»` : '');
+        (account?.label ? ` — enviado vía «${account.label}»` : '') +
+        // Fallo de Meta que persistió tras los reintentos automáticos: decirlo
+        // claro para que no se busque el problema en el contacto o la plantilla.
+        (providerResult.transient
+          ? '. Es una caída momentánea de WhatsApp (Meta), no del contacto ni del mensaje: pulsa Reintentar en unos minutos.'
+          : '');
       msg.statusTimestamps = {
         ...(msg.statusTimestamps?.toObject ? msg.statusTimestamps.toObject() : msg.statusTimestamps || {}),
         failedAt: new Date(),
@@ -1475,6 +1480,7 @@ async function send({
       deliveryStatus: msg.deliveryStatus,
       errorCode: msg.errorCode,
       errorMessage: msg.errorMessage,
+      ...(providerResult.ok ? {} : { transient: Boolean(providerResult.transient) }),
       message: msg,
       conversation: conv,
     };

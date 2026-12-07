@@ -34,6 +34,7 @@ import { newIdempotencyKey, withIdempotencyKey, intentKey } from '../utils/idemp
 import DateInput from '../components/DateInput';
 import ServiciosSinCobro from '../components/ServiciosSinCobro';
 import ItemsVinculadosCobro from '../components/ItemsVinculadosCobro';
+import ApplicationChargesPicker from '../components/ApplicationChargesPicker';
 import { FUENTES_VINCULADO } from '../constants/itemsVinculados';
 import { includedLimit, totalIncluded } from '../utils/includedComponents';
 import { serviciosDeLaCita, listaSinCobro, tipoSinCobro } from '../utils/serviciosSinCobro';
@@ -191,14 +192,6 @@ const descuentoDelProducto = (item) => {
   return Math.min(d, bruto);
 };
 const esServicioLinea = (item) => item?.category === 'servicio' || item?.unlimited === true;
-// En qué se guarda lo que el paciente deja en la clínica (igual que el servidor): un compuesto
-// de UN componente entero (2 × ampolla) se guarda como sus ampollas; lo demás, como sí mismo.
-const unidadGuardable = (product) => {
-  const comp = product?.isComposite ? (product.composition || []) : [];
-  const q = Number(comp[0]?.quantity);
-  if (comp.length === 1 && Number.isInteger(q) && q >= 1) return { factor: q, nombre: comp[0].productName || 'componente' };
-  return { factor: 1, nombre: product?.unit && product.unit !== 'unidad' ? product.unit : 'unidad(es)' };
-};
 // Identificaciones con las que un paciente puede aparecer: su cédula y, en un RUC de
 // persona natural (cédula + 001), la cédula de dentro. Consumidor Final no cuenta.
 const cedulasCandidatas = (identificacion) => {
@@ -288,7 +281,7 @@ const activePriceOf = (product) => {
  * y avisa con onCobrado / onCerrar para volver a la lista de facturas.
  */
 export default function Sales({ soloFormulario = false, embebido = false, citaId = null, itemsIniciales = null, onCobrado, onCerrar, abrirNueva = false } = {}) {
-  const { hasRole, restrictedAdmin } = useAuth();
+  const { hasRole, restrictedAdmin, activeClinic } = useAuth();
   const [journalSale, setJournalSale] = useState(null); // venta cuyos asientos se consultan (solo lectura)
   const canCreate = hasRole('admin', 'cajero', 'contabilidad');
   const canCancel = !restrictedAdmin && hasRole('admin', 'contabilidad');
@@ -301,6 +294,8 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
   const [sales, setSales] = useState([]);
   const [loading, setLoading] = useState(true);
   const [products, setProducts] = useState([]);
+  const [stockWarehouses, setStockWarehouses] = useState([]);
+  const [warehouseError, setWarehouseError] = useState('');
   const [treatments, setTreatments] = useState([]);
   const [modalOpen, setModalOpen] = useState(false);
   const [discountPreview, setDiscountPreview] = useState({ key: '', items: [], error: '' });
@@ -444,6 +439,17 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
   // Medios de pago (cuentas bancarias / tarjetas) y personal para recomendación
   const [payOptions, setPayOptions] = useState({ accounts: [], cards: [] });
   const [staff, setStaff] = useState([]);
+
+  useEffect(() => {
+    if (!modalOpen || !canCreate) return undefined;
+    const controller = new AbortController();
+    api.get('/patients/balances/warehouses', { signal: controller.signal }).then(({ data }) => {
+      if (controller.signal.aborted) return;
+      setStockWarehouses(data); setWarehouseError('');
+      if (data.length === 1) setForm((f) => ({ ...f, warehouse: f.warehouse || data[0]._id }));
+    }).catch(() => { if (!controller.signal.aborted) setWarehouseError('No se pudieron consultar las bodegas. Vuelve a abrir el formulario para reintentar.'); });
+    return () => controller.abort();
+  }, [modalOpen, canCreate, activeClinic?._id]);
 
   // Autocompletado del cliente por cédula/RUC desde el SRI (nombre + dirección).
   const cedulaLookup = useSriLookup(form.clientCedula, {
@@ -1241,6 +1247,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
   }, [itemsPaciente, form.items]);
   /** Entrega y vinculados de una línea nueva: los marcados «Siempre» vienen escogidos. */
   function extrasDeLinea(product, qty) {
+    if (product.applicationConfig?.mode === 'application') return { delivery: 'llevado', linkOptions: [], includedMax: null, linked: [] };
     const linkOptions = opcionesVinculadas(product, products);
     return {
       delivery: 'llevado',
@@ -1616,8 +1623,9 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
           // ¿Se lo lleva o lo deja para aplicárselo aquí? (solo físicos de un paciente)
           // Se lo lleva / se lo aplica aquí (ambos salen hoy) / lo deja en la clínica (sale al aplicarlo).
           // De lo que deja en la clínica, cuánto se aplica hoy (sale del inventario hoy).
-          appliedNow: !esServicioLinea(i) && pacienteVenta && i.delivery === 'en_clinica' ? (Number(i.appliedNow) || 0) : undefined,
-          delivery: esServicioLinea(i) ? undefined
+          applicationIds: i.applicationIds || [],
+          applicationMaterialIds: i.applicationMaterialIds || [],
+          delivery: esServicioLinea(i) || i.applicationMaterialIds?.length ? undefined
             : (pacienteVenta ? (i.delivery || 'llevado') : (i.delivery === 'aplicado' ? 'aplicado' : undefined)),
           // Solo los componentes elegidos por categoría. Los ítems vinculados del producto
           // los pone el servidor solo (no suman al precio y salen del inventario).
@@ -2188,6 +2196,18 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
                 )}
               </div>
               <div>
+                <div>
+                  <label className="lbl">Bodega de salida</label>
+                  <select className="input" value={form.warehouse || ''} onChange={(e) => setForm((f) => ({ ...f, warehouse: e.target.value, costCenter: '' }))}
+                    required={!miPunto.punto?.bodega && form.items.some((it) => (!it.applicationMaterialIds?.length && !esServicioLinea(it) && !['en_clinica', 'aplicado'].includes(it.delivery))
+                      || (it.linked || []).some((line) => line.source !== 'trajo')
+                      || (products.find((p) => String(p._id) === String(it.product))?.linkedItems || []).length > 0)}>
+                    <option value="">{miPunto.punto?.bodega ? 'Usar bodega del punto de caja' : 'Selecciona una bodega'}</option>
+                    {stockWarehouses.map((w) => <option key={w._id} value={w._id}>{w.code} · {w.name}</option>)}
+                  </select>
+                  <p className="text-xs text-slate-500">Los productos entregados o utilizados salen de esta bodega. Los precancelados quedan a nombre del paciente sin apartar stock.</p>
+                  {warehouseError && <p role="alert" className="text-xs text-red-700">{warehouseError}</p>}
+                </div>
                 {/* OBLIGATORIO (nov-2026): se escoge quién recomendó o «No aplica». Nada viene
                     marcado: así queda registro explícito de cada venta para las comisiones. */}
                 <label className="lbl">{embebido ? 'Compra recomendada por *' : 'Recomendado por (comisión) *'}</label>
@@ -2354,11 +2374,11 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
                             return (
                               <span className={`mt-1 block text-[11px] ${pacienteVenta ? 'text-indigo-700' : 'text-slate-400'}`}>
                                 Paquete: {paq.map((x) => `${Number(x.quantity) * Number(item.quantity || 1)} × ${nombreDe(x.product)}`).join(', ')}.
-                                {pacienteVenta ? ' La cita de hoy usa una; las demás quedan a su favor.' : ' Elige al paciente en el buscador para dejarle las sesiones.'}
+                                {pacienteVenta ? ' Las sesiones quedan a su favor y se consumen según la configuración de cada servicio.' : ' Elige al paciente en el buscador para dejarle las sesiones.'}
                               </span>
                             );
                           })()}
-                          {esServicioLinea(item)
+                          {esServicioLinea(item) && products.find((p) => String(p._id) === String(item.product))?.applicationConfig?.mode !== 'application'
                             && !(products.find((p) => String(p._id) === String(item.product))?.packageSessions || []).length && (
                             <label className={`mt-1 flex items-start gap-1.5 text-[11px] ${pacienteVenta ? 'text-indigo-700 cursor-pointer' : 'text-slate-400 cursor-not-allowed'}`}
                               title={pacienteVenta ? '' : 'Elige al paciente en el buscador de cliente para dejarle sesiones a su favor'}>
@@ -2394,7 +2414,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
                                 .map((c) => `${+(c.quantity * item.quantity).toFixed(4)} × ${c.productName}`).join(', ')}
                             </span>
                           )}
-                          {!esServicioLinea(item) && (
+                          {!esServicioLinea(item) && !item.applicationMaterialIds?.length && (
                             <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
                               <select
                                 value={!pacienteVenta && item.delivery === 'en_clinica' ? 'llevado' : (item.delivery || 'llevado')}
@@ -2403,41 +2423,22 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
                                 title="¿Qué hace con lo que compra?"
                               >
                                 <option value="llevado">Se lo lleva</option>
-                                <option value="aplicado">Se lo aplica aquí (hoy)</option>
+                                <option value="aplicado" disabled={!pacienteVenta}>Para aplicar en la clínica</option>
                                 <option value="en_clinica" disabled={!pacienteVenta}>
-                                  Lo compra y lo deja en la clínica{pacienteVenta ? '' : ' (elige al paciente)'}
+                                  Precancelado: retira o utiliza después{pacienteVenta ? '' : ' (elige al paciente)'}
                                 </option>
                               </select>
-                              {pacienteVenta && item.delivery === 'en_clinica' && (() => {
-                                const u = unidadGuardable(products.find((p) => String(p._id) === String(item.product)));
-                                const total = +(u.factor * Number(item.quantity || 0)).toFixed(4);
-                                return (
-                                  <span className="flex flex-wrap items-center gap-1.5 text-amber-700">
-                                    <span>Hoy se aplica</span>
-                                    <NumericInput
-                                      value={item.appliedNow ?? 0}
-                                      onChange={(e) => {
-                                        const n = Math.min(Math.max(0, Number(String(e.target.value).replace(',', '.')) || 0), total);
-                                        setLinea(idx, { appliedNow: n });
-                                      }}
-                                      className="w-14 px-1 py-0.5 border border-amber-300 rounded text-right text-xs bg-white"
-                                      title="Cuántas se aplican hoy (salen del inventario hoy)"
-                                    />
-                                    <span>de {total} {u.nombre}. El resto queda a su nombre y sale del inventario cuando se le aplique.</span>
-                                  </span>
-                                );
-                              })()}
+                              {pacienteVenta && ['en_clinica', 'aplicado'].includes(item.delivery) && <span className="text-amber-800">Queda a nombre del paciente. Enfermería confirma el uso; caja confirma la entrega si lo retira.</span>}
                               {!pacienteVenta && (
                                 <span className="text-slate-400">Para dejarlo guardado en la clínica, elige al paciente en el buscador.</span>
                               )}
                             </div>
                           )}
-                          <ItemsVinculadosCobro
-                            item={item}
-                            guardados={guardados}
-                            hayPaciente={!!pacienteVenta}
-                            onChange={(linked) => setLinea(idx, { linked })}
-                          />
+                          {products.find((p) => String(p._id) === String(item.product))?.applicationConfig?.mode === 'application'
+                            ? <p className="text-xs text-sky-800 mt-1">Pendiente de aplicación: el cobro no consume la sesión ni sus materiales. Enfermeria confirma el consumo real.</p>
+                            : !item.applicationMaterialIds?.length && <ItemsVinculadosCobro item={item} guardados={guardados} hayPaciente={!!pacienteVenta} onChange={(linked) => setLinea(idx, { linked })} />}
+                          <ApplicationChargesPicker key={pacienteVenta} patient={pacienteVenta} product={products.find((p) => String(p._id) === String(item.product))}
+                            value={item.applicationIds} materialIds={item.applicationMaterialIds} quantity={item.quantity} onChange={(patch) => setLinea(idx, patch)} />
                         </td>
                         {/* El precio también se puede cambiar DESPUÉS de agregar la línea: es
                             habitual darse cuenta al final de que va a precio corporativo. Solo

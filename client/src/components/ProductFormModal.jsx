@@ -7,6 +7,7 @@ import SearchableSelect from './SearchableSelect';
 import { HiOutlineTrash } from 'react-icons/hi2';
 import { PRODUCT_TYPES } from '../constants/productCategories';
 import { nameMatches } from '../utils/nameSearch';
+import ApplicationConfigEditor from './ApplicationConfigEditor';
 
 const types = PRODUCT_TYPES;
 
@@ -24,6 +25,8 @@ const emptyProduct = {
   packageSessions: [],
   serviceItems: [],
   linkedItems: [],
+  applicationConfig: { mode: 'sale' },
+  supplyProfile: { kind: '', contentsPerUnit: 1, wholeUnits: true, contentUnit: '' },
   includedComponents: { enabled: false, maxQuantity: 3, categories: [] },
   isComposite: false,
   components: [],
@@ -35,6 +38,8 @@ function mapProductToForm(p) {
   return {
     code: p.code, name: p.name, description: p.description || '',
     category: p.category, categoria: p.categoria || '',
+    applicationConfig: p.applicationConfig || { mode: 'sale' },
+    supplyProfile: p.supplyProfile || { kind: '', contentsPerUnit: 1, wholeUnits: true, contentUnit: '' },
     inventoryCategory: p.inventoryCategory?._id || p.inventoryCategory || '',
     purchasePrice: String(p.purchasePrice),
     // Productos anteriores a la lista de precios: se sintetiza una entrada con su precio único,
@@ -618,14 +623,18 @@ export default function ProductFormModal({
             </div>
           )}
 
-          <div className="sm:col-span-2 rounded-xl border border-cyan-200 bg-cyan-50/50 p-4 space-y-3">
+            <ApplicationConfigEditor value={productForm.applicationConfig} profile={productForm.supplyProfile}
+              category={productForm.category} products={pickerProducts.filter((p) => p._id !== editingId)}
+              onChange={(applicationConfig) => setProductForm((p) => ({ ...p, applicationConfig }))}
+              onProfileChange={(supplyProfile) => setProductForm((p) => ({ ...p, supplyProfile }))} />
+            <div className="sm:col-span-2 rounded-xl border border-cyan-200 bg-cyan-50/50 p-4 space-y-3">
             <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
               <input type="checkbox" checked={!!productForm.includedComponents?.enabled}
                 onChange={(e) => setProductForm({ ...productForm, includedComponents: { ...productForm.includedComponents, enabled: e.target.checked } })} />
               Incluir componentes elegidos por categoría
             </label>
             {productForm.includedComponents?.enabled && <>
-              <p className="text-xs text-slate-600">Al cobrar se escogen los componentes; no aumentan el precio y se descuentan del inventario según su origen.</p>
+              <p className="text-xs text-slate-600">{productForm.applicationConfig?.mode === 'application' ? 'Enfermería confirma los componentes al aplicar. Lo incluido no aumenta el precio; los adicionales siguen la regla configurada.' : 'Al cobrar se escogen los componentes; no aumentan el precio y se descuentan del inventario según su origen.'}</p>
               <label className="block text-sm text-slate-700">Máximo de componentes incluidos por cada unidad vendida
                 <NumericInput min="1" value={productForm.includedComponents.maxQuantity}
                   onChange={(e) => setProductForm({ ...productForm, includedComponents: { ...productForm.includedComponents, maxQuantity: e.target.value } })}
@@ -650,8 +659,8 @@ export default function ProductFormModal({
               solos del inventario; quien cobra no escoge nada. */}
           {!productForm.includedComponents?.enabled && <div className="sm:col-span-2">
             <ProductItemPicker
-              label="Ítems vinculados"
-              help="Lo que se gasta cada vez que se usa este ítem (ej. en una sueroterapia: un par de guantes, una jeringa, un catéter). Indica la cantidad por cada unidad vendida. Al cobrar, se descuentan solos del inventario: no suman al precio y quien cobra no tiene que escoger nada."
+              label={productForm.applicationConfig?.mode === 'application' ? 'Componentes habituales sugeridos' : 'Ítems vinculados'}
+              help={productForm.applicationConfig?.mode === 'application' ? 'Componentes habituales del servicio. Enfermería los confirma junto con la receta al aplicar. Configura utensilios y alternativas en Materiales propuestos por cada aplicación.' : "Lo que se gasta cada vez que se usa este ítem (ej. en una sueroterapia: un par de guantes, una jeringa, un catéter). Indica la cantidad por cada unidad vendida. Al cobrar, se descuentan solos del inventario: no suman al precio y quien cobra no tiene que escoger nada."}
               color="emerald"
               decimales
               products={pickerProducts.filter((p) => p._id !== editingId && p.category !== 'programa' && p.category !== 'servicio' && !p.unlimited)}
@@ -667,7 +676,7 @@ export default function ProductFormModal({
             <div className="sm:col-span-2">
               <ProductItemPicker
                 label="Paquete de sesiones (este servicio equivale a…)"
-                help="Para servicios que incluyen varias sesiones, ej. «2 DETOX PLUS» = 2 × «DETOX PLUS». Al cobrarlo, las sesiones quedan a favor del paciente: la cita de hoy usa una y las demás se descuentan solas cuando vuelva con una cita de ese servicio. También se pueden ceder a otro paciente desde la pestaña Facturas de su ficha. Déjalo vacío si es un servicio normal."
+                help="Para servicios que incluyen varias sesiones, ej. «2 DETOX PLUS» = 2 × «DETOX PLUS». Al cobrarlo, las sesiones quedan a favor del paciente: cada servicio consume sus sesiones según su configuración (por asistencia o por aplicación confirmada). También se pueden ceder a otro paciente desde la pestaña Facturas de su ficha. Déjalo vacío si es un servicio normal."
                 color="amber"
                 products={pickerProducts.filter((p) => p._id !== editingId && (p.category === 'servicio' || p.unlimited) && p.category !== 'programa')}
                 rows={productForm.packageSessions}

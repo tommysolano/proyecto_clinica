@@ -39,6 +39,9 @@ const suerocomponenteAplicadoSchema = new mongoose.Schema(
     // 2" es un dato clínico distinto de "se recetó 1".
     quantityPrescribed: { type: Number, default: 0, min: 0 },
     quantityApplied: { type: Number, default: 0, min: 0 },
+    product: { type: mongoose.Schema.Types.ObjectId, ref: 'Product', default: null },
+    quantityConsumed: { type: Number, default: 0 },
+    source: { type: String, default: '' },
     // Por qué no se puso (o se puso menos). Vacío cuando se puso todo.
     omitReason: { type: String, trim: true, default: '' },
     /**
@@ -165,6 +168,8 @@ const recetaItemSchema = new mongoose.Schema(
         // seguir diciendo quién la puso. Es un registro clínico.
         byName: { type: String, trim: true, default: '' },
         note: { type: String, trim: true, default: '' },
+        careApplication: { type: mongoose.Schema.Types.ObjectId, ref: 'CareApplication', default: null },
+        operationId: { type: String, default: '' },
         // Volumen de cloruro que se puso en ESTA dosis (puede diferir del
         // recetado: la bolsa que había, lo que toleró el paciente…).
         baseVolumeMl: { type: Number, default: null },

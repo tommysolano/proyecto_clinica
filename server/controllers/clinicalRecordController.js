@@ -533,14 +533,14 @@ const devolverComponentesSuero = async ({ clinicId, userId, movimientos, itemNam
       // del que salió el stock.
       const prod = await Product.findById(m.product);
       if (!prod || prod.unlimited) continue;
-      prod.stock = (prod.stock || 0) + m.quantity;
-      await prod.save();
+      await require('../utils/kardex').receiveStock({ clinicId, product: prod._id, quantity: m.quantity,
+        unitCost: prod.averageCost || prod.purchasePrice || 0, sourceModel: 'ClinicalRecord', sourceRef: recordId || null });
       await InventoryMovement.create({
         clinic: clinicId,
         product: prod._id,
         type: 'entrada',
         quantity: m.quantity,
-        balanceAfter: prod.stock,
+        balanceAfter: (await require('../utils/kardex').currentStock({ clinicId, product: prod._id })).qty,
         movementDate: new Date(),
         reason: `Reverso de aplicación · suero ${itemName}`.trim(),
         sourceModel: 'ClinicalRecord',
@@ -1761,16 +1761,12 @@ exports.addFollowUp = async (req, res) => {
           const compProduct = await Product.findOne({ _id: comp.product, clinic: require('../utils/catalogoEmpresa').filtroCatalogo(req.clinicId) });
           if (!compProduct || compProduct.unlimited) continue;
           const qty = comp.quantity * Number(it.quantity || 1);
-          compProduct.stock = Math.max(0, (compProduct.stock || 0) - qty);
-          await compProduct.save();
-          await InventoryMovement.create({
-            clinic: req.clinicId,
-            product: comp.product,
-            type: 'salida',
-            quantity: qty,
-            balanceAfter: compProduct.stock,
-            reason: `Componente de ${it.name} (receta)`,
-            createdBy: req.user._id,
+          await require('../utils/accounting').runInTransaction(async (session) => {
+            await require('../utils/itemsDelPaciente').salidaDeInventario({
+              clinicId: req.clinicId, product: compProduct, quantity: qty,
+              reason: `Componente de ${it.name} (receta)`, sourceModel: 'ClinicalRecord',
+              userId: req.user._id, session,
+            });
           });
         }
       }
@@ -2286,6 +2282,11 @@ exports.updateFollowUp = async (req, res) => {
      * que decía la receta con lo que dice ahora y se mueve únicamente el delta:
      * si se quitó una línea, el stock VUELVE.
      */
+    const traceable = await require('../models/CareApplication').find({ record: record._id, followUp: fu._id }).select('item').lean();
+    if (traceable.some((a) => !hydratedItems.some((it) => String(it._id) === String(a.item) && it.isSerum
+      && Number(it.quantity) >= (it.administrations || []).length))) {
+      return res.status(409).json({ message: 'Conserva las líneas y dosis con aplicaciones trazables. Registra las correcciones desde la trazabilidad de la aplicación.' });
+    }
     const totalesComponentes = (lista) => {
       const m = new Map();
       for (const it of lista || []) {
@@ -2308,18 +2309,22 @@ exports.updateFollowUp = async (req, res) => {
         // eslint-disable-next-line no-await-in-loop
         const prod = await Product.findOne({ _id: pid, clinic: require('../utils/catalogoEmpresa').filtroCatalogo(req.clinicId) });
         if (!prod || prod.unlimited) continue;
-        prod.stock = Math.max(0, (prod.stock || 0) - delta);
-        // eslint-disable-next-line no-await-in-loop
-        await prod.save();
-        // eslint-disable-next-line no-await-in-loop
-        await InventoryMovement.create({
-          clinic: req.clinicId,
-          product: pid,
-          type: delta > 0 ? 'salida' : 'entrada',
-          quantity: Math.abs(delta),
-          balanceAfter: prod.stock,
-          reason: `Corrección de receta (seguimiento editado)`,
-          createdBy: req.user._id,
+        await require('../utils/accounting').runInTransaction(async (session) => {
+          if (delta > 0) {
+            await require('../utils/itemsDelPaciente').salidaDeInventario({
+              clinicId: req.clinicId, product: prod, quantity: delta,
+              reason: 'Corrección de receta (seguimiento editado)', sourceModel: 'ClinicalRecord',
+              sourceRef: record._id, userId: req.user._id, session,
+            });
+          } else {
+            const kardex = require('../utils/kardex');
+            await kardex.receiveStock({ clinicId: req.clinicId, product: pid, quantity: -delta,
+              unitCost: prod.averageCost || prod.purchasePrice || 0, sourceModel: 'ClinicalRecord', sourceRef: record._id }, session);
+            const cur = await kardex.currentStock({ clinicId: req.clinicId, product: pid }, session);
+            await InventoryMovement.create([{ clinic: req.clinicId, product: pid, type: 'entrada', quantity: -delta,
+              balanceAfter: cur.qty, movementDate: new Date(), sourceModel: 'ClinicalRecord', sourceRef: record._id,
+              reason: 'Corrección de receta (seguimiento editado)', createdBy: req.user._id }], { session });
+          }
         });
       }
     } catch (e) {
@@ -2431,7 +2436,8 @@ exports.administerSerum = async (req, res) => {
   try {
     const { patientId, followUpId, itemId } = req.params;
 
-    const record = await ClinicalRecord.findOne({ patient: patientId });
+    const allowedClinics = await require('../utils/saldoAFavor').sucursalesDelSaldo(req.clinicId);
+    const record = await ClinicalRecord.findOne({ patient: patientId, clinic: { $in: allowedClinics } });
     if (!record) return res.status(404).json({ message: 'Ficha no encontrada' });
 
     const fu = record.followUps.id(followUpId);
@@ -2444,6 +2450,13 @@ exports.administerSerum = async (req, res) => {
     }
 
     const recetados = Math.max(0, Number(item.quantity) || 0);
+    if (req.body.operationId && await require('../models/CareApplication').exists({ record: record._id, item: item._id,
+      operationId: req.body.operationId })) {
+      const application = await require('../models/CareApplication').findOne({ record: record._id, item: item._id, operationId: req.body.operationId });
+      return res.json({ ...hideContactData(hideTherapyNotes(record, req), req), application: {
+        _id: application._id, warnings: application.warnings, pendingCharges: application.pendingCharges, status: application.status,
+      } });
+    }
     const puestos = (item.administrations || []).length;
     if (recetados && puestos >= recetados) {
       return res.status(409).json({
@@ -2478,7 +2491,7 @@ exports.administerSerum = async (req, res) => {
     const volumenPedido = Number(req.body?.baseVolumeMl);
     const baseVolumeMl = via === 'directa'
       ? null
-      : SUERO_CLORURO_VOLUMENES.includes(volumenPedido)
+      : ((req.body.applicationService || req.body.prepaid) ? Number.isFinite(volumenPedido) && volumenPedido > 0 : SUERO_CLORURO_VOLUMENES.includes(volumenPedido))
         ? volumenPedido
         : item.serumBase?.volumeMl ?? null;
 
@@ -2509,6 +2522,19 @@ exports.administerSerum = async (req, res) => {
       // sabe todavía qué salió.
       stockMoves: [],
     };
+
+    if (req.body.applicationService || req.body.prepaid) {
+      const application = await require('../services/careApplications').confirm(req, dosis);
+      const fresh = await ClinicalRecord.findById(record._id);
+      emitToClinic(req.clinicId, 'clinicalRecord:updated', { patient: patientId });
+      return res.json({ ...hideContactData(hideTherapyNotes(fresh, req), req), application: {
+        _id: application._id, warnings: application.warnings, pendingCharges: application.pendingCharges, status: application.status,
+      } });
+    }
+    const applicationClinics = await require('../utils/saldoAFavor').sucursalesDelSaldo(req.clinicId);
+    if (await Product.exists({ clinic: { $in: applicationClinics }, 'applicationConfig.mode': 'application' })) {
+      return res.status(400).json({ message: 'Selecciona el servicio, la sesión y los materiales de la aplicación.' });
+    }
 
     const tras = await ClinicalRecord.findOneAndUpdate(
       { _id: record._id },
@@ -2551,7 +2577,7 @@ exports.administerSerum = async (req, res) => {
     emitToClinic(req.clinicId, 'clinicalRecord:updated', { patient: patientId });
     res.json(hideContactData(hideTherapyNotes(fresco, req), req));
   } catch (error) {
-    res.status(500).json({ message: 'Error al registrar la administración', error: error.message });
+    res.status(error.status || 500).json({ message: error.status ? error.message : 'Error al registrar la administración', error: error.status ? undefined : error.message });
   }
 };
 
@@ -2576,6 +2602,7 @@ exports.undoSerumAdministration = async (req, res) => {
 
     const ultima = (item.administrations || [])[item.administrations.length - 1];
     if (!ultima) return res.status(400).json({ message: 'No hay ninguna administración que deshacer' });
+    if (ultima.careApplication) return res.status(409).json({ message: 'Esta aplicación tiene consumos trazables. Usa «Corregir aplicación» e indica el motivo; el inventario no se devuelve automáticamente.' });
 
     const esAdmin = req.user.isSuperAdmin || ['admin', 'administrador'].includes(req.role);
     if (!esAdmin && String(ultima.by) !== String(req.user._id)) {
@@ -2725,11 +2752,16 @@ exports.deleteFollowUp = async (req, res) => {
   try {
     const { patientId, followUpId } = req.params;
 
-    const record = await ClinicalRecord.findOneAndUpdate(
-      { patient: patientId },
-      { $pull: { followUps: { _id: followUpId } } },
-      { new: true }
-    );
+    const clinics = await require('../utils/saldoAFavor').sucursalesDelSaldo(req.clinicId);
+    const record = await require('../utils/accounting').runInTransaction(async (session) => {
+      const current = await ClinicalRecord.findOne({ patient: patientId, clinic: { $in: clinics } }).session(session);
+      if (!current) return null;
+      if (await require('../models/CareApplication').exists({ record: current._id, followUp: followUpId }).session(session)) {
+        throw Object.assign(new Error('Este seguimiento tiene aplicaciones trazables. Conserva el historial y registra una corrección con motivo.'), { status: 409 });
+      }
+      current.followUps = current.followUps.filter((fu) => String(fu._id) !== String(followUpId));
+      await current.save({ session }); return current;
+    });
 
     if (!record) return res.status(404).json({ message: 'Ficha no encontrada' });
     emitToClinic(req.clinicId, 'clinicalRecord:updated', { patient: patientId });
@@ -2738,7 +2770,7 @@ exports.deleteFollowUp = async (req, res) => {
     // sitio suelto acaba copiándose a otro donde sí importa.
     res.json(hideContactData(hideTherapyNotes(record, req), req));
   } catch (error) {
-    res.status(500).json({ message: 'Error al eliminar seguimiento' });
+    res.status(error.status || 500).json({ message: error.status ? error.message : 'Error al eliminar seguimiento' });
   }
 };
 

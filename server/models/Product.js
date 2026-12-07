@@ -82,6 +82,10 @@ const productSchema = new mongoose.Schema(
       maxQuantity: { type: Number, default: 0, min: 0 },
       categories: [{ type: mongoose.Schema.Types.ObjectId, ref: 'InventoryCategory' }],
     },
+    // Comportamiento administrable. Las ventas conservan una copia de la regla
+    // para que editar el catálogo no cambie las condiciones ya compradas.
+    applicationConfig: { type: mongoose.Schema.Types.Mixed, default: () => ({ mode: 'sale' }) },
+    supplyProfile: { type: mongoose.Schema.Types.Mixed, default: () => ({ kind: '', wholeUnits: true, contentsPerUnit: 1 }) },
     // Producto compuesto (ej. un suero compuesto por ampollas). Tiene precio de
     // venta fijo. `components` lista los productos que PUEDEN componerlo; al
     // recetarlo, el doctor elige cuáles usar. Se descuenta el stock de los

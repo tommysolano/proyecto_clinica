@@ -888,7 +888,11 @@ exports.applyPatientItem = async (req, res) => {
     const { runInTransaction } = require('../utils/accounting');
     const itemsPaciente = require('../utils/itemsDelPaciente');
     const qty = Number(req.body?.quantity);
-    if (!(qty > 0)) return res.status(400).json({ message: 'Indica cuántos se aplicaron' });
+    if (!Number.isFinite(qty) || !(qty > 0)) return res.status(400).json({ message: 'Indica una cantidad válida' });
+    const action = req.path?.endsWith('/entregar') ? 'entregar' : 'aplicar';
+    if (action === 'aplicar' && !req.user?.isSuperAdmin && !['admin', 'administrador', 'enfermero'].includes(req.role)) return res.status(403).json({ message: 'Enfermería confirma la utilización; caja registra el cobro o la entrega.' });
+    const operationId = String(req.body.operationId || require('crypto').randomUUID()).trim();
+    if (operationId.length > 100) return res.status(400).json({ message: 'Identificador de operación inválido.' });
     const note = String(req.body?.note || '').trim();
     const sucursales = await sucursalesDeEmpresaVisibles(req);
     const avisos = [];
@@ -899,26 +903,58 @@ exports.applyPatientItem = async (req, res) => {
         ...(sucursales ? { clinic: { $in: sucursales } } : {}),
       }).session(session);
       if (!h) throw Object.assign(new Error('Ese ítem no está a nombre del paciente'), { status: 404 });
+      if (action === 'aplicar' && (await require('../utils/applicationConfig').applicationProducts([h.product], sucursales || [req.clinicId], session)).has(String(h.product))) throw Object.assign(new Error('Confirma este material desde Administrar en la receta, junto con el servicio y sus otros insumos.'), { status: 409 });
+      const previous = (h.uses || []).find((u) => u.operationId === operationId);
+      if (previous) {
+        if (previous.quantity !== qty || previous.action !== action || String(previous.warehouse || '') !== String(req.body.warehouse || '')) {
+          throw Object.assign(new Error('Este intento ya se registró con otros datos. Actualiza el pendiente.'), { status: 409 });
+        }
+        return;
+      }
+      if (action === 'entregar' && h.mode !== 'en_clinica') throw Object.assign(new Error('Este producto ya fue entregado.'), { status: 409 });
       if (qty > Number(h.remaining) + 1e-9) {
         throw Object.assign(new Error(`Solo le quedan ${h.remaining} de «${h.productName}»`), { status: 400 });
       }
       const enClinica = h.mode === 'en_clinica';
       let stockMoved = 0;
+      let journalEntry = null;
+      let warehouse = null;
       if (enClinica) {
+        if (!require('mongoose').isValidObjectId(req.body.warehouse)) throw Object.assign(new Error('Selecciona una bodega válida.'), { status: 400 });
+        warehouse = await require('../models/Warehouse').findOne({ _id: req.body.warehouse,
+          clinic: { $in: sucursales || [req.clinicId] }, active: { $ne: false } }).session(session);
+        if (!warehouse) throw Object.assign(new Error('Selecciona la bodega desde la que sale el producto.'), { status: 400 });
         const product = await Product.findById(h.product).session(session);
+        if (!product) throw Object.assign(new Error('El producto ya no existe. Revisa el pendiente antes de entregarlo.'), { status: 409 });
         if (product) {
+          const costLines = [];
           // Sale el producto o, si es compuesto, sus componentes; más sus vinculados.
-          for (const s of await itemsPaciente.salidasAlAplicar(product, qty, session)) {
+          for (const s of await itemsPaciente.salidasAlAplicar(product, qty, session, { includeLinked: action !== 'entregar' })) {
             const mov = await itemsPaciente.salidaDeInventario({
-              clinicId: req.clinicId, product: s.product, quantity: s.quantity,
-              reason: `Aplicado al paciente: ${h.productName} (comprado en ${h.saleNumber || 'una venta anterior'})`,
+              clinicId: warehouse.clinic, product: s.product, quantity: s.quantity, warehouse: warehouse._id, costCenter: warehouse.costCenter,
+              reason: `${action === 'entregar' ? 'Entregado' : 'Aplicado'} al paciente: ${h.productName} (comprado en ${h.saleNumber || 'una venta anterior'})`,
               reference: h.saleNumber || '', sourceModel: 'PatientItem', sourceRef: h._id,
               userId: req.user._id, session,
             });
             if (String(s.product._id) === String(product._id)) stockMoved = mov.stockMoved;
             else if (mov.stockMoved > 0 && !stockMoved) stockMoved = qty;
             if (mov.aviso) avisos.push(mov.aviso);
+            if (mov.cost > 0) {
+              const cat = await require('../models/InventoryCategory').findById(s.product.inventoryCategory).session(session);
+              if (!cat?.expenseAccount || !cat?.assetAccount) throw Object.assign(new Error(`Configura las cuentas de inventario y costo de ${s.product.name}.`), { status: 400 });
+              const { copiarAlPlan } = require('../utils/accountMap');
+              const Chart = require('../models/ChartOfAccount');
+              const expense = await copiarAlPlan(await Chart.findById(cat.expenseAccount).session(session), req.clinicId, session);
+              const asset = await copiarAlPlan(await Chart.findById(cat.assetAccount).session(session), req.clinicId, session);
+              costLines.push({ account: expense._id, debit: mov.cost, credit: 0, description: `${action === 'entregar' ? 'Entrega' : 'Aplicación'} ${s.product.name}` });
+              costLines.push({ account: asset._id, debit: 0, credit: mov.cost, description: `Salida ${s.product.name}` });
+            }
           }
+          if (costLines.length) journalEntry = await require('../utils/accounting').createEntry({ clinicId: req.clinicId,
+            date: new Date(), description: `${action === 'entregar' ? 'Entrega' : 'Aplicación'} de productos del paciente`,
+            source: 'AJUSTE', sourceModel: 'PatientItem', sourceRef: h._id, sourceAction: operationId,
+            lines: costLines.map((line) => ({ ...line, costCenter: warehouse.costCenter || null })),
+            costCenter: warehouse.costCenter || null, userId: req.user._id, session });
         }
       }
       const hecho = await PatientItem.findOneAndUpdate(
@@ -927,8 +963,9 @@ exports.applyPatientItem = async (req, res) => {
           $inc: { remaining: -qty },
           $push: {
             uses: {
-              at: new Date(), quantity: qty, detail: note || (enClinica ? 'Aplicado' : 'Lo trajo y se aplicó'),
+              at: new Date(), quantity: qty, detail: note || (action === 'entregar' ? 'Entregado al paciente' : enClinica ? 'Aplicado' : 'Lo trajo y se aplicó'),
               clinic: req.clinicId, by: req.user._id, byName: req.user.name || '', stockMoved,
+              action, operationId, warehouse: warehouse?._id || null, journalEntry: journalEntry?._id || null,
             },
           },
         },

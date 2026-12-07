@@ -84,7 +84,7 @@ exports.previewDiscounts = async (req, res) => {
     const items = Array.isArray(req.body.items) ? req.body.items : [];
     if (!items.length) return res.json({ items: [] });
     const ids = [...new Set(items.map((i) => String(i.product)))];
-    const products = await Product.find({ _id: { $in: ids }, active: true, disabled: { $ne: true } });
+    const products = await Product.find({ _id: { $in: ids }, clinic: require('../utils/catalogoEmpresa').filtroCatalogo(req.clinicId), active: true, disabled: { $ne: true } });
     if (products.length !== ids.length) return res.status(400).json({ message: 'Algún producto no existe, está inactivo o inhabilitado para facturar.' });
     const result = await require('../services/saleDiscounts').calculateDiscounts({
       clinicId: req.clinicId, patientId: req.body.patient || null, items,
@@ -431,6 +431,7 @@ exports.createSale = async (req, res) => {
         // asiento (ingreso por venta, costo de venta e inventario), igual que en compras.
         const txProducts = await Product.find({
           _id: { $in: txProductIds },
+          clinic: require('../utils/catalogoEmpresa').filtroCatalogo(req.clinicId),
           active: true,
           disabled: { $ne: true },
         }).populate('inventoryCategory').session(session);
@@ -439,6 +440,18 @@ exports.createSale = async (req, res) => {
         }
 
         const txProductMap = new Map(txProducts.map((p) => [String(p._id), p]));
+        const billingPolicies = await require('../services/applicationBilling').validate({ items, patient, clinicId: req.clinicId, session });
+        for (const item of items) if ((item.applicationIds || []).length) {
+          const p = txProductMap.get(String(item.product));
+          if (p?.applicationConfig?.mode !== 'application' && Number(item.quantity) !== item.applicationIds.length) throw Object.assign(new Error('Para un servicio cuya configuracion cambio, cobra solo las aplicaciones seleccionadas en esta linea.'), { status: 400 });
+          if (p?.category !== 'servicio' || (p.packageSessions || []).length) throw Object.assign(new Error('Selecciona el servicio individual configurado para esta atencion.'), { status: 400 });
+        }
+        const childIds = txProducts.flatMap((p) => [...(p.packageSessions || []), ...(p.programServices || [])].map((c) => c.product));
+        const applicationChildren = new Set((childIds.length ? await Product.find({ _id: { $in: childIds }, clinic: require('../utils/catalogoEmpresa').filtroCatalogo(req.clinicId), 'applicationConfig.mode': 'application' }).select('_id').session(session) : []).map((p) => String(p._id)));
+        for (const p of txProducts) if ([...(p.packageSessions || []), ...(p.programServices || [])].some((c) => applicationChildren.has(String(c.product)))) {
+          if (!patient) throw Object.assign(new Error('Selecciona al paciente para las sesiones de este paquete.'), { status: 400 });
+          if (p.includedComponents?.enabled || (p.linkedItems || []).length || (p.serviceItems || []).length) throw Object.assign(new Error('Este paquete incluye servicios que consumen al aplicar. Configura sus materiales en cada servicio individual y retira los vinculados del paquete para evitar consumos duplicados.'), { status: 400 });
+        }
         const txIsUnlimited = (p) => p.unlimited === true || p.category === 'servicio';
 
         /**
@@ -464,19 +477,25 @@ exports.createSale = async (req, res) => {
          *                   aplicarlos salen sus componentes.
          */
         const lineDelivery = items.map((item) => {
+          if (item.applicationMaterialIds?.length) return '';
           const product = txProductMap.get(String(item.product));
+          if ((product.applicationConfig?.mode === 'application' || (product.supplyProfile?.kind && product.supplyProfile.wholeUnits))
+            && !Number.isSafeInteger(Number(item.quantity))) throw Object.assign(new Error('Este producto o servicio se vende en unidades completas según su configuración.'), { status: 400 });
+          if (product.applicationConfig?.mode === 'application' && !patient) throw Object.assign(new Error('Selecciona al paciente para registrar la atención pendiente.'), { status: 400 });
+          if (Number(item.appliedNow) > 0) throw Object.assign(new Error('Caja registra el cobro; la utilización se confirma desde la aplicación de enfermería.'), { status: 400 });
           if (txIsUnlimited(product) || !patient) {
-            if (item.delivery === 'en_clinica') {
+            if (['en_clinica', 'aplicado'].includes(item.delivery) && !txIsUnlimited(product)) {
               throw Object.assign(new Error(`Para dejar «${product.name}» guardado en la clínica, la venta tiene que ser de un paciente.`), { status: 400 });
             }
             return txIsUnlimited(product) ? '' : (item.delivery === 'aplicado' ? 'aplicado' : '');
           }
-          return ['en_clinica', 'aplicado'].includes(item.delivery) ? item.delivery : 'llevado';
+          return ['en_clinica', 'aplicado'].includes(item.delivery) ? 'en_clinica' : 'llevado';
         });
         const FUENTES_VINCULADO = new Set(['inventario', 'paciente', 'trajo']);
         const linkedIds = new Set();
         const linkedReq = items.map((item) => {
           const product = txProductMap.get(String(item.product));
+          if (product.applicationConfig?.mode === 'application' || item.applicationMaterialIds?.length || item.applicationIds?.length) return [];
           // Los «items relacionados» de antes (`serviceItems`) valen mientras el producto no
           // se vuelva a guardar con su lista de vinculados.
           const lista = (product.linkedItems || []).length ? product.linkedItems : (product.serviceItems || []);
@@ -551,7 +570,7 @@ exports.createSale = async (req, res) => {
         // Los componentes del compuesto: cantidad por unidad × unidades vendidas, del inventario.
         for (const [idx, item] of items.entries()) {
           const product = txProductMap.get(String(item.product));
-          if (!esCompuesto(product) || lineDelivery[idx] === 'en_clinica') continue;
+          if (!esCompuesto(product) || lineDelivery[idx] === 'en_clinica' || item.applicationMaterialIds?.length) continue;
           for (const c of lineasDe(product)) {
             const pid = String(c.product);
             linkedReq[idx].push({ product: pid, quantity: +(Number(c.quantity) * Number(item.quantity)).toFixed(4), source: 'inventario', composicion: true });
@@ -560,7 +579,7 @@ exports.createSale = async (req, res) => {
         }
         const linkedMap = new Map();
         if (linkedIds.size) {
-          const vinculados = await Product.find({ _id: { $in: [...linkedIds] } }).populate('inventoryCategory').session(session);
+          const vinculados = await Product.find({ _id: { $in: [...linkedIds] }, clinic: require('../utils/catalogoEmpresa').filtroCatalogo(req.clinicId) }).populate('inventoryCategory').session(session);
           for (const p of vinculados) linkedMap.set(String(p._id), p);
           // Un vinculado automático que ya no existe (o es un servicio sin stock) no frena el
           // cobro: simplemente no hay nada que descontar de él.
@@ -595,18 +614,20 @@ exports.createSale = async (req, res) => {
         // el usuario elija a mano se respeta tal cual.
         const resolver = createResolver({ clinicId: req.clinicId, session });
         const branch = await Clinic.findById(req.clinicId).select('accountingCostCenter').session(session);
+        const movesInventory = items.some((it, i) => !it.applicationMaterialIds?.length && !txIsUnlimited(txProductMap.get(String(it.product))) && lineDelivery[i] !== 'en_clinica')
+          || linkedReq.some((lines) => lines.some((line) => line.source !== 'trajo'));
+        const saleWarehouse = req.body.warehouse || (movesInventory ? puntoVenta?.bodega : null) || null;
         const cc = await resolver.resolve({
-          warehouse: req.body.warehouse || null,
-          costCenter: req.body.costCenter || (!req.body.warehouse && branch?.accountingCostCenter) || null,
+          warehouse: saleWarehouse,
+          costCenter: req.body.costCenter || (!saleWarehouse && branch?.accountingCostCenter) || null,
           confirmed: req.body.costCenterConfirmed === true || req.body.costCenterConfirmed === 'true',
           contexto: 'la venta',
         });
         const txWarehouse = cc.warehouse || null;
 
         // SIN STOCK NO BLOQUEA (29-10-2026): se puede cobrar y facturar aunque el inventario
-        // no alcance (el stock de Vikingo va por detrás de Contífico). Se descuenta lo que haya
-        // (nunca queda negativo), el kardex valora el faltante al costo promedio y la venta
-        // devuelve un aviso. Los componentes de un compuesto salen como vinculados: mismo trato.
+        // no alcance. El faltante queda como déficit trazable y se compensa con
+        // futuras entradas. La venta devuelve un aviso. Los componentes siguen la misma regla.
         for (const item of items) {
           const product = txProductMap.get(String(item.product));
           const qty = Number(item.quantity);
@@ -619,16 +640,16 @@ exports.createSale = async (req, res) => {
         for (const [idx, item] of items.entries()) {
           const product = txProductMap.get(String(item.product));
           const qty = Number(item.quantity);
-          if (txIsUnlimited(product) || esCompuesto(product)) continue;
+          if (item.applicationMaterialIds?.length || txIsUnlimited(product) || esCompuesto(product)) continue;
           // Lo deja en la clínica: sigue en la percha hasta que se le aplique.
           if (lineDelivery[idx] === 'en_clinica') continue;
           // CATÁLOGO COMPARTIDO: el producto se busca por su _id, NO por la sucursal activa.
-          const fresco = await Product.findById(product._id).select('stock').session(session);
-          const disponible = Math.max(0, Number(fresco?.stock || 0));
-          const toma = Math.min(qty, disponible);
-          if (toma > 0) await Product.updateOne({ _id: product._id }, { $inc: { stock: -toma } }, { session });
+          await require('../utils/inventoryStock').ensureOpeningStock(product._id, session);
+          const disponible = Math.max(0, (await kardex.currentStock({ clinicId: req.clinicId,
+            product: product._id, warehouse: txWarehouse }, session)).qty);
+          const toma = qty;
           stockMovido.set(idx, toma);
-          if (toma < qty) {
+          if (disponible < qty) {
             saleWarnings.push(`«${product.name}»: se vendieron ${qty} y el inventario tenía ${disponible}. Revisa el stock de ese ítem.`);
           }
           product.stock = +(disponible - toma).toFixed(4);
@@ -673,6 +694,9 @@ exports.createSale = async (req, res) => {
             productCode: product.code,
             productName: product.name,
             category: product.category,
+            applicationPolicy: product.applicationConfig?.mode !== 'application' && billingPolicies.has(idx) ? billingPolicies.get(idx) : require('../utils/applicationConfig').snapshot(product),
+            applicationIds: item.applicationIds || [],
+            applicationMaterialIds: item.applicationMaterialIds || [],
             quantity: tax.quantity,
             unitPrice: tax.unitPrice,
             unitPriceExcludingTax: tax.unitPriceExcludingTax,
@@ -690,7 +714,7 @@ exports.createSale = async (req, res) => {
             discountTaxBase: tax.discountTaxBase,
             treatment: item.treatment || undefined,
             // Para citas futuras: solo un servicio (lo que tiene stock no se «guarda»).
-            prepaid: item.prepaid === true && txIsUnlimited(product),
+            prepaid: (item.prepaid === true || product.applicationConfig?.mode === 'application' || item.applicationIds?.length) && txIsUnlimited(product),
             // Bodega de la que sale el ítem. Antes NO se copiaba: `issueStock` leía un
             // `it.warehouse` que nunca existía, así que toda venta consumía capas FIFO de
             // CUALQUIER bodega y su movimiento quedaba sin bodega (invisible en el kardex).
@@ -699,7 +723,7 @@ exports.createSale = async (req, res) => {
             appliedNow: aplicadoHoy[idx] || 0,
             // Compuesto: el compuesto no sale del inventario, salen sus componentes (vinculados).
             composite: esCompuesto(product),
-            stockMoved: stockMovido.has(idx) ? stockMovido.get(idx) : undefined,
+            stockMoved: item.applicationMaterialIds?.length ? 0 : stockMovido.has(idx) ? stockMovido.get(idx) : undefined,
             // El inventario de cada vinculado se mueve con la venta ya creada (más abajo).
             linkedItems: linkedReq[idx].map((l) => {
               const lp = linkedMap.get(l.product);
@@ -949,13 +973,14 @@ exports.createSale = async (req, res) => {
           createdBy: req.user._id,
         }], { session });
 
+        await require('../services/applicationBilling').claim(txSale, session);
         // SESIONES PREPAGADAS: lo pagado para citas futuras queda como saldo de sesiones.
         await require('../utils/sesionesPrepagadas').crearDesdeVenta({
           sale: txSale, items: txSaleItems, productMap: txProductMap, userId: req.user._id, session,
         });
 
         for (const it of txSaleItems) {
-          if (!it.treatment) continue;
+          if (!it.treatment || it.applicationPolicy?.mode === 'application') continue;
           try {
             const treatment = await Treatment.findOne({ _id: it.treatment, clinic: req.clinicId }).session(session);
             if (!treatment) continue;
@@ -972,6 +997,7 @@ exports.createSale = async (req, res) => {
         }
 
         for (const it of txSaleItems) {
+          if (it.applicationMaterialIds?.length) continue;
           const prod = txProductMap.get(String(it.product));
           if (prod && txIsUnlimited(prod)) continue;
           if (it.delivery === 'en_clinica') continue;
@@ -986,6 +1012,8 @@ exports.createSale = async (req, res) => {
             quantity: it.quantity,
             lot: it.lot || null,
             allowNegative: true,
+            unitCost: Number(prod.averageCost || prod.purchasePrice || 0),
+            sourceModel: 'Sale', sourceRef: txSale._id, date: saleDate,
           }, session);
           let itemCost = issue.totalCost;
           if (issue.shortfall > 0.00001) {
@@ -993,17 +1021,6 @@ exports.createSale = async (req, res) => {
           }
           it._cogs = itemCost;
           const cur = await kardex.currentStock({ clinicId: req.clinicId, product: it.product }, session);
-          const branchStock = await Product.updateOne(
-            { _id: it.product, 'stockByClinic.clinic': req.clinicId },
-            { $set: { 'stockByClinic.$.stock': cur.qty } }, { session }
-          );
-          if (!branchStock.matchedCount) await Product.updateOne({ _id: it.product },
-            { $push: { stockByClinic: { clinic: req.clinicId, stock: cur.qty } } }, { session });
-          await Product.updateOne(
-            { _id: it.product, clinic: req.clinicId },
-            { $set: { averageCost: cur.averageCost } },
-            { session }
-          );
           await InventoryMovement.create([{
             clinic: req.clinicId,
             product: it.product,
@@ -1535,6 +1552,9 @@ async function reverseSaleTx(session, { clinicId, saleId, userId, reversalDate, 
   });
   // SESIONES PREPAGADAS: se anulan con la venta, salvo que ya se usaran en otras citas.
   await require('../utils/sesionesPrepagadas').anularDeVenta({ saleId: sale._id, session });
+  if (await require('../models/CareApplication').exists({ sale: sale._id, status: 'confirmed' }).session(session)) {
+    throw Object.assign(new Error('La venta ya tiene una aplicación confirmada. Revisa la aplicación antes de anular el cobro.'), { status: 409 });
+  }
   // ÍTEMS DEL PACIENTE: lo que dejó guardado se anula (salvo que ya se le aplicara) y lo
   // que esta venta usó de compras anteriores vuelve a estar a su nombre.
   await require('../utils/itemsDelPaciente').anularDeVenta({ saleId: sale._id, session });
@@ -1550,7 +1570,9 @@ async function reverseSaleTx(session, { clinicId, saleId, userId, reversalDate, 
     await kardex.reverseIssue({ consumption: (mov.layerConsumption || []).map((c) => ({ layerId: c.layer, qty: c.qty })) }, session);
   }
 
+  await require('../services/applicationBilling').release(sale, session);
   for (const item of sale.items) {
+    if (item.applicationMaterialIds?.length) continue;
     if (item.category === 'servicio') continue;
     // Lo dejó en la clínica: nunca salió del inventario, no hay nada que devolver.
     if (item.delivery === 'en_clinica') continue;
@@ -1739,6 +1761,9 @@ async function reverseSaleTx(session, { clinicId, saleId, userId, reversalDate, 
   }
 
   sale.status = 'anulada';
+  for (const product of new Set(salidas.map((m) => String(m.product)))) {
+    await require('../utils/inventoryStock').syncProductStock(product, session);
+  }
   sale.balance = 0;
   await sale.save({ session });
   return { message: 'Venta anulada exitosamente' };

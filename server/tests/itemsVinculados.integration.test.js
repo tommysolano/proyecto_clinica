@@ -142,10 +142,10 @@ test('sin stock suficiente avisa pero deja cobrar', async () => {
   await Product.updateOne({ _id: suero._id }, { linkedItems: [{ product: vitC._id, quantity: 3 }, { product: zinc._id, quantity: 1 }] });
   const r = await cobrar({ items: [{ product: String(suero._id), quantity: 1 }] });
   assert.equal(r.statusCode, 201, JSON.stringify(r.payload));
-  assert.equal(await stock(vitC), 0);
+  assert.equal(await stock(vitC), -2, 'conserva el d?ficit para compensarlo con las pr?ximas entradas');
   assert.ok((r.payload.warnings || []).some((w) => /VITAMINA C/.test(w)), 'avisa del stock corto');
   const venta = await Sale.findById(r.payload._id);
-  assert.equal(venta.items[0].linkedItems.find((l) => String(l.product) === String(vitC._id)).stockMoved, 1, 'anota lo que de verdad bajó');
+  assert.equal(venta.items[0].linkedItems.find((l) => String(l.product) === String(vitC._id)).stockMoved, 3, 'anota lo que de verdad bajó');
 });
 
 test('lo comprado que NO se lleva no sale del inventario y queda a nombre del paciente', async () => {
@@ -166,7 +166,7 @@ test('aplicar desde el perfil saca del inventario lo que dejó guardado', async 
   const { vitC, patient, cobrar, clinicId, userId } = await escenario();
   await cobrar({ patient, items: [{ product: String(vitC._id), quantity: 3, delivery: 'en_clinica' }] });
   const [guardado] = await PatientItem.find({ patient });
-  const req = H.mockReq(clinicId, userId, { quantity: 2 }, {
+  const req = H.mockReq(clinicId, userId, { quantity: 2, warehouse: (await H.defaultWarehouse(clinicId))._id }, {
     params: { id: patient, itemId: String(guardado._id) }, role: 'enfermero',
   });
   req.user.clinics = [{ clinic: clinicId }]; // enfermería ve su sucursal
@@ -187,13 +187,13 @@ test('dejarlo en la clínica sin paciente se rechaza', async () => {
   assert.equal(await stock(vitC), 10);
 });
 
-test('«se lo aplica aquí» sale del inventario hoy y no deja nada guardado', async () => {
+test('«para aplicar aquí» queda pendiente hasta que enfermería confirme el uso', async () => {
   const { vitC, patient, cobrar } = await escenario();
   const r = await cobrar({ patient, items: [{ product: String(vitC._id), quantity: 2, delivery: 'aplicado' }] });
   assert.equal(r.statusCode, 201, JSON.stringify(r.payload));
-  assert.equal(await stock(vitC), 8);
-  assert.equal(await PatientItem.countDocuments({ patient }), 0);
-  assert.equal((await Sale.findById(r.payload._id)).items[0].delivery, 'aplicado');
+  assert.equal(await stock(vitC), 10);
+  assert.equal((await PatientItem.findOne({ patient })).remaining, 2);
+  assert.equal((await Sale.findById(r.payload._id)).items[0].delivery, 'en_clinica');
 });
 
 test('un COMPUESTO que lo deja en la clínica no mueve nada hoy; al aplicarlo salen sus componentes', async () => {
@@ -210,7 +210,7 @@ test('un COMPUESTO que lo deja en la clínica no mueve nada hoy; al aplicarlo sa
   assert.equal(guardado.mode, 'en_clinica');
 
   assert.equal(guardado.remaining, 2, 'se guarda como sus 2 ampollas');
-  const req = H.mockReq(clinicId, userId, { quantity: 2 }, { params: { id: patient, itemId: String(guardado._id) } });
+  const req = H.mockReq(clinicId, userId, { quantity: 2, warehouse: (await H.defaultWarehouse(clinicId))._id }, { params: { id: patient, itemId: String(guardado._id) } });
   const ap = await H.runController(patients.applyPatientItem, req);
   assert.equal(ap.statusCode, 200, JSON.stringify(ap.payload));
   assert.equal(await stock(frasco), 8, 'al aplicarlo salen sus componentes');
@@ -220,12 +220,12 @@ test('un COMPUESTO que lo deja en la clínica no mueve nada hoy; al aplicarlo sa
   assert.equal((await anular(r.payload._id)).statusCode, 409);
 });
 
-test('un COMPUESTO que se lleva o se aplica hoy saca sus componentes al cobrar', async () => {
+test('un COMPUESTO que se lleva saca sus componentes al cobrar', async () => {
   const { clinicId, patient, cobrar } = await escenario();
   const frasco = await H.makeProduct(clinicId, { name: 'DMSO PLUS 50ML', stock: 10, price: 30, averageCost: 3 });
   const chico = await H.makeProduct(clinicId, { name: 'DMSO PLUS 10ML', stock: 0, price: 10 });
   await Product.updateOne({ _id: chico._id }, { isComposite: true, composition: [{ product: frasco._id, quantity: 0.2 }] });
-  const r = await cobrar({ patient, items: [{ product: String(chico._id), quantity: 5, delivery: 'aplicado' }] });
+  const r = await cobrar({ patient, items: [{ product: String(chico._id), quantity: 5, delivery: 'llevado' }] });
   assert.equal(r.statusCode, 201, JSON.stringify(r.payload));
   assert.equal(await stock(frasco), 9);
 });

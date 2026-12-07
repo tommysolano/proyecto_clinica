@@ -545,7 +545,7 @@ test('22) la venta con faltante consume solo su bodega y conserva las existencia
   assert.equal(r.statusCode, 201, JSON.stringify(r.payload));
   assert.equal(await Sale.countDocuments({ clinic: clinicId }), 1);
   assert.equal((await kardex.currentStock({ clinicId, product: prod._id, warehouse: bodega._id })).qty, 10);
-  assert.equal((await kardex.currentStock({ clinicId, product: prod._id, warehouse: bodega2._id })).qty, 0);
+  assert.equal((await kardex.currentStock({ clinicId, product: prod._id, warehouse: bodega2._id })).qty, -3);
 });
 
 test('23) un COBRO posterior no reclasifica el centro de costo de la venta', async () => {

@@ -2590,7 +2590,8 @@ exports.endConsultation = async (req, res) => {
     // un tratamiento activo del paciente que los incluya, sumar avance.
     try {
       const Treatment = require('../models/Treatment');
-      const services = (appointment.services || []).map((s) => String(s.product));
+      const configured = new Set((await require('../models/Product').find({ _id: { $in: (appointment.services || []).map((s) => s.product) }, 'applicationConfig.mode': 'application' }).select('_id').lean()).map((p) => String(p._id)));
+      const services = (appointment.services || []).map((s) => String(s.product)).filter((pid) => !configured.has(pid));
       if (services.length && appointment.patient) {
         const treatments = await Treatment.find({
           clinic: appointment.clinic,
@@ -4278,7 +4279,8 @@ exports.markConfirmed = async (req, res) => {
 const advanceTreatmentsForAppointment = async (clinicId, apt) => {
   try {
     const Treatment = require('../models/Treatment');
-    const services = (apt.services || []).map((s) => String(s.product));
+    const configured = new Set((await require('../models/Product').find({ _id: { $in: (apt.services || []).map((s) => s.product) }, 'applicationConfig.mode': 'application' }).select('_id').lean()).map((p) => String(p._id)));
+    const services = (apt.services || []).map((s) => String(s.product)).filter((pid) => !configured.has(pid));
     if (!services.length || !apt.patient) return;
     const treatments = await Treatment.find({
       clinic: clinicId,

@@ -9,6 +9,8 @@ import { fmtDate, fmtDateTime, nowEcHHMM, todayEc } from '../utils/date';
 import TagEditor from '../components/TagEditor';
 import PendingAppointmentAdvances from '../components/PendingAppointmentAdvances';
 import NumericInput from '../components/NumericInput';
+import CareApplicationEditor from '../components/CareApplicationEditor';
+import CareApplicationHistory from '../components/CareApplicationHistory';
 import Cie10Select from '../components/Cie10Select';
 import Odontograma from '../components/Odontograma';
 // La ficha del rol odontología neurofocal usa SU propio odontograma: filas con
@@ -3285,7 +3287,7 @@ function SeguimientosTab({ patientId, appointmentId, comoTerapeuta = false, cita
       // muestra una fila vacía lista para escribir, y guardar sin usarla no debe
       // dejar un ítem fantasma en la historia clínica.
       const conNombre = (lista) => (lista || []).filter((it) => String(it.name || '').trim())
-        .map(({ _entryMode, ...it }) => it);
+        .map((item) => { const clean = { ...item }; delete clean._entryMode; return clean; });
       const payload = {
         ...form,
         recetaItems: conNombre(form.recetaItems),
@@ -3340,8 +3342,7 @@ function SeguimientosTab({ patientId, appointmentId, comoTerapeuta = false, cita
             for (const f of pendingFiles) {
               const fd = new FormData();
               fd.append('file', f);
-              // eslint-disable-next-line no-await-in-loop
-              await api.post(
+                await api.post(
                 `/clinical-records/${patientId}/follow-ups/${editandoId}/attachments`,
                 fd,
                 { headers: { 'Content-Type': 'multipart/form-data' } }
@@ -3379,6 +3380,7 @@ function SeguimientosTab({ patientId, appointmentId, comoTerapeuta = false, cita
       let updated = res.data;
       const newFu = (updated.followUps || []).slice(-1)[0];
       let fallaronAdjuntos = null;
+      let confirmarMateriales = false;
 
       /**
        * ENFERMERÍA: lo que acaba de registrar YA SE PUSO.
@@ -3395,10 +3397,15 @@ function SeguimientosTab({ patientId, appointmentId, comoTerapeuta = false, cita
        */
       if (esEnfermero && newFu) {
         const sueros = (newFu.recetaItems || []).filter((it) => it.isSerum);
-        for (const it of sueros) {
+        if (sueros.length) {
           try {
-            // eslint-disable-next-line no-await-in-loop
-            const r = await api.post(
+            const { data: options } = await api.get(`/clinical-records/${patientId}/follow-ups/${newFu._id}/receta/${sueros[0]._id}/application-options`);
+            confirmarMateriales = !!(options.services?.length || options.prepaid?.length);
+          } catch { confirmarMateriales = true; }
+        }
+        for (const it of confirmarMateriales ? [] : sueros) {
+          try {
+              const r = await api.post(
               `/clinical-records/${patientId}/follow-ups/${newFu._id}/receta/${it._id}/administer`,
               {
                 baseVolumeMl: it.serumBase?.volumeMl ?? null,
@@ -3427,8 +3434,7 @@ function SeguimientosTab({ patientId, appointmentId, comoTerapeuta = false, cita
           for (const f of pendingFiles) {
             const fd = new FormData();
             fd.append('file', f);
-            // eslint-disable-next-line no-await-in-loop
-            const r = await api.post(
+                  const r = await api.post(
               `/clinical-records/${patientId}/follow-ups/${newFu._id}/attachments`,
               fd,
               { headers: { 'Content-Type': 'multipart/form-data' } }
@@ -3457,6 +3463,10 @@ function SeguimientosTab({ patientId, appointmentId, comoTerapeuta = false, cita
        * finalizada", aunque detrás quedara otro profesional — el servidor
        * responde `nextTurn` justo para poder decir la verdad.
        */
+      if (confirmarMateriales) {
+        toast('Seguimiento guardado. Confirma cada aplicación con Administrar en la línea del suero, revisando la sesión y los materiales.', { duration: 10000, icon: '!' });
+        return;
+      }
       const siguiente = updated.nextTurn || res.data?.nextTurn;
       if (appointmentId) {
         const quien = siguiente?.user?.name || (siguiente?.kind === 'enfermeria' ? 'enfermería' : null);
@@ -4875,7 +4885,6 @@ function ArchivosTab({ patientId, appointmentId }) {
     for (const f of files) {
       const fd = new FormData();
       fd.append('file', f);
-      // eslint-disable-next-line no-await-in-loop
       await api.post(
         `/clinical-records/${patientId}/follow-ups/${fuId}/attachments`,
         fd,
@@ -5497,6 +5506,9 @@ const MOTIVOS_NO_APLICADO = [
 
 function SueroLinea({ item, patientId, followUpId, puedeAdministrar, onCambio }) {
   const [confirmar, setConfirmar] = useState(false);
+  const [application, setApplication] = useState(null);
+  const [operationId, setOperationId] = useState('');
+  const applicationPath = `/clinical-records/${patientId}/follow-ups/${followUpId}/receta/${item._id}`;
   const [nota, setNota] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -5535,6 +5547,8 @@ function SueroLinea({ item, patientId, followUpId, puedeAdministrar, onCambio })
    * (unas en la bolsa y otras inyectadas): el servidor lo llama dosis mixta.
    */
   const [modo, setModo] = useState('suero');
+  const puestas = dosis.filter((c) => Number(c.quantityApplied) > 0);
+  const viaConsumo = modo === 'directa' || (puestas.length > 0 && puestas.every((c) => c.via === 'directa')) ? 'directa' : 'suero';
 
   // «No se pudo aplicar»: el paciente vino pero no se le pudo poner.
   const [noPudo, setNoPudo] = useState(false);
@@ -5543,6 +5557,8 @@ function SueroLinea({ item, patientId, followUpId, puedeAdministrar, onCambio })
 
   const abrirConfirmacion = () => {
     // Se rearma cada vez: la dosis de ayer no puede venir marcada a medias.
+    setApplication(null);
+    setOperationId(crypto.randomUUID());
     setDosis(dosisInicial());
     setVolumen(item.serumBase?.volumeMl ?? '');
     setModo('suero');
@@ -5602,6 +5618,7 @@ function SueroLinea({ item, patientId, followUpId, puedeAdministrar, onCambio })
         `/clinical-records/${patientId}/follow-ups/${followUpId}/receta/${item._id}/administer`,
         {
           note: nota.trim(),
+          ...application, operationId,
           // Inyectado directamente no lleva bolsa: el servidor deja el cloruro vacío.
           ...(modo === 'directa' ? { via: 'directa' } : volumen ? { baseVolumeMl: Number(volumen) } : {}),
           // Solo se manda si el suero TIENE composición: sin ella el servidor
@@ -5699,7 +5716,7 @@ function SueroLinea({ item, patientId, followUpId, puedeAdministrar, onCambio })
             No se pudo aplicar
           </button>
         )}
-        {puedeAdministrar && puestos > 0 && (
+        {puedeAdministrar && puestos > 0 && !ultima?.careApplication && (
           <button
             type="button"
             onClick={deshacer}
@@ -5771,6 +5788,7 @@ function SueroLinea({ item, patientId, followUpId, puedeAdministrar, onCambio })
         </ul>
       )}
 
+      {puedeAdministrar && <CareApplicationHistory path={applicationPath} patientId={patientId} revision={puestos} onChange={onCambio} />}
       <Modal
         isOpen={noPudo}
         onClose={() => setNoPudo(false)}
@@ -5781,7 +5799,7 @@ function SueroLinea({ item, patientId, followUpId, puedeAdministrar, onCambio })
           <p className="text-sm text-slate-700 m-0">
             Queda registrado que hoy no se le pudo aplicar <b>{item.name}</b>. No se descuenta una
             dosis ({faltan} sigue{faltan === 1 ? '' : 'n'} pendiente{faltan === 1 ? '' : 's'}) ni sale
-            nada del inventario.
+            nada del inventario. Si ya se abrieron materiales, usa Administrar y marca preparación sin aplicar para registrar la merma.
           </p>
           <div>
             <p className="m-0 mb-1.5 text-xs font-medium text-slate-700">¿Por qué?</p>
@@ -5901,13 +5919,13 @@ function SueroLinea({ item, patientId, followUpId, puedeAdministrar, onCambio })
           {/* El cloruro que se pone hoy. Se puede corregir: si el médico recetó
               1000 ml y en la sala solo hay bolsas de 500, el parte tiene que
               decir 500, no repetir lo que estaba escrito. */}
-          {modo !== 'directa' && (
+          {viaConsumo !== 'directa' && (
           <label className="flex flex-wrap items-center gap-2 text-xs text-slate-700">
             <span className="font-medium">{item.serumBase?.name || SUERO_CLORURO_NOMBRE}</span>
             {/* El ancho lo pone el contenedor: `.input` ya trae `width:100%` y
                 ponerle una utilidad encima deja el campo a merced de la cascada. */}
             <span className="block w-32">
-            <select
+            {application?.applicationService ? <NumericInput aria-label="Volumen administrado en ml" className="input input-sm" min={0} value={volumen} onChange={(e) => setVolumen(e.target.value)} /> : <select
               value={volumen}
               onChange={(e) => setVolumen(e.target.value)}
               className="input input-sm cursor-pointer"
@@ -5916,7 +5934,7 @@ function SueroLinea({ item, patientId, followUpId, puedeAdministrar, onCambio })
               {SUERO_CLORURO_VOLUMENES.map((v) => (
                 <option key={v} value={v}>{v} ml</option>
               ))}
-            </select>
+            </select>}
             </span>
             {item.serumBase?.volumeMl && Number(volumen) !== item.serumBase.volumeMl && (
               <span className="text-amber-700">Se recetó {item.serumBase.volumeMl} ml</span>
@@ -6013,10 +6031,11 @@ function SueroLinea({ item, patientId, followUpId, puedeAdministrar, onCambio })
             </div>
           )}
 
+          {confirmar && <CareApplicationEditor key={operationId} path={applicationPath} components={dosis} via={viaConsumo} onChange={setApplication} />}
           {omitidas.length > 0 && (
             <p className="m-0 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
               Queda registrado que {omitidas.length === 1 ? 'no se aplicó' : 'no se aplicaron'}{' '}
-              {omitidas.map((c) => c.name).join(', ')}. Del inventario solo sale lo aplicado.
+              {omitidas.map((c) => c.name).join(', ')}. Revisa abajo los envases realmente consumidos, incluidos los desperdicios.
             </p>
           )}
 
@@ -6041,10 +6060,10 @@ function SueroLinea({ item, patientId, followUpId, puedeAdministrar, onCambio })
             <button
               type="button"
               onClick={registrar}
-              disabled={busy}
+              disabled={busy || application === null}
               className="px-4 py-2 rounded-lg bg-sky-600 text-white text-sm font-medium border-none cursor-pointer disabled:opacity-50"
             >
-              {busy ? 'Registrando…' : 'Sí, se administró'}
+              {busy ? 'Registrando…' : application?.wasteOnly ? 'Registrar preparación sin aplicar' : 'Sí, se administró'}
             </button>
           </div>
         </div>

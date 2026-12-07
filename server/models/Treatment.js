@@ -14,7 +14,7 @@ const treatmentItemSchema = new mongoose.Schema(
     // Ítems donde se registró el cumplimiento (citas/ventas)
     completionRefs: [
       {
-        type: { type: String, enum: ['appointment', 'sale'] },
+        type: { type: String, enum: ['appointment', 'sale', 'application'] },
         ref: { type: mongoose.Schema.Types.ObjectId },
         date: Date,
         _id: false,

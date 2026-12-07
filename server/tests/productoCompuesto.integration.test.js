@@ -68,11 +68,11 @@ test('se vende por lo que alcanzan sus componentes y al cobrarlo sale medio fras
   assert.equal((await Product.findById(frasco20._id)).stock, 28);
   assert.equal((await Product.findById(diez._id)).stock, 0);
 
-  // No alcanza (29-10-2026: no bloquea): 60 de 10 ml piden 30 frascos y hay 28 → avisa y saca los 28.
+  // 60 de 10 ml piden 30 frascos y hay 28: registra el faltante para la siguiente entrada.
   const corto = await vender(clinicId, userId, diez, 60);
   assert.equal(corto.statusCode, 201, JSON.stringify(corto.payload));
   assert.ok((corto.payload.warnings || []).some((w) => /ACIDO ALPHALIPOICO 20ML MOL/.test(w)));
-  assert.equal((await Product.findById(frasco20._id)).stock, 0);
+  assert.equal((await Product.findById(frasco20._id)).stock, -2);
 });
 
 test('la composición solo lleva productos con stock, sin anidar compuestos; un compuesto sí se puede dejar guardado', async () => {

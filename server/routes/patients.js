@@ -45,6 +45,10 @@ router.patch('/:id/scan-review', requireRole('admin', 'cajero', 'call_center'), 
 
 // Buscador de referidores (pacientes + personal) — usado al crear un paciente.
 router.get('/referral-options', requireRole('admin', 'cajero', 'call_center', 'marketing'), searchReferralCandidates);
+router.get('/balances', requireRole('admin', 'contabilidad', 'cajero'), require('../controllers/patientBalancesController').list);
+router.get('/application-charges', requireRole('admin', 'contabilidad', 'cajero'), require('../services/applicationBilling').list);
+router.get('/:id/application-charges', requireRole('admin', 'contabilidad', 'cajero'), require('../services/applicationBilling').list);
+router.get('/balances/warehouses', requireRole('admin', 'contabilidad', 'cajero', 'enfermero'), require('../controllers/patientBalancesController').warehouses);
 
 // Nota: la consulta de cédula/RUC al SRI vive en /api/lookup/tax-id/:id
 // (endpoint genérico, reutilizado por todos los formularios del sistema).
@@ -78,7 +82,8 @@ router.get('/:id/prepaid', requireRole('admin', 'cajero', 'contabilidad'), getPa
 // Lo que compró y dejó en la clínica (o se llevó) para aplicárselo: lo ven quien cobra y
 // enfermería, que es quien se lo pone. Aplicarlo sin cobro lo saca del inventario.
 router.get('/:id/items', requireRole('admin', 'cajero', 'contabilidad', 'enfermero'), getPatientItems);
-router.post('/:id/items/:itemId/aplicar', requireRole('admin', 'cajero', 'enfermero'), applyPatientItem);
+router.post('/:id/items/:itemId/aplicar', requireRole('admin', 'enfermero'), applyPatientItem);
+router.post('/:id/items/:itemId/entregar', requireRole('admin', 'cajero'), applyPatientItem);
 // Ceder a otro paciente (nov-2026): es plata del paciente, lo hace caja o administración.
 router.post('/:id/items/:itemId/ceder', requireRole('admin', 'cajero'), transferPatientItem);
 router.post('/:id/prepaid/:packageId/ceder', requireRole('admin', 'cajero'), transferPrepaid);

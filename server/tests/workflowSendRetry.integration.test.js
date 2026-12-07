@@ -98,6 +98,30 @@ test('un adjunto sin confirmar también se reintenta', async () => {
   assert.equal(enr.status, 'waiting');
 });
 
+test('caída momentánea de Meta (#131000) por Cloud API: se reintenta el mismo paso', async () => {
+  const clinic = await Clinic.create({ name: 'Principal' });
+  const patient = await Patient.create({ clinic: clinic._id, firstName: 'Alicia', lastName: 'H', phone: '0991234567' });
+  const wf = await flujoConEnvio(clinic._id);
+  messaging.send = async () => ({
+    ok: false, deliveryStatus: 'failed', errorCode: '131000', transient: true,
+    errorMessage: '(#131000) Something went wrong — enviado vía «Recepcion 4»',
+  });
+
+  const enr = await corre(clinic._id, wf, patient._id);
+  assert.equal(enr.status, 'waiting');
+  assert.equal(enr.currentNodeId, 'msg');
+});
+
+test('un error de Meta NO transitorio (#131047) no se reintenta', async () => {
+  const clinic = await Clinic.create({ name: 'Principal' });
+  const patient = await Patient.create({ clinic: clinic._id, firstName: 'Rosa', lastName: 'V', phone: '0991234567' });
+  const wf = await flujoConEnvio(clinic._id);
+  messaging.send = async () => ({ ok: false, errorCode: '131047', transient: false, errorMessage: 'Re-engagement' });
+
+  const enr = await corre(clinic._id, wf, patient._id);
+  assert.equal(enr.status, 'done');
+});
+
 test('un fallo DEFINITIVO (opt-out) no se reintenta: se registra y el flujo continúa', async () => {
   const clinic = await Clinic.create({ name: 'Principal' });
   const patient = await Patient.create({ clinic: clinic._id, firstName: 'Eva', lastName: 'Q', phone: '0991234567' });

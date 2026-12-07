@@ -131,6 +131,7 @@ const PhysicalCounts = pagina(() => import('./pages/accounting/PhysicalCounts'))
 const FixedAssets = pagina(() => import('./pages/accounting/FixedAssets'));
 const FinancialReports = pagina(() => import('./pages/accounting/FinancialReports'));
 const ManagementReports = pagina(() => import('./pages/accounting/ManagementReports'));
+const PatientBalances = pagina(() => import('./pages/PatientBalances'));
 const SriReports = pagina(() => import('./pages/accounting/SriReports'));
 const SriDeclarations = pagina(() => import('./pages/accounting/SriDeclarations'));
 const SriAnnexes = pagina(() => import('./pages/accounting/SriAnnexes'));
@@ -690,6 +691,7 @@ function AppRoutes() {
                 />
 
                 {/* Contabilidad */}
+                <Route path="/patient-balances" element={<RoleRoute roles={['admin', 'contabilidad', 'cajero']}><PatientBalances /></RoleRoute>} />
                 {[
                   ['dashboard', AccountingDashboard],
                   ['kardex', Kardex],
@@ -750,6 +752,7 @@ function AppRoutes() {
                   // Costos de venta por mes y categoría (como el de Contífico).
                   ['costos-venta', CostosVentaReport],
                   ['audit-logs', AuditLogs],
+                // eslint-disable-next-line no-unused-vars -- Comp se utiliza como componente JSX.
                 ].map(([path, Comp]) => (
                   <Route
                     key={path}

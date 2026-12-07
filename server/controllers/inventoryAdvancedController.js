@@ -1871,19 +1871,18 @@ exports.confirmCount = async (req, res) => {
       // `Product.stock` es el agregado global de apoyo (se mantiene coherente, pero NO decide por
       // bodega) y el costo promedio sale de las capas vivas de TODAS las bodegas tras el ajuste.
       if (productos.length) {
-        const deltaDe = new Map();
-        for (const { it, diff } of conDiferencia) deltaDe.set(String(it.product), kardex.round4((deltaDe.get(String(it.product)) || 0) + diff));
-        const filtroCat = require('../utils/catalogoEmpresa').filtroCatalogo(req.clinicId);
+        const summary = await InventoryLayer.aggregate([
+          { $match: { product: { $in: productos.map((id) => new mongoose.Types.ObjectId(id)) } } },
+          { $group: { _id: { product: '$product', clinic: '$clinic' }, qty: { $sum: '$qtyRemaining' }, value: { $sum: { $multiply: ['$qtyRemaining', '$unitCost'] } } } },
+        ]).session(session);
         await Product.bulkWrite(productos.map((pid) => {
-          const vivas = (capasDe.get(pid) || []).filter((l) => l.qtyRemaining > 0);
-          const qty = vivas.reduce((s, l) => kardex.round4(s + l.qtyRemaining), 0);
-          const value = vivas.reduce((s, l) => kardex.round2(s + l.qtyRemaining * l.unitCost), 0);
-          return {
-            updateOne: {
-              filter: { _id: pid, clinic: filtroCat },
-              update: { $inc: { stock: deltaDe.get(pid) || 0 }, $set: { averageCost: qty > 0 ? kardex.round4(value / qty) : 0 } },
-            },
-          };
+          const rows = summary.filter((r) => String(r._id.product) === pid);
+          const qty = rows.reduce((n, r) => n + r.qty, 0);
+          const value = rows.reduce((n, r) => n + r.value, 0);
+          return { updateOne: { filter: { _id: pid }, update: { $set: {
+            stock: kardex.round4(qty), averageCost: qty > 0 ? Math.max(0, kardex.round4(value / qty)) : 0,
+            stockByClinic: rows.map((r) => ({ clinic: r._id.clinic, stock: kardex.round4(r.qty) })),
+          } } } };
         }), { session });
       }
 

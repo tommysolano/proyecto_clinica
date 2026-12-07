@@ -31,6 +31,8 @@ export const SOURCE_ROUTES = {
   CreditCardBatch: { label: 'Lote de tarjeta' },
   EmployeeDeduction: { label: 'Deducción de empleado' },
   PhysicalCount: { label: 'Toma física de inventario' },
+  CareApplication: { label: 'Aplicación y consumo de materiales' },
+  PatientItem: { label: 'Entrega / uso de producto precancelado' },
   InventoryMovement: { label: 'Movimiento de inventario (traslado)' },
   JournalEntry: { label: 'Asiento (reversa)' },
 };

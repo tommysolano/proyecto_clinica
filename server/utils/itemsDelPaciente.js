@@ -4,12 +4,11 @@
  *
  * Regla de la clínica (20-10-2026): el inventario se descuenta AL COBRAR. La única
  * excepción es lo que el paciente compra y NO se lleva: queda a su nombre en la
- * clínica y sale del inventario cuando vuelve a aplicárselo (en el cobro del servicio
- * que lo usa, o con «Aplicar» desde su perfil). Así no se le cobra dos veces.
+ * clínica y sale del inventario al entregarlo o aplicarlo. No aparta existencias
+ * para nuevas ventas: conserva un derecho en unidades a nombre del paciente.
  *
- * Con stock corto NO se traba la caja (el stock local se iguala con Contífico cada
- * hora y a veces dice 0 teniendo): se descuenta lo que haya, el kardex valora el
- * faltante al costo promedio y se devuelve un aviso.
+ * Se permite cobrar con faltante, conservándolo como déficit trazable en las
+ * capas. Las próximas entradas lo compensan. No hay sincronización con Contífico.
  */
 const PatientItem = require('../models/PatientItem');
 const Product = require('../models/Product');
@@ -66,7 +65,7 @@ async function crearDesdeVenta({ sale, items, userId, session, productMap = null
   if (!sale.patient) return [];
   const llevados = items.filter((i) => i.delivery === 'llevado').map((i) => i.product);
   const comps = llevados.length ? await componentesVinculados(llevados, session) : new Set();
-  const elegidos = items.filter((i) => i.delivery === 'en_clinica' || (i.delivery === 'llevado' && comps.has(idDe(i.product))));
+  const elegidos = items.filter((i) => !i.applicationMaterialIds?.length).filter((i) => i.delivery === 'en_clinica' || (i.delivery === 'llevado' && comps.has(idDe(i.product))));
   // Lo dejado en la clínica se guarda en su unidad (las ampollas de un compuesto simple).
   const unidades = new Map();
   for (const i of elegidos) {
@@ -116,7 +115,7 @@ async function crearDesdeVenta({ sale, items, userId, session, productMap = null
  */
 async function consumir({
   patient, product, productName = '', quantity, mode, clinics = null, strict = false,
-  sale = null, saleNumber = '', detail = '', clinic = null, userId = null, userName = '', stockMoved = 0, session = null,
+  sale = null, saleNumber = '', detail = '', clinic = null, userId = null, userName = '', stockMoved = 0, application = null, session = null,
 }) {
   let falta = Number(quantity) || 0;
   const usados = [];
@@ -133,7 +132,7 @@ async function consumir({
       { _id: c._id, status: 'activo', remaining: { $gte: toma } },
       {
         $inc: { remaining: -toma },
-        $push: { uses: { at: new Date(), quantity: toma, sale, saleNumber, detail, clinic, by: userId, byName: userName, stockMoved: stockMoved ? toma : 0 } },
+        $push: { uses: { at: new Date(), quantity: toma, sale, saleNumber, detail, clinic, by: userId, byName: userName, stockMoved: stockMoved ? toma : 0, application } },
       },
       { new: true, session },
     );
@@ -150,37 +149,43 @@ async function consumir({
 
 /**
  * SALIDA DE INVENTARIO de un ítem que se usa (vinculado de una venta o aplicado a
- * mano): baja `Product.stock` (sin pasar de 0), consume capas FIFO del kardex (lo
+ * mano): actualiza el saldo completo, consume capas FIFO del kardex (lo
  * que falte se valora al costo promedio) y deja el movimiento. No traba por stock:
  * devuelve un `aviso`.
  */
 async function salidaDeInventario({
   clinicId, product, quantity, warehouse = null, costCenter = null, reason, reference = '',
-  sourceModel, sourceRef, movementDate = new Date(), userId, session,
+  sourceModel, sourceRef, movementDate = new Date(), userId, session, lot = null,
 }) {
   const qty = Number(quantity) || 0;
   if (qty <= 0 || esIlimitado(product)) return { stockMoved: 0, cost: 0, aviso: null };
   const fresco = await Product.findById(product._id).select('name stock averageCost purchasePrice').session(session);
-  const disponible = Math.max(0, Number(fresco?.stock || 0));
-  const toma = Math.min(qty, disponible);
-  if (toma > 0) await Product.updateOne({ _id: product._id }, { $inc: { stock: -toma } }, { session });
-  const aviso = toma < qty
+  await require('./inventoryStock').ensureOpeningStock(product._id, session);
+  let disponible = Math.max(0, (await kardex.currentStock({ clinicId, product: product._id, warehouse }, session)).qty);
+  if (lot) {
+    const layers = await require('../models/InventoryLayer').find({ product: product._id, lot,
+      ...(warehouse ? { warehouse } : { clinic: clinicId }) }).select('qtyRemaining').session(session).lean();
+    disponible = Math.max(0, layers.reduce((n, l) => n + l.qtyRemaining, 0));
+  }
+  const toma = qty;
+  const aviso = disponible < qty
     ? `«${fresco?.name || product.name}»: se usaron ${qty} y el inventario tenía ${disponible}. Revisa el stock de ese ítem.`
     : null;
   const issue = await kardex.issueStock({
-    clinicId, product: product._id, warehouse, quantity: qty, allowNegative: true,
+    clinicId, product: product._id, warehouse, quantity: qty, allowNegative: true, lot,
+    unitCost: Number(fresco?.averageCost || fresco?.purchasePrice || 0), sourceModel, sourceRef, date: movementDate,
   }, session);
   let cost = issue.totalCost;
   if (issue.shortfall > 0.00001) {
     cost = r2(cost + issue.shortfall * Number(fresco?.averageCost || fresco?.purchasePrice || 0));
   }
-  const cur = await kardex.currentStock({ clinicId, product: product._id }, session);
-  await Product.updateOne({ _id: product._id, clinic: require('./catalogoEmpresa').filtroCatalogo(clinicId) }, { $set: { averageCost: cur.averageCost } }, { session });
-  await InventoryMovement.create([{
+  const cur = await kardex.currentStock({ clinicId, product: product._id, warehouse }, session);
+  const [movement] = await InventoryMovement.create([{
     clinic: clinicId,
     product: product._id,
     type: 'salida',
     quantity: qty,
+    lot: lot || '',
     unitCost: qty > 0 ? +(cost / qty).toFixed(4) : 0,
     totalCost: cost,
     balanceAfter: cur.qty,
@@ -195,7 +200,11 @@ async function salidaDeInventario({
     sourceRef,
     createdBy: userId,
   }], { session });
-  return { stockMoved: toma, cost: r2(cost), aviso };
+  const layers = await require('../models/InventoryLayer').find({ _id: { $in: issue.consumption.map((c) => c.layerId) } })
+    .select('lot expiryDate').session(session).lean();
+  const trace = issue.consumption.map((c) => { const layer = layers.find((l) => idDe(l) === idDe(c.layerId));
+    return { layer: c.layerId, lot: layer?.lot || '', expiryDate: layer?.expiryDate || null, quantity: c.qty }; });
+  return { stockMoved: toma, cost: r2(cost), aviso, movement: movement._id, trace };
 }
 
 /**
@@ -204,7 +213,7 @@ async function salidaDeInventario({
  * fija × cantidad); y en ambos casos sus ítems vinculados automáticos. Devuelve
  * [{ product (doc), quantity }].
  */
-async function salidasAlAplicar(product, quantity, session = null) {
+async function salidasAlAplicar(product, quantity, session = null, { includeLinked = true } = {}) {
   const { tieneComposicion, lineasDe } = require('./composicion');
   const qty = Number(quantity) || 0;
   const pedidos = new Map();
@@ -215,7 +224,7 @@ async function salidasAlAplicar(product, quantity, session = null) {
   };
   if (tieneComposicion(product)) lineasDe(product).forEach((c) => sumar(c.product, Number(c.quantity) * qty));
   else sumar(product._id, qty);
-  if (!product.includedComponents?.enabled) {
+  if (includeLinked && !product.includedComponents?.enabled) {
     (product.linkedItems || []).forEach((l) => sumar(l.product, (Number(l.quantity) > 0 ? Number(l.quantity) : 1) * qty));
   }
   if (!pedidos.size) return [];
@@ -243,7 +252,7 @@ async function cederItem({ itemId, fromPatient, toPatient, toPatientName = '', q
     { _id: h._id, status: 'activo', remaining: { $gte: n } },
     {
       $inc: { remaining: -n },
-      $push: { uses: { at: new Date(), quantity: n, detail: `Cedido a ${toPatientName || 'otro paciente'}: ${String(reason).trim()}`, by: userId, byName: userName, stockMoved: 0 } },
+      $push: { uses: { at: new Date(), quantity: n, action: 'ceder', detail: `Cedido a ${toPatientName || 'otro paciente'}: ${String(reason).trim()}`, by: userId, byName: userName, stockMoved: 0 } },
     },
     { new: true, session },
   );
@@ -269,7 +278,9 @@ async function delPaciente(patientId, clinics = null, { soloConSaldo = true } = 
   const origen = [...new Set(filas.map((f) => idDe(f.transferredFrom?.patient)).filter(Boolean))];
   const nombres = new Map((origen.length ? await Patient.find({ _id: { $in: origen } }).select('firstName lastName').lean() : [])
     .map((x) => [String(x._id), [x.firstName, x.lastName].filter(Boolean).join(' ')]));
+  const applicationProducts = await require('./applicationConfig').applicationProducts(filas.map((f) => f.product), clinics || [...new Set(filas.map((f) => f.clinic))]);
   return filas.map((f) => ({
+    requiresApplication: applicationProducts.has(idDe(f.product)),
     cedidoPor: f.transferredFrom?.patient ? nombres.get(idDe(f.transferredFrom.patient)) || 'otro paciente' : null,
     _id: f._id,
     product: f.product,
@@ -283,7 +294,7 @@ async function delPaciente(patientId, clinics = null, { soloConSaldo = true } = 
     date: f.date,
     clinic: f.clinic,
     uses: (f.uses || []).map((u) => ({
-      at: u.at, quantity: u.quantity, saleNumber: u.saleNumber, detail: u.detail, byName: u.byName,
+      at: u.at, quantity: u.quantity, saleNumber: u.saleNumber, detail: u.detail, byName: u.byName, action: u.action, warehouse: u.warehouse, application: u.application, voidedAt: u.voidedAt,
     })),
   }));
 }
@@ -297,7 +308,7 @@ async function anularDeVenta({ saleId, session }) {
   const sid = idDe(saleId);
   const propios = await PatientItem.find({ sale: sid, status: 'activo' }).session(session);
   for (const p of propios) {
-    const ajeno = (p.uses || []).find((u) => !u.sale || idDe(u.sale) !== sid);
+    const ajeno = (p.uses || []).find((u) => !u.voidedAt && (!u.sale || idDe(u.sale) !== sid));
     if (ajeno) {
       const donde = ajeno.sale
         ? `en la venta ${ajeno.saleNumber || ''}`.trim()

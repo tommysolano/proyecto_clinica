@@ -35,6 +35,12 @@ const useSchema = new mongoose.Schema(
     // Inventario que movió ESTE uso (solo 'en_clinica' aplicado a mano): para que
     // anular la venta de origen sepa que ya salió de la percha.
     stockMoved: { type: Number, default: 0 },
+    action: { type: String, enum: ['aplicar', 'entregar', 'ceder'], default: 'aplicar' },
+    warehouse: { type: mongoose.Schema.Types.ObjectId, ref: 'Warehouse', default: null },
+    journalEntry: { type: mongoose.Schema.Types.ObjectId, ref: 'JournalEntry', default: null },
+    operationId: { type: String, default: null },
+    application: { type: mongoose.Schema.Types.ObjectId, ref: 'CareApplication', default: null },
+    voidedAt: { type: Date, default: null },
   },
   { _id: true }
 );

@@ -113,6 +113,19 @@ router.post(
   requireRole('admin', 'doctor', 'enfermero'),
   administerSerum
 );
+router.get('/:patientId/follow-ups/:followUpId/receta/:itemId/application-options', requireRole('admin', 'doctor', 'enfermero'), async (req, res) => {
+  try { res.json(await require('../services/careApplications').options(req)); }
+  catch (e) { res.status(e.status || 500).json({ message: e.status ? e.message : 'No se pudo preparar la aplicación.' }); }
+});
+router.get('/:patientId/follow-ups/:followUpId/receta/:itemId/applications', requireRole('admin', 'doctor', 'enfermero'), async (req, res) => {
+  try { res.json(await require('../services/careApplications').history(req)); }
+  catch (e) { res.status(e.status || 500).json({ message: e.status ? e.message : 'No se pudo cargar la trazabilidad.' }); }
+});
+router.post('/:patientId/follow-ups/:followUpId/receta/:itemId/applications/:applicationId/correct', requireRole('admin', 'doctor', 'enfermero'), async (req, res) => {
+  try { const app = await require('../services/careApplications').correct(req, req.params.applicationId);
+    res.json({ application: app._id, status: app.status }); }
+  catch (e) { res.status(e.status || 500).json({ message: e.status ? e.message : 'No se pudo corregir la aplicación.' }); }
+});
 router.delete(
   '/:patientId/follow-ups/:followUpId/receta/:itemId/administer',
   requireRole('admin', 'doctor', 'enfermero'),

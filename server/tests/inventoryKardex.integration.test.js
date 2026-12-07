@@ -49,7 +49,6 @@ async function entrada(clinicId, userId, { product, warehouse, qty, cost, date }
     date, sourceModel: 'PurchaseInvoice', sourceRef: product._id, userId,
   });
   const cur = await kardex.currentStock({ clinicId, product: product._id, warehouse: warehouse._id });
-  await Product.updateOne({ _id: product._id }, { $inc: { stock: qty } });
   return InventoryMovement.create({
     clinic: clinicId, product: product._id, type: 'entrada', warehouse: warehouse._id,
     quantity: qty, unitCost: cost, totalCost: +(qty * cost).toFixed(2), balanceAfter: cur.qty,
@@ -64,7 +63,6 @@ async function salida(clinicId, userId, { product, warehouse, qty, date }) {
     clinicId, product: product._id, warehouse: warehouse._id, quantity: qty,
   });
   const cur = await kardex.currentStock({ clinicId, product: product._id, warehouse: warehouse._id });
-  await Product.updateOne({ _id: product._id }, { $inc: { stock: -qty } });
   return InventoryMovement.create({
     clinic: clinicId, product: product._id, type: 'salida', warehouse: warehouse._id,
     quantity: qty, unitCost: +(issue.totalCost / qty).toFixed(4), totalCost: issue.totalCost,

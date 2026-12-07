@@ -232,6 +232,9 @@ function sendFailureInfo(result, channel = 'whatsapp') {
 function sendFail(result, channel = 'whatsapp') {
   const info = sendFailureInfo(result, channel);
   if (!info) return null;
+  // Caída momentánea de Meta (#2, #131000…) que persistió tras los reintentos
+  // inmediatos de whatsappCloud: el código numérico no basta para saberlo.
+  if (result?.transient) return { info, code: 'meta_transient' };
   return { info, code: String(result?.reason || result?.errorCode || '') };
 }
 
@@ -256,6 +259,10 @@ const RETRYABLE_SEND_CODES = new Set([
   'qr_send_failed',
   'qr_send_unconfirmed',
   'qr_media_unconfirmed',
+  // Cloud API: Meta respondió «Service temporarily unavailable» / «Something went
+  // wrong» y siguió así tras los reintentos inmediatos. Meta NO aceptó el mensaje
+  // (no hay wamid), así que reintentar no duplica.
+  'meta_transient',
 ]);
 const SEND_RETRY_MS = 5 * 60 * 1000; // reintento cada 5 min…
 const SEND_RETRY_MAX = 36; // …hasta ~3 horas; después, fallo definitivo y el flujo sigue

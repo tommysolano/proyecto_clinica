@@ -143,6 +143,8 @@ export default function Kardex() {
             <option value="">Todos</option>
             <option value="PurchaseInvoice">Compra</option>
             <option value="Sale">Venta</option>
+            <option value="CareApplication">Aplicación y consumo de materiales</option>
+            <option value="PatientItem">Entrega / uso de precancelado</option>
             <option value="PhysicalCount">Toma física</option>
             <option value="InventoryMovement">Traslado</option>
           </select>

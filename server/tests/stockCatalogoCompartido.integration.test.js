@@ -15,9 +15,17 @@ test.before(async () => { await H.startDb(); });
 test.after(async () => { await H.stopDb(); });
 test.beforeEach(async () => { await H.resetDb(); });
 
+async function compartir(...ids) {
+  const Company = require('../models/Company');
+  const company = await Company.findOne({ isDefault: true }) || await Company.create({ name: 'Empresa de pruebas', isDefault: true });
+  for (const _id of ids) await require('../models/Clinic').collection.updateOne({ _id }, { $set: { name: 'Sucursal de prueba', company: company._id, active: true } }, { upsert: true });
+  await require('../utils/companies').refreshCompanyCache();
+}
+
 test('se vende desde otra sucursal un producto del catálogo compartido, y anular devuelve el stock', async () => {
   const { clinicId: duena } = await H.seedClinic();      // sucursal donde se creó el catálogo
-  const { clinicId: activa, userId } = await H.seedClinic(); // sucursal desde la que se cobra
+  const { clinicId: activa, userId } = await H.seedClinic();
+  await compartir(duena, activa); // sucursal desde la que se cobra
   const jarabe = await H.makeProduct(duena, { name: 'DETOX NUTRI 500ML JARABE', category: 'insumo', stock: 49, price: 20 });
 
   const r = await H.runController(sales.createSale, H.mockReq(activa, userId, {
@@ -43,6 +51,7 @@ test('se vende desde otra sucursal un producto del catálogo compartido, y anula
 test('cobra un servicio de otra sucursal aunque falte su cuenta de ingreso personalizada', async () => {
   const { clinicId: duena } = await H.seedClinic();
   const { clinicId: activa, userId } = await H.seedClinic();
+  await compartir(duena, activa);
   const ChartOfAccount = require('../models/ChartOfAccount');
   const InventoryCategory = require('../models/InventoryCategory');
   const JournalEntry = require('../models/JournalEntry');
@@ -80,6 +89,7 @@ test('cobra un servicio de otra sucursal aunque falte su cuenta de ingreso perso
 
   // Otra sucursal puede empezar sin plan propio: también necesita los padres de la cuenta.
   const { clinicId: sinPlan, userId: userSinPlan } = await H.seedClinic();
+  await compartir(sinPlan);
   await ChartOfAccount.deleteMany({ clinic: sinPlan });
   const segunda = await H.runController(sales.createSale, H.mockReq(sinPlan, userSinPlan, {
     items: [{ product: String(servicio._id), quantity: 1, unitPrice: 48.80 }],
@@ -96,14 +106,15 @@ test('cobra un servicio de otra sucursal aunque falte su cuenta de ingreso perso
 test('sin stock suficiente se vende igual (29-10-2026): avisa, descuenta lo que hay y anular devuelve eso', async () => {
   const { clinicId: duena } = await H.seedClinic();
   const { clinicId: activa, userId } = await H.seedClinic();
+  await compartir(duena, activa);
   const jarabe = await H.makeProduct(duena, { name: 'Jarabe', category: 'insumo', stock: 1, price: 20 });
   const r = await H.runController(sales.createSale, H.mockReq(activa, userId, {
     items: [{ product: String(jarabe._id), quantity: 2, unitPrice: 20 }],
     paymentMethod: 'efectivo',
   }));
   assert.equal(r.statusCode, 201, JSON.stringify(r.payload));
-  assert.ok((r.payload.warnings || []).some((w) => /Jarabe.*se vendieron 2 y el inventario tenía 1/.test(w)));
-  assert.equal((await Product.findById(jarabe._id)).stock, 0, 'nunca queda negativo');
+  assert.ok((r.payload.warnings || []).some((w) => /Jarabe.*se vendieron 2 y el inventario tenía 0/.test(w)));
+  assert.equal((await Product.findById(jarabe._id)).stock, -1, 'registra el déficit sin perder el saldo de la otra sucursal');
 
   const anular = await H.runController(sales.cancelSale, H.mockReq(activa, userId, {}, { params: { id: String(r.payload._id) } }));
   assert.ok(anular.statusCode < 400, JSON.stringify(anular.payload));

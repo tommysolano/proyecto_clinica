@@ -27,7 +27,7 @@
 const CAPS = {
   admin: ['*'],
   contabilidad: [
-    'inventory.view', 'inventory.costs', 'inventory.export',
+    'inventory.view', 'inventory.costs', 'inventory.export', 'inventory.modify',
     'count.start', 'count.edit', 'count.confirm',
     'warehouse.view', 'warehouse.manage',
     'sales.report', 'sales.export', 'sales.presets',

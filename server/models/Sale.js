@@ -38,7 +38,7 @@ const saleItemSchema = new mongoose.Schema({
   productCode: String,
   productName: String,
   category: String,
-  quantity: { type: Number, required: true, min: 1 },
+  quantity: { type: Number, required: true, min: 0.000001 },
   unitPrice: { type: Number, required: true },
   taxRate: { type: Number, default: 15 },
   taxCodeSri: { type: String, default: '4' },
@@ -65,6 +65,9 @@ const saleItemSchema = new mongoose.Schema({
   // SESIONES PREPAGADAS (oct-2026): este servicio se pagó para citas futuras y dejó
   // un paquete de sesiones del paciente (ver models/PrepaidService).
   prepaid: { type: Boolean, default: false },
+  applicationPolicy: { type: mongoose.Schema.Types.Mixed, default: null },
+  applicationIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'CareApplication' }],
+  applicationMaterialIds: { type: [mongoose.Schema.Types.Mixed], default: [] },
   // «Lo deja en la clínica» con una PARTE aplicada hoy (nov-2026): cuántas unidades guardables
   // (las del producto, o sus ampollas si es un compuesto de un solo componente) se aplicaron.
   appliedNow: { type: Number, default: 0 },
@@ -130,6 +133,7 @@ const salePaymentSchema = new mongoose.Schema(
 
 const saleSchema = new mongoose.Schema(
   {
+    applicationRevision: { type: Number, default: 0 },
     clinic: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Clinic',

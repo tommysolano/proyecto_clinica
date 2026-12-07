@@ -13,6 +13,7 @@ import SearchableSelect from '../components/SearchableSelect';
 import ProductSelect from '../components/ProductSelect';
 import ProductFormModal from '../components/ProductFormModal';
 import TransferStockModal from '../components/TransferStockModal';
+import InventoryConsistencyPanel from '../components/InventoryConsistencyPanel';
 import {
   HiOutlinePlus, HiOutlinePencil, HiOutlineTrash,
   HiOutlineMagnifyingGlass, HiOutlineArrowDown, HiOutlineArrowUp,
@@ -184,7 +185,7 @@ export default function Inventory() {
       await api.post('/inventory', {
         ...movementForm,
         warehouse: movementForm.warehouse || null,
-        quantity: parseInt(movementForm.quantity),
+        quantity: Number(String(movementForm.quantity).replace(',', '.')),
       });
       toast.success('Movimiento registrado');
       setMovementModal(false);
@@ -231,6 +232,7 @@ export default function Inventory() {
           </>
         )}
       </PageHeader>
+      {canWrite && <InventoryConsistencyPanel onUpdated={fetchProducts} />}
 
       {/* Tabs */}
       <div className="flex gap-1 bg-emerald-50 rounded-xl p-1 w-fit">
@@ -600,7 +602,7 @@ export default function Inventory() {
             </div>
             <div>
               <label className="block text-sm font-medium text-slate-700 mb-1.5">Cantidad *</label>
-              <NumericInput min="1" value={movementForm.quantity} onChange={(e) => setMovementForm({...movementForm, quantity: e.target.value})} required className="w-full px-4 py-2.5 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 bg-slate-50/50" />
+              <NumericInput min={movementForm.type === 'ajuste' ? '0' : '0.0001'} value={movementForm.quantity} onChange={(e) => setMovementForm({...movementForm, quantity: e.target.value})} required className="w-full px-4 py-2.5 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 bg-slate-50/50" />
             </div>
           </div>
           {movementForm.type === 'ajuste' && (

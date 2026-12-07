@@ -12,6 +12,8 @@ const {
 const { auth, requireClinic, requireRole } = require('../middleware/auth');
 
 router.use(auth, requireClinic);
+router.get('/consistency', requireRole('admin', 'contabilidad'), require('../controllers/inventoryConsistencyController').list);
+router.post('/consistency/recalculate', requireRole('admin', 'contabilidad'), require('../utils/permissions').requireCap('inventory.modify'), require('../controllers/inventoryConsistencyController').recalculate);
 
 // Lectura de catálogo: necesaria para múltiples roles (marketing, doctor,
 // call_center, enfermero), por ej. para filtros, agenda, tratamientos y

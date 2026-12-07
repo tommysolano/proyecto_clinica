@@ -278,13 +278,14 @@ exports.getSueroComponentes = async (req, res) => {
       $and: [
         {
           $or: [
+            { 'supplyProfile.kind': 'component' },
             { inventoryCategory: { $in: [...grupoDeCategoria.keys()] } },
             { categoria: { $regex: 'ampoll|mol[eé]cul', $options: 'i' } },
           ],
         },
       ],
     })
-      .select('code name stock unlimited clinic inventoryCategory categoria')
+      .select('code name stock unlimited clinic inventoryCategory categoria supplyProfile')
       .sort({ name: 1 })
       .lean();
 
@@ -295,7 +296,7 @@ exports.getSueroComponentes = async (req, res) => {
       const code = String(p.code || '').trim();
       if (!code) return;
       const grupo =
-        grupoDeCategoria.get(String(p.inventoryCategory || '')) || GRUPO_SUERO(p.categoria) || 'ampolla';
+        grupoDeCategoria.get(String(p.inventoryCategory || '')) || GRUPO_SUERO(p.categoria) || (p.supplyProfile?.kind === 'component' ? 'otro' : 'ampolla');
       const previo = porCodigo.get(code);
       if (previo && String(previo.clinic) === String(req.clinicId)) return;
       porCodigo.set(code, {
@@ -470,6 +471,7 @@ exports.createProduct = async (req, res) => {
     saneaVinculados(req.body);
     await saneaPaquete(req.body);
     await validateIncludedComponents(req.clinicId, req.body);
+    await require('../utils/applicationConfig').validate(req.clinicId, req.body);
     await require('../utils/composicion').saneaComposicion(req.body);
     // Valida/resuelve la categoría contable de inventario (obligatoria para insumos).
     await applyInventoryCategory(req.clinicId, req.body, { enforce: true });
@@ -494,7 +496,7 @@ exports.previewNextCode = async (req, res) => {
 exports.updateProduct = async (req, res) => {
   try {
     // Catálogo compartido: editable desde cualquier sucursal.
-    const existing = await Product.findOne({ _id: req.params.id });
+    const existing = await Product.findOne({ _id: req.params.id, clinic: require('../utils/catalogoEmpresa').filtroCatalogo(req.clinicId) });
     if (!existing) return res.status(404).json({ message: 'Producto no encontrado' });
     // EL STOCK NO SE EDITA DESDE LA FICHA DEL PRODUCTO. Lo fijan las compras, las ventas, los
     // movimientos de inventario y las tomas físicas: un PUT de la ficha pisaba ese saldo (y con
@@ -511,6 +513,7 @@ exports.updateProduct = async (req, res) => {
       req.body.packageSessions = tmp.packageSessions;
     }
     await validateIncludedComponents(req.clinicId, req.body);
+    await require('../utils/applicationConfig').validate(req.clinicId, req.body, existing);
     await require('../utils/composicion').saneaComposicion(req.body, existing._id);
     // Valida/resuelve la categoría contable si se envía; NO bloquea la edición de
     // productos legacy sin categoría (enforce:false) para no romper flujos existentes.
@@ -599,15 +602,7 @@ exports.getMovements = async (req, res) => {
  * stock global desde las capas. Idempotente: solo actúa cuando no hay capas.
  */
 async function reconcileOpeningLayer(clinicId, product, userId, session) {
-  const cur = await kardex.currentStock({ clinicId, product: product._id }, session);
-  if (cur.qty <= 0 && Number(product.stock) > 0) {
-    await kardex.receiveStock({
-      clinicId, product: product._id, warehouse: null,
-      quantity: Number(product.stock),
-      unitCost: Number(product.averageCost || product.purchasePrice || 0),
-      date: new Date('2000-01-01'), sourceModel: 'Opening', userId,
-    }, session);
-  }
+  await require('../utils/inventoryStock').ensureOpeningStock(product._id, session);
 }
 
 /**
@@ -620,12 +615,13 @@ exports.createMovement = async (req, res) => {
   try {
     const { product: productId, type, quantity, reason, reference, warehouse, unitCost } = req.body;
     const qty = Number(quantity);
-    if (!qty || qty <= 0) return res.status(400).json({ message: 'Cantidad inválida' });
+    if (!Number.isFinite(qty) || qty < 0 || (type !== 'ajuste' && qty === 0)) return res.status(400).json({ message: 'Cantidad inválida' });
     if (!['entrada', 'salida', 'ajuste'].includes(type)) return res.status(400).json({ message: 'Tipo inválido' });
     const wh = warehouse || null;
     // Una bodega INACTIVA no admite movimientos nuevos (nov-2026, como en Contífico).
     if (wh) {
-      const bodega = await require('../models/Warehouse').findById(wh).select('name active').lean();
+      const bodega = await require('../models/Warehouse').findOne({ _id: wh,
+        clinic: require('../utils/catalogoEmpresa').filtroCatalogo(req.clinicId) }).select('name active').lean();
       if (!bodega) return res.status(400).json({ message: 'La bodega seleccionada no existe' });
       if (bodega.active === false) return res.status(400).json({ message: `La bodega "${bodega.name}" está inactiva: no se pueden registrar movimientos en ella.` });
     }
@@ -640,6 +636,7 @@ exports.createMovement = async (req, res) => {
       const layerConsumption = [];
       let movUnitCost = Number(unitCost) || Number(product.averageCost || product.purchasePrice || 0);
       let movTotalCost = 0;
+      let movementQuantity = qty;
 
       if (type === 'entrada') {
         await kardex.receiveStock({
@@ -651,14 +648,15 @@ exports.createMovement = async (req, res) => {
       } else if (type === 'salida') {
         const issue = await kardex.issueStock({
           clinicId: req.clinicId, product: product._id, warehouse: wh,
-          quantity: qty, allowNegative: false,
+          quantity: qty, allowNegative: false, unassignedOnly: !wh,
         }, session);
         movTotalCost = issue.totalCost;
         movUnitCost = qty > 0 ? kardex.round4(issue.totalCost / qty) : 0;
         for (const c of issue.consumption) layerConsumption.push({ layer: c.layerId, qty: c.qty, unitCost: c.unitCost });
       } else { // ajuste: fija el stock de la bodega (o "sin bodega") al valor indicado
-        const curWh = await kardex.currentStock({ clinicId: req.clinicId, product: product._id, warehouse: wh }, session);
+        const curWh = await kardex.currentStock({ clinicId: req.clinicId, product: product._id, warehouse: wh, unassignedOnly: !wh }, session);
         const delta = kardex.round4(qty - curWh.qty);
+        movementQuantity = delta;
         if (delta > 0) {
           await kardex.receiveStock({
             clinicId: req.clinicId, product: product._id, warehouse: wh,
@@ -669,7 +667,7 @@ exports.createMovement = async (req, res) => {
         } else if (delta < 0) {
           const issue = await kardex.issueStock({
             clinicId: req.clinicId, product: product._id, warehouse: wh,
-            quantity: -delta, allowNegative: false,
+            quantity: -delta, allowNegative: false, unassignedOnly: !wh,
           }, session);
           movTotalCost = issue.totalCost;
           for (const c of issue.consumption) layerConsumption.push({ layer: c.layerId, qty: c.qty, unitCost: c.unitCost });
@@ -677,20 +675,18 @@ exports.createMovement = async (req, res) => {
       }
 
       // El stock global y el costo promedio pasan a ser caché de las capas vivas.
-      const cur = await kardex.currentStock({ clinicId: req.clinicId, product: product._id }, session);
-      product.stock = cur.qty;
-      product.averageCost = cur.averageCost;
-      await product.save({ session });
+      const cur = await kardex.currentStock({ clinicId: req.clinicId, product: product._id, warehouse: wh, unassignedOnly: !wh }, session);
+      await require('../utils/inventoryStock').syncProductStock(product._id, session);
 
       const [movement] = await InventoryMovement.create([{
         clinic: req.clinicId,
         product: productId,
         type,
         warehouse: wh,
-        quantity: qty,
+        quantity: movementQuantity,
         unitCost: movUnitCost,
         totalCost: movTotalCost,
-        balanceAfter: product.stock,
+        balanceAfter: cur.qty,
         layerConsumption,
         reason,
         reference,
