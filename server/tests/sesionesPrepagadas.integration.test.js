@@ -178,6 +178,32 @@ test('vendido desde Ventas (sin cita): las sesiones quedan todas para después',
   assert.deepEqual(usos(await leerCita(s, c)), ['1 de 3']);
 });
 
+test('compra desde una cita: un servicio distinto queda completo para citas futuras', async () => {
+  const s = await seed();
+  const cita = await s.nuevaCita();
+  const revision = await H.makeProduct(s.clinicId, {
+    name: 'Revisión de exámenes', category: 'servicio', unlimited: true, salePrice: 8,
+    taxCategory: 'IVA_0', taxRate: 0,
+  });
+  const v = await cobrar(s, cita, [{ product: String(revision._id), quantity: 1, prepaid: true }]);
+  assert.equal(v.statusCode, 201, JSON.stringify(v.payload));
+  assert.equal(v.payload.items[0].prepaid, true);
+  const paquete = await PrepaidService.findOne({ sale: v.payload._id });
+  assert.ok(paquete, 'la compra enlazada a una cita también debe guardar sesiones');
+  assert.equal(String(paquete.patient), String(s.patient._id));
+  assert.equal(String(paquete.product), String(revision._id));
+  assert.equal(paquete.quantity, 1);
+  assert.equal(paquete.uses.length, 0, 'el servicio no se realiza en la cita de origen');
+
+  const svc = await AppointmentServiceItem.create({
+    clinic: s.clinicId, name: revision.name, slug: AppointmentServiceItem.slugify(revision.name), product: revision._id,
+  });
+  const futura = await s.nuevaCita({ serviceItem: svc._id, serviceName: revision.name, startTime: '12:00' });
+  assert.equal((await leerCita(s, futura)).payload.prepago.todo, true);
+  await asistio(s, futura);
+  assert.deepEqual(usos(await leerCita(s, futura)), ['1 de 1']);
+});
+
 test('anular la venta: no se deja si ya se usaron sesiones en otras citas', async () => {
   const s = await seed();
   const c1 = await s.nuevaCita();

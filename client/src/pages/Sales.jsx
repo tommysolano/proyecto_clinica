@@ -842,7 +842,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
    */
   const usoEnCita = useMemo(() => {
     const m = new Map();
-    if (!citaPorCobrar || modoReceta) return m;
+    if (!citaPorCobrar) return m;
     const sumar = (si) => {
       const id = si?.product?._id || si?.product;
       if (id) m.set(String(id), (m.get(String(id)) || 0) + 1);
@@ -853,7 +853,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
       if (!tipoSinCobro(citaPorCobrar, extra.serviceItem)) sumar(extra.serviceItem);
     }
     return m;
-  }, [citaPorCobrar, modoReceta]);
+  }, [citaPorCobrar]);
   const prepagoPorDefecto = (productId, qty) => {
     if (!citaPorCobrar || modoReceta) return false;
     return Number(qty) > (usoEnCita.get(String(productId)) || 0);
@@ -2358,7 +2358,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
                               </span>
                             );
                           })()}
-                          {esServicioLinea(item) && (!citaPorCobrar || !modoReceta)
+                          {esServicioLinea(item)
                             && !(products.find((p) => String(p._id) === String(item.product))?.packageSessions || []).length && (
                             <label className={`mt-1 flex items-start gap-1.5 text-[11px] ${pacienteVenta ? 'text-indigo-700 cursor-pointer' : 'text-slate-400 cursor-not-allowed'}`}
                               title={pacienteVenta ? '' : 'Elige al paciente en el buscador de cliente para dejarle sesiones a su favor'}>
@@ -2375,7 +2375,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
                               />
                               <span>
                                 Para citas futuras
-                                {item.prepaid && (citaPorCobrar && !modoReceta
+                                {item.prepaid && (citaPorCobrar
                                   ? (sesionesFuturas(item) > 0
                                     ? ` · ${usoEnCita.get(String(item.product)) ? `esta cita es 1 de ${item.quantity}, ` : ''}quedan ${sesionesFuturas(item)} a su favor`
                                     : ' · sube la cantidad: hoy se usa la que hay')
