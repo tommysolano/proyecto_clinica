@@ -37,7 +37,7 @@ test('compra + venta: el kardex enlaza factura y asiento (con el costo de venta)
   // ── Compra 10 @ 40 → entrada al inventario + asiento de compra ────────────────────────
   const pr = ok(await H.runController(purchase.create, H.mockReq(clinicId, userId, {
     supplier: sup._id, fechaEmision: H.docDate(), serie: '001-001-000000501',
-    items: [{ description: 'Insumo X', product: prod._id, quantity: 10, unitPrice: 40, ivaRate: 15, subtotal: 400 }],
+    items: [{ warehouse: (await H.defaultWarehouse(clinicId))._id, description: 'Insumo X', product: prod._id, quantity: 10, unitPrice: 40, ivaRate: 15, subtotal: 400 }],
   })), 201);
   const purchaseId = pr._id;
 

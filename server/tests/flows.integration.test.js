@@ -31,7 +31,7 @@ test('FLUJO 1 — Venta de contado (efectivo) con producto: stock, kardex, COGS 
   const sup = await H.makeSupplier(clinicId);
   await H.runController(purchase.create, H.mockReq(clinicId, userId, {
     supplier: sup._id, fechaEmision: new Date(),
-    items: [{ description: 'Insumo', product: prod._id, quantity: 10, unitPrice: 40, ivaRate: 15, subtotal: 400 }],
+    items: [{ warehouse: (await H.defaultWarehouse(clinicId))._id, description: 'Insumo', product: prod._id, quantity: 10, unitPrice: 40, ivaRate: 15, subtotal: 400 }],
   }));
 
   const r = await H.runController(sale.createSale, H.mockReq(clinicId, userId, {
@@ -67,7 +67,7 @@ test('Balance de comprobación: clinicId string (JWT) devuelve filas y cuadra', 
   // Compra que genera un asiento CONTABILIZADO con fecha de hoy.
   await H.runController(purchase.create, H.mockReq(clinicId, userId, {
     supplier: sup._id, fechaEmision: new Date(),
-    items: [{ description: 'Insumo', product: prod._id, quantity: 10, unitPrice: 40, ivaRate: 15, subtotal: 400 }],
+    items: [{ warehouse: (await H.defaultWarehouse(clinicId))._id, description: 'Insumo', product: prod._id, quantity: 10, unitPrice: 40, ivaRate: 15, subtotal: 400 }],
   }));
 
   // El balance de comprobación se consulta con clinicId STRING (como viene del JWT):
@@ -157,7 +157,7 @@ test('FLUJO 5 — Anulación de venta de contado restaura stock, kardex y revers
   const sup = await H.makeSupplier(clinicId);
   await H.runController(purchase.create, H.mockReq(clinicId, userId, {
     supplier: sup._id, fechaEmision: new Date(),
-    items: [{ description: 'Insumo', product: prod._id, quantity: 5, unitPrice: 40, ivaRate: 15, subtotal: 200 }],
+    items: [{ warehouse: (await H.defaultWarehouse(clinicId))._id, description: 'Insumo', product: prod._id, quantity: 5, unitPrice: 40, ivaRate: 15, subtotal: 200 }],
   }));
   const r = await H.runController(sale.createSale, H.mockReq(clinicId, userId, {
     items: [{ product: prod._id, quantity: 2, unitPrice: 115 }], paymentMethod: 'efectivo',
@@ -184,7 +184,7 @@ test('FLUJO 6 — Compra a crédito + pago a proveedor: CxP concilia, banco baja
 
   const rc = await H.runController(purchase.create, H.mockReq(clinicId, userId, {
     supplier: sup._id, fechaEmision: new Date(),
-    items: [{ description: 'Insumo', product: prod._id, quantity: 10, unitPrice: 50, ivaRate: 15, subtotal: 500 }],
+    items: [{ warehouse: (await H.defaultWarehouse(clinicId))._id, description: 'Insumo', product: prod._id, quantity: 10, unitPrice: 50, ivaRate: 15, subtotal: 500 }],
   }));
   assert.equal(rc.statusCode, 201, JSON.stringify(rc.payload));
   const PurchaseInvoice = require('../models/PurchaseInvoice');
@@ -311,7 +311,7 @@ test('FLUJO 11 — Anulación de compra: reversa asiento, kardex y CxP', async (
   const prod = await H.makeProduct(clinicId, { category: 'insumo' });
   const rc = await H.runController(purchase.create, H.mockReq(clinicId, userId, {
     supplier: sup._id, fechaEmision: new Date(),
-    items: [{ description: 'Insumo', product: prod._id, quantity: 8, unitPrice: 25, ivaRate: 15, subtotal: 200 }],
+    items: [{ warehouse: (await H.defaultWarehouse(clinicId))._id, description: 'Insumo', product: prod._id, quantity: 8, unitPrice: 25, ivaRate: 15, subtotal: 200 }],
   }));
   const Product = require('../models/Product');
   assert.equal((await Product.findById(prod._id)).stock, 8);
@@ -337,7 +337,7 @@ test('FLUJO 12 — Anulación de pago a proveedor restaura saldo CxP y banco', a
   const prod = await H.makeProduct(clinicId, { category: 'insumo' });
   const rc = await H.runController(purchase.create, H.mockReq(clinicId, userId, {
     supplier: sup._id, fechaEmision: new Date(),
-    items: [{ description: 'Insumo', product: prod._id, quantity: 4, unitPrice: 100, ivaRate: 15, subtotal: 400 }],
+    items: [{ warehouse: (await H.defaultWarehouse(clinicId))._id, description: 'Insumo', product: prod._id, quantity: 4, unitPrice: 100, ivaRate: 15, subtotal: 400 }],
   }));
   const inv = rc.payload;
   const BankAccount = require('../models/BankAccount');
@@ -439,13 +439,13 @@ test('FLUJO 16 — Kardex FIFO multicapa: COGS pondera dos capas con costos dist
   // Capa 1: 5 @ 10 (más antigua)
   await H.runController(purchase.create, H.mockReq(clinicId, userId, {
     supplier: sup._id, fechaEmision: H.docDate(0),
-    items: [{ description: 'I', product: prod._id, quantity: 5, unitPrice: 10, ivaRate: 15, subtotal: 50 }],
+    items: [{ warehouse: (await H.defaultWarehouse(clinicId))._id, description: 'I', product: prod._id, quantity: 5, unitPrice: 10, ivaRate: 15, subtotal: 50 }],
   }));
   // Capa 2: 5 @ 20 (posterior; las fechas son relativas a HOY porque un comprobante ya no
   // se puede registrar con fecha atrasada — lo que importa es el ORDEN de las capas).
   await H.runController(purchase.create, H.mockReq(clinicId, userId, {
     supplier: sup._id, fechaEmision: H.docDate(1),
-    items: [{ description: 'I', product: prod._id, quantity: 5, unitPrice: 20, ivaRate: 15, subtotal: 100 }],
+    items: [{ warehouse: (await H.defaultWarehouse(clinicId))._id, description: 'I', product: prod._id, quantity: 5, unitPrice: 20, ivaRate: 15, subtotal: 100 }],
   }));
   // Vende 7: consume 5@10 + 2@20 = 50 + 40 = 90 de COGS
   const r = await H.runController(sale.createSale, H.mockReq(clinicId, userId, {

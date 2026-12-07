@@ -50,7 +50,7 @@ test('el mayor devuelve entryId/sourceModel/sourceRef para navegar al documento 
 
   const r = await H.runController(purchase.create, H.mockReq(clinicId, userId, {
     supplier: sup._id, fechaEmision: H.docDate(),
-    items: [{ description: 'Insumo', lineType: 'INVENTARIO', product: prod._id, quantity: 10, unitPrice: 10, ivaRate: 15, subtotal: 100 }],
+    items: [{ warehouse: (await H.defaultWarehouse(clinicId))._id, description: 'Insumo', lineType: 'INVENTARIO', product: prod._id, quantity: 10, unitPrice: 10, ivaRate: 15, subtotal: 100 }],
   }));
   assert.equal(r.statusCode, 201, JSON.stringify(r.payload));
   const purchaseId = String(r.payload._id);

@@ -125,6 +125,13 @@ async function makeSupplier(clinicId, overrides = {}) {
   });
 }
 
+/** Bodega explicita para los fixtures de compras de inventario. */
+async function defaultWarehouse(clinicId) {
+  const Warehouse = require('../models/Warehouse');
+  return await Warehouse.findOne({ clinic: clinicId, code: 'TEST' })
+    || Warehouse.create({ clinic: clinicId, code: 'TEST', name: 'Principal (test)' });
+}
+
 /** Saldo (debe-haber) de una cuenta por su código, leído desde JournalEntry. */
 async function accountBalanceByCode(clinicId, code) {
   const acc = await ChartOfAccount.findOne({ clinic: clinicId, code });
@@ -252,5 +259,5 @@ async function waitForStatus(messageId, expected, timeoutMs = 3000) {
 module.exports = {
   startDb, stopDb, resetDb, seedClinic, makeProduct, makeSupplier, docDate,
   accountBalanceByCode, assertLedgerBalanced, mockReq, mockRes, runController,
-  waitForStatus, mongoose,
+  waitForStatus, defaultWarehouse, mongoose,
 };

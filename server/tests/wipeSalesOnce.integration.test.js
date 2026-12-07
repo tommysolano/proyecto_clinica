@@ -39,7 +39,7 @@ async function comprar(clinicId, userId, prod, qty = 10, unitPrice = 40) {
   const sup = await H.makeSupplier(clinicId);
   const r = await H.runController(purchase.create, H.mockReq(clinicId, userId, {
     supplier: sup._id, fechaEmision: H.docDate(),
-    items: [{
+    items: [{ warehouse: (await H.defaultWarehouse(clinicId))._id,
       description: 'Insumo', product: prod._id, quantity: qty, unitPrice,
       ivaRate: 15, subtotal: qty * unitPrice,
     }],

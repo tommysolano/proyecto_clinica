@@ -77,8 +77,8 @@ test('un detox con dos pasos de enfermería: los atiende uno y luego el otro', a
 
   await H.runController(appt.assignDoctor, H.mockReq(clinicId, userId, {
     steps: [
-      { kind: 'enfermeria', serviceName: 'Detox' },
-      { kind: 'enfermeria', serviceName: 'Sueroterapia' },
+      { nurseInstructions: 'Control de enfermeria sin suero', kind: 'enfermeria', serviceName: 'Detox' },
+      { nurseInstructions: 'Control de enfermeria sin suero', kind: 'enfermeria', serviceName: 'Sueroterapia' },
     ],
   }, params(cita._id)));
 
@@ -121,7 +121,7 @@ test('una cita pendiente con turno de enfermería aparece antes de que alguien l
     {
       $set: {
         status: 'pendiente',
-        turns: [{ kind: 'enfermeria', user: enf1._id, status: 'pendiente', order: 0 }],
+        turns: [{ nurseInstructions: 'Control de enfermeria sin suero', kind: 'enfermeria', user: enf1._id, status: 'pendiente', order: 0 }],
         currentTurnKind: 'enfermeria',
         currentTurnUser: enf1._id,
       },
@@ -139,7 +139,7 @@ test('una cita pendiente con turno de enfermería aparece antes de que alguien l
 test('al segundo enfermero la cita SÍ le aparece en su bandeja cuando le toca', async () => {
   const { clinicId, userId, enf1, enf2, cita } = await seed();
   await H.runController(appt.assignDoctor, H.mockReq(clinicId, userId, {
-    steps: [{ kind: 'enfermeria' }, { kind: 'enfermeria' }],
+    steps: [{ nurseInstructions: 'Control de enfermeria sin suero', kind: 'enfermeria' }, { nurseInstructions: 'Control de enfermeria sin suero', kind: 'enfermeria' }],
   }, params(cita._id)));
 
   await H.runController(appt.nurseClaim, comoEnfermero(clinicId, enf1._id, cita._id));
@@ -261,8 +261,8 @@ test('se pueden mezclar: primero uno nombrado y después quien esté libre', asy
   const { clinicId, userId, enf1, enf2, cita } = await seed();
   await H.runController(appt.assignDoctor, H.mockReq(clinicId, userId, {
     steps: [
-      { kind: 'enfermeria', user: String(enf1._id), serviceName: 'Detox' },
-      { kind: 'enfermeria', serviceName: 'Sueroterapia' },
+      { nurseInstructions: 'Control de enfermeria sin suero', kind: 'enfermeria', user: String(enf1._id), serviceName: 'Detox' },
+      { nurseInstructions: 'Control de enfermeria sin suero', kind: 'enfermeria', serviceName: 'Sueroterapia' },
     ],
   }, params(cita._id)));
 
@@ -286,8 +286,8 @@ test('cada enfermero deja SU seguimiento, con el servicio de su turno', async ()
   const { clinicId, userId, patient, enf1, enf2, cita } = await seed();
   await H.runController(appt.assignDoctor, H.mockReq(clinicId, userId, {
     steps: [
-      { kind: 'enfermeria', serviceName: 'Detox' },
-      { kind: 'enfermeria', serviceName: 'Sueroterapia' },
+      { nurseInstructions: 'Control de enfermeria sin suero', kind: 'enfermeria', serviceName: 'Detox' },
+      { nurseInstructions: 'Control de enfermeria sin suero', kind: 'enfermeria', serviceName: 'Sueroterapia' },
     ],
   }, params(cita._id)));
 
@@ -314,7 +314,7 @@ test('cada enfermero deja SU seguimiento, con el servicio de su turno', async ()
 test('el espejo attendedByNurse sigue al turno, sin quedarse clavado en el primero', async () => {
   const { clinicId, userId, enf1, enf2, cita } = await seed();
   await H.runController(appt.assignDoctor, H.mockReq(clinicId, userId, {
-    steps: [{ kind: 'enfermeria' }, { kind: 'enfermeria' }],
+    steps: [{ nurseInstructions: 'Control de enfermeria sin suero', kind: 'enfermeria' }, { nurseInstructions: 'Control de enfermeria sin suero', kind: 'enfermeria' }],
   }, params(cita._id)));
 
   await H.runController(appt.nurseClaim, comoEnfermero(clinicId, enf1._id, cita._id));
@@ -332,7 +332,7 @@ test('el espejo attendedByNurse sigue al turno, sin quedarse clavado en el prime
 test('dos enfermeros a la vez sobre un turno abierto: lo gana uno solo', async () => {
   const { clinicId, userId, enf1, enf2, cita } = await seed();
   await H.runController(appt.assignDoctor, H.mockReq(clinicId, userId, {
-    steps: [{ kind: 'enfermeria' }, { kind: 'enfermeria' }],
+    steps: [{ nurseInstructions: 'Control de enfermeria sin suero', kind: 'enfermeria' }, { nurseInstructions: 'Control de enfermeria sin suero', kind: 'enfermeria' }],
   }, params(cita._id)));
 
   const [r1, r2] = await Promise.all([
@@ -353,7 +353,7 @@ test('dos enfermeros a la vez sobre un turno abierto: lo gana uno solo', async (
 test('un solo paso de enfermería abierto se sigue comportando como siempre', async () => {
   const { clinicId, userId, enf1, enf2, cita } = await seed();
   await H.runController(appt.assignDoctor, H.mockReq(clinicId, userId, {
-    steps: [{ kind: 'enfermeria' }],
+    steps: [{ nurseInstructions: 'Control de enfermeria sin suero', kind: 'enfermeria' }],
   }, params(cita._id)));
 
   // Les aparece a los dos mientras está libre.
@@ -414,7 +414,7 @@ test('la cita SOLO sale a enfermería cuando le toca (el suero ya decidido)', as
 test('cuando el doctor termina y pasa a enfermería, el espejo sigue en él pero el turno NO', async () => {
   const { clinicId, userId, docA, cita, patient } = await seed();
   await H.runController(appt.assignDoctor, H.mockReq(clinicId, userId, {
-    steps: [{ kind: 'doctor', user: String(docA._id) }, { kind: 'enfermeria' }],
+    steps: [{ kind: 'doctor', user: String(docA._id) }, { nurseInstructions: 'Control de enfermeria sin suero', kind: 'enfermeria' }],
   }, params(cita._id)));
 
   const records = require('../controllers/clinicalRecordController');

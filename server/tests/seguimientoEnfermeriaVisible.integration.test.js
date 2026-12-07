@@ -49,7 +49,7 @@ async function seed() {
   const cita = await Appointment.create({
     clinic: clinicId, patient: patient._id, date: H.docDate(), startTime: '12:20', status: 'pendiente',
   });
-  return { clinicId, patient, kike, cajera, cita };
+  return { clinicId, userId, patient, kike, cajera, cita };
 }
 
 const params = (id) => ({ params: { id: String(id) } });
@@ -102,7 +102,7 @@ test('el parte de «Terminar» queda sellado en el turno y se ve por la cita', a
   const { clinicId, userId, patient, kike, cita } = await seed();
 
   await H.runController(appt.assignDoctor, H.mockReq(clinicId, userId, {
-    steps: [{ kind: 'enfermeria', serviceName: 'Sueroterapia' }],
+    steps: [{ nurseInstructions: 'Control de enfermeria sin suero', kind: 'enfermeria', serviceName: 'Sueroterapia' }],
   }, params(cita._id)));
 
   await H.runController(appt.nurseClaim, comoEnfermero(clinicId, kike._id, cita._id));

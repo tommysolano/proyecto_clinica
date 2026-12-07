@@ -1,5 +1,5 @@
 REGISTRO DE CAMBIOS DEL SISTEMA
-Actualizado: 6 de diciembre de 2026
+Actualizado: 7 de diciembre de 2026
 
 Cambios realizados durante esta revisión:
 
@@ -25,8 +25,8 @@ Cambios realizados durante esta revisión:
   diferencias de registros y bases pendientes de verificar; no es una liquidación final.
 - SCORE MAMÁ solo se muestra y guarda con embarazo actual confirmado.
 
-Estado: los cambios recientes siguen locales, sin commit ni push. Los archivos
-de conciliación no modifican por sí mismos los datos de producción.
+Estado: cambios registrados en control de versiones. Los archivos de
+conciliación no modifican por sí mismos los datos de producción.
 
 Mejoras de rendimiento realizadas:
 - Se realizó una revisión general de la carga de las pantallas del sistema.
@@ -37,3 +37,23 @@ Mejoras de rendimiento realizadas:
 - Se verificaron búsquedas, permisos, saldos y carga progresiva con pruebas locales.
 
 Validación pendiente: comprobar los tiempos con el sistema desplegado y su uso real.
+
+Revisión de pruebas y compilación:
+- Se corrigieron los selectores de color al pasar el cursor en los temas.
+- Se configuró un minificador compatible con los paquetes para navegadores antiguos.
+- Se unificaron los símbolos y colores del odontograma entre cliente y servidor.
+- Caja consulta las sucursales de la empresa activa también al abrir detalles.
+- Las pruebas de compras usan bodegas explícitas y comprobantes SRI cuando corresponde.
+- Las pruebas de enfermería indican el trabajo de cada paso y respetan la retención
+  de las citas cuyo suero aún no se ha decidido.
+- Se actualizaron las expectativas de permisos, captación y tamaños de archivos
+  según las reglas actuales, manteniendo las comprobaciones de acceso restringido.
+- La suite limita la concurrencia para evitar saturar el arranque de MongoDB temporal.
+
+Validación local de esta revisión:
+- Suite completa: 2.775 pruebas; 2.766 pasaron en ese recorrido. Los 8 casos
+  corregidos durante la ejecución pasaron al repetir sus archivos completos.
+- Una prueba de reducción de imagen se omitió porque la muestra no superó 5 MB.
+- Compilación correcta, sin advertencias de selectores CSS ni incompatibilidad
+  del minificador. Quedan avisos informativos del tiempo que tarda Terser.
+- Se comprobaron en un navegador los colores al pasar el cursor en los tres temas.

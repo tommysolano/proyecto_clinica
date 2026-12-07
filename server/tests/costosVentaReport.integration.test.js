@@ -41,8 +41,8 @@ test('costo por categoría: kardex en ventas propias, promedio de Contífico en 
   ok(await H.runController(purchase.create, H.mockReq(clinicId, userId, {
     supplier: sup._id, fechaEmision: H.docDate(), serie: '001-001-000000901',
     items: [
-      { description: 'Acido', product: acido._id, quantity: 10, unitPrice: 8, ivaRate: 0, subtotal: 80 },
-      { description: 'Tableta', product: tableta._id, quantity: 5, unitPrice: 3, ivaRate: 0, subtotal: 15 },
+      { warehouse: (await H.defaultWarehouse(clinicId))._id, description: 'Acido', product: acido._id, quantity: 10, unitPrice: 8, ivaRate: 0, subtotal: 80 },
+      { warehouse: (await H.defaultWarehouse(clinicId))._id, description: 'Tableta', product: tableta._id, quantity: 5, unitPrice: 3, ivaRate: 0, subtotal: 15 },
     ],
   })), 201);
 

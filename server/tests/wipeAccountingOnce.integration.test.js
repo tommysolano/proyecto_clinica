@@ -47,7 +47,7 @@ async function moverContabilidad(clinicId, userId) {
   const compra = await H.runController(purchase.create, H.mockReq(clinicId, userId, {
     supplier: sup._id,
     fechaEmision: H.docDate(),
-    items: [{ description: 'Insumo', product: prod._id, quantity: 10, unitPrice: 40, ivaRate: 15, subtotal: 400 }],
+    items: [{ warehouse: (await H.defaultWarehouse(clinicId))._id, description: 'Insumo', product: prod._id, quantity: 10, unitPrice: 40, ivaRate: 15, subtotal: 400 }],
   }));
   assert.equal(compra.statusCode, 201, JSON.stringify(compra.payload));
 

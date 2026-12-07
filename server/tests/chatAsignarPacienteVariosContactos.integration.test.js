@@ -154,12 +154,20 @@ test('otras identificaciones: se limpian, no pueden ser de otro paciente y quien
   })));
   assert.equal(lista.patients.length, 1);
 
-  // Marketing no ve identificaciones ni teléfonos: su guardado no las borra.
+  // Enfermería no ve identificaciones ni teléfonos: su guardado no las borra.
   ok(await H.runController(patients.updatePatient, H.mockReq(clinicId, userId, {
     firstName: 'ANA MARIA', identificationAliases: [], otherPhones: [],
-  }, { role: 'marketing', params: { id: String(ana._id) } })));
+  }, { role: 'enfermero', params: { id: String(ana._id) } })));
   const tras = await Patient.findById(ana._id).lean();
   assert.equal(tras.firstName, 'ANA MARIA');
   assert.deepEqual(tras.identificationAliases, ['0911111111001']);
   assert.deepEqual(tras.otherPhones, ['0982222222']);
+
+  // Marketing sí ve estos campos y puede corregirlos, incluso vaciarlos.
+  ok(await H.runController(patients.updatePatient, H.mockReq(clinicId, userId, {
+    identificationAliases: [], otherPhones: [],
+  }, { role: 'marketing', params: { id: String(ana._id) } })));
+  const corregida = await Patient.findById(ana._id).lean();
+  assert.deepEqual(corregida.identificationAliases, []);
+  assert.deepEqual(corregida.otherPhones, []);
 });

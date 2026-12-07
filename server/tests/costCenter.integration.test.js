@@ -529,22 +529,23 @@ test('21) REGRESIÓN: la venta consume las capas de SU bodega, no las de cualqui
   assert.equal(enEstetica.qty, 3);
 });
 
-test('22) no se puede vender de una bodega que no tiene el stock (aunque el total alcance)', async () => {
+test('22) la venta con faltante consume solo su bodega y conserva las existencias de la otra', async () => {
   const s = await setup();
   const { clinicId, userId, bodega, bodega2, sup } = s;
   const prod = await H.makeProduct(clinicId, { code: 'P1', price: 20 });
   await comprarEn(clinicId, userId, sup, prod, bodega, { qty: 10, unit: 5 });   // 10 en Quirófano
   await comprarEn(clinicId, userId, sup, prod, bodega2, { qty: 2, unit: 5 });   // 2 en Estética
 
-  // En total hay 12, pero en Estética solo 2: vender 5 desde Estética NO puede pasar.
+  // Se permite vender con faltante, pero no consumir capas de otra bodega.
   const r = await crearVenta(clinicId, userId, {
     warehouse: String(bodega2._id), costCenter: String(s.ccEstetica._id),
     items: [{ product: String(prod._id), quantity: 5, unitPrice: 20 }],
   });
 
-  assert.equal(r.statusCode, 400);
-  assert.match(r.payload.message, /bodega seleccionada/i);
-  assert.equal(await Sale.countDocuments({ clinic: clinicId }), 0);
+  assert.equal(r.statusCode, 201, JSON.stringify(r.payload));
+  assert.equal(await Sale.countDocuments({ clinic: clinicId }), 1);
+  assert.equal((await kardex.currentStock({ clinicId, product: prod._id, warehouse: bodega._id })).qty, 10);
+  assert.equal((await kardex.currentStock({ clinicId, product: prod._id, warehouse: bodega2._id })).qty, 0);
 });
 
 test('23) un COBRO posterior no reclasifica el centro de costo de la venta', async () => {

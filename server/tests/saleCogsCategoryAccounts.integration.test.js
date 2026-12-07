@@ -46,7 +46,7 @@ test('venta de producto: asiento venta+costo con las cuentas de la CATEGORÍA de
   // Compra 10 @ 40: crea la capa FIFO y debita el inventario de la categoría (1.1.04.77 = 400).
   const pr = await H.runController(purchase.create, H.mockReq(clinicId, userId, {
     supplier: sup._id, fechaEmision: new Date(),
-    items: [{ description: 'Med', product: prod._id, quantity: 10, unitPrice: 40, ivaRate: 15, subtotal: 400 }],
+    items: [{ warehouse: (await H.defaultWarehouse(clinicId))._id, description: 'Med', product: prod._id, quantity: 10, unitPrice: 40, ivaRate: 15, subtotal: 400 }],
   }));
   assert.equal(pr.statusCode, 201, JSON.stringify(pr.payload));
   assert.equal(await H.accountBalanceByCode(clinicId, '1.1.04.77'), 400, 'la compra entra al inventario de la categoría');
@@ -102,11 +102,11 @@ test('venta FIFO multicapa con categoría propia: COGS pondera capas y sale de l
   // importa aquí es el ORDEN de las capas, no el mes del calendario.
   await H.runController(purchase.create, H.mockReq(clinicId, userId, {
     supplier: sup._id, fechaEmision: H.docDate(0), serie: '001-001-000000201',
-    items: [{ description: 'M', product: prod._id, quantity: 5, unitPrice: 10, ivaRate: 15, subtotal: 50 }],
+    items: [{ warehouse: (await H.defaultWarehouse(clinicId))._id, description: 'M', product: prod._id, quantity: 5, unitPrice: 10, ivaRate: 15, subtotal: 50 }],
   }));
   await H.runController(purchase.create, H.mockReq(clinicId, userId, {
     supplier: sup._id, fechaEmision: H.docDate(1), serie: '001-001-000000202',
-    items: [{ description: 'M', product: prod._id, quantity: 5, unitPrice: 20, ivaRate: 15, subtotal: 100 }],
+    items: [{ warehouse: (await H.defaultWarehouse(clinicId))._id, description: 'M', product: prod._id, quantity: 5, unitPrice: 20, ivaRate: 15, subtotal: 100 }],
   }));
   // Vende 7: FIFO consume 5@10 + 2@20 = 90 de costo.
   const r = await H.runController(sale.createSale, H.mockReq(clinicId, userId, {
@@ -186,7 +186,7 @@ test('anular una venta reversa AMBOS asientos (venta y costo)', async () => {
   const prod = await H.makeProduct(clinicId, { category: 'insumo', salePrice: 115, purchasePrice: 40, stock: 0, inventoryCategory: cat._id });
   const sup = await H.makeSupplier(clinicId);
   await H.runController(purchase.create, H.mockReq(clinicId, userId, {
-    supplier: sup._id, fechaEmision: new Date(), items: [{ description: 'Med', product: prod._id, quantity: 10, unitPrice: 40, ivaRate: 15, subtotal: 400 }],
+    supplier: sup._id, fechaEmision: new Date(), items: [{ warehouse: (await H.defaultWarehouse(clinicId))._id, description: 'Med', product: prod._id, quantity: 10, unitPrice: 40, ivaRate: 15, subtotal: 400 }],
   }));
   const r = await H.runController(sale.createSale, H.mockReq(clinicId, userId, {
     items: [{ product: prod._id, quantity: 2, unitPrice: 115 }], paymentMethod: 'efectivo',
@@ -216,7 +216,7 @@ test('by-source (visor Kardex/documento): trae AMBOS asientos (venta + COSTO) y 
   const prod = await H.makeProduct(clinicId, { category: 'insumo', salePrice: 115, purchasePrice: 40, stock: 0, inventoryCategory: cat._id });
   const sup = await H.makeSupplier(clinicId);
   await H.runController(purchase.create, H.mockReq(clinicId, userId, {
-    supplier: sup._id, fechaEmision: new Date(), items: [{ description: 'Med', product: prod._id, quantity: 10, unitPrice: 40, ivaRate: 15, subtotal: 400 }],
+    supplier: sup._id, fechaEmision: new Date(), items: [{ warehouse: (await H.defaultWarehouse(clinicId))._id, description: 'Med', product: prod._id, quantity: 10, unitPrice: 40, ivaRate: 15, subtotal: 400 }],
   }));
   const r = await H.runController(sale.createSale, H.mockReq(clinicId, userId, {
     items: [{ product: prod._id, quantity: 2, unitPrice: 115 }], paymentMethod: 'efectivo',

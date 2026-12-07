@@ -78,7 +78,7 @@ test('recepción manda la cita a enfermería: el aviso trae el paciente y abre l
 
   const r = await H.runController(
     appt.assignDoctor,
-    H.mockReq(clinicId, cajero._id, { steps: [{ kind: 'enfermeria', serviceName: 'Sueroterapia' }] },
+    H.mockReq(clinicId, cajero._id, { steps: [{ nurseInstructions: 'Control de enfermeria sin suero', kind: 'enfermeria', serviceName: 'Sueroterapia' }] },
       { role: 'cajero', params: { id: String(cita._id) } }),
   );
   assert.equal(r.statusCode, 200, JSON.stringify(r.payload));
@@ -101,7 +101,7 @@ test('el doctor termina y pasa a enfermería: el aviso dice a quién hay que ate
   await H.runController(
     appt.assignDoctor,
     H.mockReq(clinicId, cajero._id,
-      { steps: [{ kind: 'doctor', user: String(doctor._id) }, { kind: 'enfermeria', serviceName: 'Detox' }] },
+      { steps: [{ kind: 'doctor', user: String(doctor._id) }, { nurseInstructions: 'Control de enfermeria sin suero', kind: 'enfermeria', serviceName: 'Detox' }] },
       { role: 'cajero', params: { id: String(cita._id) } }),
   );
   await Notification.deleteMany({}); // solo interesa el aviso del relevo
@@ -157,7 +157,7 @@ test('T-avisos) el aviso dice de QUÉ cita es, y al reclamarla se apaga', async 
   });
   await H.runController(
     appt.assignDoctor,
-    H.mockReq(clinicId, cajero._id, { steps: [{ kind: 'enfermeria', serviceName: 'Sueroterapia' }] },
+    H.mockReq(clinicId, cajero._id, { steps: [{ nurseInstructions: 'Control de enfermeria sin suero', kind: 'enfermeria', serviceName: 'Sueroterapia' }] },
       { role: 'cajero', params: { id: String(cita._id) } }),
   );
   const aviso = await avisoEnfermeria();
@@ -222,7 +222,7 @@ const campanaDe = (clinicId, userId, role = 'enfermero') =>
 const asignarEnfermeria = (clinicId, userId, citaId, paso = {}) =>
   H.runController(
     appt.assignDoctor,
-    H.mockReq(clinicId, userId, { steps: [{ kind: 'enfermeria', ...paso }] },
+    H.mockReq(clinicId, userId, { steps: [{ nurseInstructions: 'Control de enfermeria sin suero', kind: 'enfermeria', ...paso }] },
       { role: 'cajero', params: { id: String(citaId) } }),
   );
 

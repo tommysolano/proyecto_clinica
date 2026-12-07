@@ -90,7 +90,7 @@ test('indicaciones y evolucion son campos DISTINTOS: no se pisan', async () => {
   assert.equal(fu.indicaciones, 'Repetir la ecografía en 3 meses');
 });
 
-test('lo que escribe quien hace el estudio lo lee cualquiera que abra la ficha', async () => {
+test('indicaciones del estudio visibles para consulta y reservadas en la vista de enfermeria', async () => {
   const { clinicId, userId } = await H.seedClinic();
   const p = await seedPaciente(clinicId, userId);
 
@@ -110,8 +110,8 @@ test('lo que escribe quien hace el estudio lo lee cualquiera que abra la ficha',
     const fus = r.payload.followUps || [];
     assert.equal(
       fus[fus.length - 1].indicaciones,
-      'Feto único, vivo. Control en 4 semanas.',
-      `${rol} tiene que ver las indicaciones del estudio`,
+      rol === 'enfermero' ? undefined : 'Feto único, vivo. Control en 4 semanas.',
+      `${rol}: respeta el recorte de enfermería`,
     );
   }
 });

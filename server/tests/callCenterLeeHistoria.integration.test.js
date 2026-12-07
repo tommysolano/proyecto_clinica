@@ -13,12 +13,11 @@
  *   1. lee la ficha y sus seguimientos;
  *   2. mirar una ficha que no existe NO la crea (consultar no abre historias);
  *   3. no puede escribir, ni corregir, ni administrar nada;
- *   4. y sigue sin ver lo reservado: ni datos de contacto ni la consulta del
- *      terapeuta.
+ *   4. y sigue sin ver lo reservado: la consulta del terapeuta. Los datos de contacto son visibles.
  *
  * Y de paso el reverso, que es de la misma pieza: QUÉ SÍ ve cada rol de la
- * cabecera de la hoja MSP. La cédula la ve quien atiende (sep-2026); la
- * dirección y el celular siguen siendo de administración y mostrador.
+ * cabecera de la hoja MSP. Call center y marketing ven el contacto completo;
+ * los demás roles conservan sus permisos por campo.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -84,7 +83,7 @@ test('consultar una ficha que no existe NO la crea', async () => {
   assert.equal(await ClinicalRecord.countDocuments({}), 1);
 });
 
-test('marketing también lee la historia, y con el mismo recorte', async () => {
+test('marketing lee la historia y los datos de contacto', async () => {
   const { clinicId, userId, patient } = await seed();
   await ClinicalRecord.create({
     clinic: clinicId,
@@ -106,10 +105,10 @@ test('marketing también lee la historia, y con el mismo recorte', async () => {
   );
   assert.equal(r.statusCode < 400, true, JSON.stringify(r.payload));
   assert.equal(r.payload.followUps[0].recetaItems[0].name, 'Losartán 50mg', 've la receta');
-  assert.equal(r.payload.cedula, undefined, 'pero la cédula sigue siendo del administrador');
+  assert.equal(r.payload.cedula, '0102030405', 'marketing ve la identificación del paciente');
 });
 
-test('no ve los datos de contacto ni la consulta del terapeuta', async () => {
+test('call center ve contacto y conserva la reserva de la consulta del terapeuta', async () => {
   const { clinicId, userId, patient } = await seed();
   await ClinicalRecord.create({
     clinic: clinicId,
@@ -130,8 +129,9 @@ test('no ve los datos de contacto ni la consulta del terapeuta', async () => {
 
   const r = await H.runController(records.getOrCreateByPatient, req(clinicId, userId, {}, patient._id));
   assert.equal(r.statusCode < 400, true, JSON.stringify(r.payload));
-  assert.equal(r.payload.cedula, undefined, 'la cédula es del administrador');
-  assert.equal(r.payload.celular, undefined);
+  assert.equal(r.payload.cedula, '0102030405');
+  assert.equal(r.payload.celular, '0991234567');
+  assert.equal(r.payload.direccion, 'Calle Larga 123');
   assert.equal(r.payload.fichaTerapia, undefined, 'la ficha del terapeuta es reservada');
   assert.equal(r.payload.followUps[0].descripcion, 'Atendido por terapeuta', 'solo queda el tocón');
 });

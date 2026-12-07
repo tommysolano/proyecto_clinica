@@ -30,10 +30,9 @@ test('el sellante se dibuja con un ASTERISCO, no con un cuadro', () => {
   }
 });
 
-test('caries y obturado siguen siendo círculos: el asterisco los distingue', () => {
-  for (const key of ['caries', 'obturado']) {
-    assert.equal(ODONTOGRAMA_ESTADOS.find((x) => x.key === key).simbolo, 'circulo');
-  }
+test('caries usa un circulo y obturado un circulo relleno', () => {
+  assert.equal(ODONTOGRAMA_ESTADOS.find((x) => x.key === 'caries').simbolo, 'circulo');
+  assert.equal(ODONTOGRAMA_ESTADOS.find((x) => x.key === 'obturado').simbolo, 'circuloLleno');
 });
 
 test('el componente sabe dibujar TODOS los símbolos de cara del catálogo', () => {
@@ -110,5 +109,6 @@ test('el catálogo del odontograma del cliente es idéntico al del servidor', ()
       `'${e.key}': el servidor dice '${e.simbolo}' y el cliente dice otra cosa → ${linea.trim()}`,
     );
     assert.ok(linea.includes(`ambito: '${e.ambito}'`), `'${e.key}': el ámbito no coincide`);
+    assert.ok(linea.includes(`color: '${e.color}'`), `'${e.key}': el color no coincide`);
   }
 });

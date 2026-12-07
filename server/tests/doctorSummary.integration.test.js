@@ -421,7 +421,8 @@ test('resumen de call center: citas agendadas por agente, nuevos vs recurrentes'
   const fila = res.payload.agents.find((a) => a.userId === String(agente._id));
   assert.ok(fila);
   assert.strictEqual(fila.total, 2);
-  assert.strictEqual(fila.nuevos, 1);
+  assert.strictEqual(fila.nuevos, 0, 'la cita pendiente todavia no devenga captacion');
+  assert.strictEqual(fila.nuevosSinAsistir, 1);
   assert.strictEqual(fila.recurrentes, 1);
   assert.strictEqual(fila.clinics[0], 'Norte');
   // el admin NO es agente de call center: sus citas no cuentan aquí

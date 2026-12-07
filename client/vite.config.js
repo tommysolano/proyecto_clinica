@@ -32,6 +32,8 @@ export default defineConfig({
       ],
     }),
   ],
+  // Terser supports both modern and legacy chunks in Vite 8.0.
+  build: { minify: 'terser' },
   server: {
     proxy: {
       '/api': 'http://localhost:5000',

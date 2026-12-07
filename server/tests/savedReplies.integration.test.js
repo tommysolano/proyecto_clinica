@@ -125,13 +125,13 @@ test('upload: acepta imagen, video y DOCUMENTOS; rechaza tamaños excesivos', as
   assert.equal(xlsx.statusCode, 201, JSON.stringify(xlsx.payload));
   assert.equal(xlsx.payload.type, 'document');
 
-  // Imagen por encima del tope (~6MB → 8M chars base64) → rechazada.
-  const hugeImg = await H.runController(chat.uploadSavedReplyMedia, H.mockReq(clinicId, userId, { dataUrl: 'data:image/png;base64,' + 'A'.repeat(8_100_000) }));
+  // Un byte por encima de 6 MiB, convertido a base64, se rechaza.
+  const hugeImg = await H.runController(chat.uploadSavedReplyMedia, H.mockReq(clinicId, userId, { dataUrl: 'data:image/png;base64,' + 'A'.repeat(Math.ceil((6 * 1024 * 1024 + 1) / 3) * 4) }));
   assert.equal(hugeImg.statusCode, 400);
-  // Documento por encima del tope de WhatsApp (~100 MB → 134M chars base64).
+  // Un byte por encima de 100 MiB, convertido a base64, se rechaza.
   // El tope viejo era ~10 MB por el BSON de Mongo; desde que la media vive en
   // disco, el techo de verdad es el del proveedor.
-  const hugeDoc = await H.runController(chat.uploadSavedReplyMedia, H.mockReq(clinicId, userId, { name: 'x.pdf', dataUrl: 'data:application/pdf;base64,' + 'A'.repeat(135_000_000) }));
+  const hugeDoc = await H.runController(chat.uploadSavedReplyMedia, H.mockReq(clinicId, userId, { name: 'x.pdf', dataUrl: 'data:application/pdf;base64,' + 'A'.repeat(Math.ceil((100 * 1024 * 1024 + 1) / 3) * 4) }));
   assert.equal(hugeDoc.statusCode, 400);
   // Y un documento GRANDE pero dentro del tope (p. ej. 60 MB) ahora SÍ entra:
   // es el caso que motivó el cambio (exámenes escaneados que no cabían).

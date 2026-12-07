@@ -11,7 +11,7 @@ const { COLUMNAS_FISCALES, fiscalDeVenta } = require('../utils/columnasFiscales'
 const {
   puntoRequerido, puntoDelUsuario, sucursalUsaPuntos, filtroCajaAbierta, assertHabilitadoConPunto,
 } = require('../services/puntoEmision');
-const { clinicsOfCompanySync, ensureCompanyCache, sisterClinicsSync } = require('../utils/companies');
+const { ensureCompanyCache, sisterClinicsSync } = require('../utils/companies');
 
 const oid = (v) => new mongoose.Types.ObjectId(v);
 
@@ -43,8 +43,8 @@ const miCajaAbierta = async (req, session = null) => {
 };
 
 /**
- * Ven las cajas de todos y de todas las sucursales (nov-2026): el super administrador,
- * contabilidad (las audita) y marketing (solo lectura, ver routes/cashClosings).
+ * Ven las cajas de todos y de todas las sucursales: el director general,
+ * el super administrador, contabilidad y marketing (solo lectura).
  */
 const puedeCerrarOtra = (req) => !!req.user.isSuperAdmin || ['admin', 'contabilidad', 'asistente_contable'].includes(req.role);
 const veTodo = (req) => puedeCerrarOtra(req) || req.role === 'marketing';
@@ -68,8 +68,7 @@ exports.closingSummary = async (req, res) => {
 };
 
 /**
- * Cajero y ADMIN ven solo SUS cajas (las que abrieron o cerraron), igual que cualquiera que
- * factura: un admin que cobra veía las cajas de los demás debajo de la suya.
+ * Cajero y administrador restringido ven solo SUS cajas (las que abrieron o cerraron).
  */
 const soloPropias = (req) => !veTodo(req) && ['cajero', 'admin', 'administrador'].includes(req.role);
 
@@ -77,10 +76,10 @@ const soloPropias = (req) => !veTodo(req) && ['cajero', 'admin', 'administrador'
  * Sucursales cuyas cajas puede consultar el usuario: quien ve todo, todas las de la empresa
  * activa; el resto, solo la sucursal en la que está.
  */
-const clinicasVisibles = (req) => {
+const clinicasVisibles = async (req) => {
   const actual = String(req.clinicId);
   if (!veTodo(req)) return [actual];
-  const todas = clinicsOfCompanySync(req.companyId).map(String);
+  const todas = (await sucursalesEmpresa(req.clinicId)).map(String);
   return todas.includes(actual) ? todas : [actual, ...todas];
 };
 
@@ -294,7 +293,7 @@ exports.summary = async (req, res) => {
 exports.branches = async (req, res) => {
   try {
     const Clinic = require('../models/Clinic');
-    const ids = clinicasVisibles(req);
+    const ids = await clinicasVisibles(req);
     const clinics = await Clinic.find({ _id: { $in: ids } }).select('name').sort({ name: 1 }).lean();
     res.json({ clinics, current: String(req.clinicId), canSeeAll: veTodo(req) });
   } catch (e) { res.status(500).json({ message: e.message }); }
@@ -303,7 +302,7 @@ exports.branches = async (req, res) => {
 exports.list = async (req, res) => {
   try {
     // ?clinic=all → todas las sucursales visibles; ?clinic=<id> → esa (si es visible).
-    const visibles = clinicasVisibles(req);
+    const visibles = await clinicasVisibles(req);
     let clinics = [String(req.clinicId)];
     if (req.query.clinic === 'all') clinics = visibles;
     else if (req.query.clinic && visibles.includes(String(req.query.clinic))) clinics = [String(req.query.clinic)];
@@ -365,8 +364,10 @@ exports.detail = async (req, res) => {
       ? String(req.query.add).split(',').map((s) => s.trim()).filter((s) => mongoose.isValidObjectId(s))
       : [];
     const ids = [...new Set([String(req.params.id), ...extra])];
-    // Cajero/admin ven sus cajas (de su punto) desde cualquier sucursal de la empresa.
-    const clinicasDetalle = soloPropias(req) ? [...new Set([...clinicasVisibles(req), ...(await sucursalesEmpresa(req.clinicId))])] : clinicasVisibles(req);
+    // Quien solo ve cajas propias las consulta desde cualquier sucursal de la empresa.
+    const clinicasDetalle = soloPropias(req)
+      ? await sucursalesEmpresa(req.clinicId)
+      : await clinicasVisibles(req);
     const found = await CashClosing.find({ _id: { $in: ids }, clinic: { $in: clinicasDetalle } })
       .populate('closedBy', 'name')
       .populate('openedBy', 'name')

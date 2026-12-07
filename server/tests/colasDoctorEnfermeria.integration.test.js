@@ -77,7 +77,7 @@ test('doctores cierran con «Finalizar consulta» y la cita queda pendiente para
   const { clinicId, userId, docA, docB, enf, cita } = await seed();
 
   await H.runController(appt.assignDoctor, H.mockReq(clinicId, userId, {
-    steps: [{ kind: 'doctor', user: docA._id }, { kind: 'doctor', user: docB._id }, { kind: 'enfermeria' }],
+    steps: [{ kind: 'doctor', user: docA._id }, { kind: 'doctor', user: docB._id }, { nurseInstructions: 'Control de enfermeria sin suero', kind: 'enfermeria' }],
   }, params(cita._id)));
 
   // Cada doctor cierra su parte por el botón «Finalizar consulta».
@@ -108,7 +108,7 @@ test('el cajero que documenta un seguimiento NO roba el turno de enfermería', a
   const { clinicId, userId, docA, enf, caja, cita, patient } = await seed();
 
   await H.runController(appt.assignDoctor, H.mockReq(clinicId, userId, {
-    steps: [{ kind: 'doctor', user: docA._id }, { kind: 'enfermeria' }],
+    steps: [{ kind: 'doctor', user: docA._id }, { nurseInstructions: 'Control de enfermeria sin suero', kind: 'enfermeria' }],
   }, params(cita._id)));
 
   // El doctor escribe su consulta: su turno se cierra y la cita pasa a enfermería.
@@ -147,7 +147,7 @@ test('una cita completada con turno de enfermería pendiente la cierra igual la 
   const { clinicId, userId, enf, cita } = await seed();
 
   await H.runController(appt.assignDoctor, H.mockReq(clinicId, userId, {
-    steps: [{ kind: 'enfermeria' }],
+    steps: [{ nurseInstructions: 'Control de enfermeria sin suero', kind: 'enfermeria' }],
   }, params(cita._id)));
 
   // Estado trabado: completada con un turno pendiente (p.ej. un cambio de

@@ -86,8 +86,8 @@ test('T1) compra inventario con retención: asiento/CxP/kardex/103 integrados', 
   const prod = await H.makeProduct(clinicId, { category: 'insumo', stock: 0, inventoryCategory: invCat._id });
   // Inventario 100 + IVA 15. Renta 2% de 100 = 2; IVA 30% de 15 = 4.5. CxP = 108.5.
   const r = await H.runController(purchase.create, H.mockReq(clinicId, userId, {
-    supplier: sup._id, fechaEmision: H.docDate(),
-    items: [{ description: 'Insumo', lineType: 'INVENTARIO', product: prod._id, quantity: 10, unitPrice: 10, ivaRate: 15, subtotal: 100,
+    supplier: sup._id, fechaEmision: H.docDate(), serie: '001-001-000000101',
+    items: [{ warehouse: (await H.defaultWarehouse(clinicId))._id, description: 'Insumo', lineType: 'INVENTARIO', product: prod._id, quantity: 10, unitPrice: 10, ivaRate: 15, subtotal: 100,
       retentions: [{ rule: String(ruleRenta._id) }, { rule: String(ruleIva._id) }] }],
   }));
   assert.equal(r.statusCode, 201, JSON.stringify(r.payload));
@@ -228,7 +228,7 @@ test('T6) todo asiento automático tiene source/sourceModel/sourceRef', async ()
   const prod = await H.makeProduct(clinicId, { category: 'insumo', stock: 0, inventoryCategory: invCat._id });
   await H.runController(purchase.create, H.mockReq(clinicId, userId, {
     supplier: sup._id, fechaEmision: H.docDate(),
-    items: [{ description: 'Insumo', lineType: 'INVENTARIO', product: prod._id, quantity: 10, unitPrice: 10, ivaRate: 15, subtotal: 100, retentions: [{ rule: String(ruleRenta._id) }] }],
+    items: [{ warehouse: (await H.defaultWarehouse(clinicId))._id, description: 'Insumo', lineType: 'INVENTARIO', product: prod._id, quantity: 10, unitPrice: 10, ivaRate: 15, subtotal: 100, retentions: [{ rule: String(ruleRenta._id) }] }],
   }));
   const svc = await H.makeProduct(clinicId, { category: 'servicio', unlimited: true, salePrice: 50, taxRate: 0, priceIncludesVat: false });
   await H.runController(sales.createSale, H.mockReq(clinicId, userId, { items: [{ product: String(svc._id), quantity: 1, unitPrice: 50 }], clientName: 'C', paymentMethod: 'efectivo', date: H.docDate() }));
@@ -253,7 +253,7 @@ test('T7) período cerrado bloquea la contabilización', async () => {
   await FiscalPeriod.updateOne({ clinic: clinicId, ...MES_SIGUIENTE }, { $set: { clinic: clinicId, ...MES_SIGUIENTE, status: 'CERRADO' } }, { upsert: true });
   const r = await H.runController(purchase.create, H.mockReq(clinicId, userId, {
     supplier: sup._id, fechaEmision: FECHA_MES_SIGUIENTE,
-    items: [{ description: 'Insumo', lineType: 'INVENTARIO', product: prod._id, quantity: 1, unitPrice: 10, ivaRate: 0, subtotal: 10 }],
+    items: [{ warehouse: (await H.defaultWarehouse(clinicId))._id, description: 'Insumo', lineType: 'INVENTARIO', product: prod._id, quantity: 1, unitPrice: 10, ivaRate: 0, subtotal: 10 }],
   }));
   assert.equal(r.statusCode, 400, JSON.stringify(r.payload));
   assert.match(r.payload.message, /no esta abierto|no está abierto|periodo|período/i);
