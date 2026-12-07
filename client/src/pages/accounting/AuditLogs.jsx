@@ -1,20 +1,17 @@
-import { useEffect, useState } from 'react';
-import api from '../../api/axios';
-import toast from 'react-hot-toast';
+import { useState } from 'react';
+import useProgressiveList from '../../hooks/useProgressiveList';
+import useDebounce from '../../hooks/useDebounce';
+import LoadMore from '../../components/LoadMore';
 import { HiOutlineShieldCheck } from 'react-icons/hi2';
 import Field from '../../components/Field';
 import { fmtDate } from './_utils';
 import DateInput from '../../components/DateInput';
 
 export default function AuditLogs() {
-  const [list, setList] = useState([]);
   const [filters, setFilters] = useState({ entity: '', action: '', startDate: '', endDate: '' });
 
-  const load = async () => {
-    try { const r = await api.get('/audit-logs', { params: filters }); setList(r.data || []); }
-    catch (e) { toast.error(e.response?.data?.message || 'Error'); }
-  };
-  useEffect(() => { load(); /* eslint-disable-next-line */ }, []);
+  const debouncedFilters = useDebounce(filters, 300);
+  const { items: list, loading, reload: load, pagination, loadMore } = useProgressiveList('/audit-logs', debouncedFilters);
 
   return (
     <div className="space-y-4">
@@ -57,6 +54,7 @@ export default function AuditLogs() {
           </tbody>
         </table>
       </div>
+      <LoadMore pagination={pagination} loading={loading} onLoadMore={loadMore} count={list.length} />
     </div>
   );
 }

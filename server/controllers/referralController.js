@@ -26,22 +26,18 @@ exports.list = async (req, res) => {
       query.$or = [{ fromDoctor: req.user._id }, { toDoctor: req.user._id }];
     }
 
-    let referrals = await Referral.find(query).populate(POPULATE).sort({ date: -1 });
-
-    // Filtro por texto en paciente (nombre/cédula)
+    // Buscar antes de paginar: no recortar la búsqueda a los pacientes de una página.
     if (q && String(q).trim()) {
-      const term = String(q).trim().toLowerCase();
-      referrals = referrals.filter((r) => {
-        const p = r.patient || {};
-        return (
-          (p.firstName || '').toLowerCase().includes(term) ||
-          (p.lastName || '').toLowerCase().includes(term) ||
-          (p.cedula || '').toLowerCase().includes(term)
-        );
-      });
+      const rx = new RegExp(String(q).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      const patients = await require('../models/Patient').find({ $or: [{ firstName: rx }, { lastName: rx }, { cedula: rx }] }).distinct('_id');
+      query.$and = [{ patient: { $in: patients } }];
     }
-
-    res.json(referrals);
+    const { listPage, pageResult } = require('../utils/listPage');
+    const paging = listPage(req.query);
+    const request = Referral.find(query).populate(POPULATE).sort({ date: -1, _id: -1 });
+    if (paging) request.skip(paging.skip).limit(paging.limit);
+    const [referrals, total] = await Promise.all([request, paging ? Referral.countDocuments(query) : null]);
+    res.json(paging ? pageResult(referrals, total, paging) : referrals);
   } catch (error) {
     res.status(500).json({ message: 'Error al obtener derivaciones', error: error.message });
   }

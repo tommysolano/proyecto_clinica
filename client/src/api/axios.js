@@ -65,6 +65,13 @@ const CATALOG_URLS = [
   /^\/appointment-service-items$/,
   /^\/call-center\/agents$/,
   /^\/chats\/opportunities\/catalog$/,
+  /^\/commissions\/doctors$/,
+  /^\/inventory-advanced\/categories$/,
+  /^\/inventory-advanced\/warehouses$/,
+  /^\/chart-of-accounts$/,
+  /^\/cost-centers$/,
+  /^\/banks\/payment-options$/,
+  /^\/users\/purchase-recommenders$/,
 ];
 const catalogCache = new Map(); // clave -> { at, promise }
 function catalogKey(config) {
@@ -75,7 +82,7 @@ function catalogKey(config) {
     // Solo la lista corta de nombres de sucursales, no la ficha completa.
     || (url === '/clinics' && params.scope === 'names' && Object.keys(params).length === 1);
   if (!cacheable) return null;
-  return `${localStorage.getItem('token') || ''}|${url}|${JSON.stringify(params)}`;
+  return `${localStorage.getItem('token') || ''}|${isCompanyScope() ? 'company' : 'branch'}|${url}|${JSON.stringify(params)}`;
 }
 const cloneData = (data) => {
   try {

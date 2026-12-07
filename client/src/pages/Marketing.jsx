@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import api from '../api/axios';
+import useVisibleOnce from '../hooks/useVisibleOnce';
 import toast from 'react-hot-toast';
 import Modal from '../components/Modal';
 import NumericInput from '../components/NumericInput';
@@ -69,6 +70,7 @@ export default function Marketing() {
   const [loading, setLoading] = useState(true);
   const [reminderDays, setReminderDays] = useState(14);
   const [reminderLimit, setReminderLimit] = useState(10);
+  const [reminderRevision, setReminderRevision] = useState(0);
 
   // Nuevos datasets
   const [incompleteServices, setIncompleteServices] = useState([]);
@@ -93,92 +95,30 @@ export default function Marketing() {
   const [waModal, setWaModal] = useState(null); // { recipients, message } | null
   const [waSending, setWaSending] = useState(false);
 
-  const load = async () => {
-    setLoading(true);
-    try {
-      const reminderParams = { daysSinceLastVisit: reminderDays };
-      if (reminderFilter.service) reminderParams.service = reminderFilter.service;
-      if (reminderFilter.program) reminderParams.program = reminderFilter.program;
-      const [d, r, p, inc, svc, prgList, hm, prog, nw, ref] = await Promise.all([
-        api.get('/marketing/dashboard'),
-        api.get('/marketing/reminders', { params: reminderParams }),
-        api.get('/marketing/predictions').catch(() => ({ data: { predictions: [] } })),
-        api.get('/marketing/incomplete-services').catch(() => ({ data: [] })),
-        api.get('/products', { params: { category: 'servicio', active: true } }).catch(() => ({ data: [] })),
-        api.get('/products', { params: { category: 'programa', active: true } }).catch(() => ({ data: [] })),
-        api.get('/marketing/heatmap').catch(() => ({ data: null })),
-        api.get('/marketing/programs').catch(() => ({ data: [] })),
-        api.get('/marketing/next-week').catch(() => ({ data: null })),
-        api.get('/marketing/referrers').catch(() => ({ data: [] })),
-      ]);
-      setData(d.data);
-      setReminders(r.data.reminders || []);
-      setPredictions(p.data.predictions || []);
-      setIncompleteServices(inc.data || []);
-      const svcList = Array.isArray(svc.data) ? svc.data : svc.data?.items || [];
-      setServices(svcList);
-      const prList = Array.isArray(prgList.data) ? prgList.data : prgList.data?.items || [];
-      setProgramsList(prList);
-      setHeatmap(hm.data);
-      setPrograms(prog.data || []);
-      setNextWeek(nw.data);
-      setReferrers(ref.data || []);
-    } catch (err) {
-      toast.error(err.response?.data?.message || 'Error al cargar marketing');
-    } finally {
-      setLoading(false);
-    }
-  };
+  const [catalogRef, catalogVisible] = useVisibleOnce();
+  const [forecastRef, forecastVisible] = useVisibleOnce();
+  const [breakdownRef, breakdownVisible] = useVisibleOnce();
+  const [programRef, programVisible] = useVisibleOnce();
+  const [heatmapRef, heatmapVisible] = useVisibleOnce();
+  const [referrersRef, referrersVisible] = useVisibleOnce();
 
-  useEffect(() => {
-    load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Cargar evolución cuando cambia el servicio o el rango
-  useEffect(() => {
-    if (!evolutionService) { setEvolution(null); return; }
-    const params = { service: evolutionService, range: evolutionRange };
-    if (evolutionRange === 'custom') {
-      if (!evolutionCustom.startDate || !evolutionCustom.endDate) return;
-      params.startDate = evolutionCustom.startDate;
-      params.endDate = evolutionCustom.endDate;
-    }
-    api
-      .get('/marketing/service-evolution', { params })
-      .then((r) => setEvolution(r.data))
-      .catch(() => setEvolution(null));
-  }, [evolutionService, evolutionRange, evolutionCustom]);
-
-  // Cargar breakdown
-  useEffect(() => {
-    const params = { range: breakdownFilter.range };
-    if (breakdownFilter.service) params.service = breakdownFilter.service;
-    if (breakdownFilter.program) params.program = breakdownFilter.program;
-    api
-      .get('/marketing/appointments-breakdown', { params })
-      .then((r) => setBreakdown(r.data))
-      .catch(() => setBreakdown(null));
-  }, [breakdownFilter]);
-
-  // Recargar heatmap cuando cambia el filtro de programa/servicio
-  useEffect(() => {
-    const params = {};
-    if (heatmapFilter.service) params.service = heatmapFilter.service;
-    if (heatmapFilter.program) params.program = heatmapFilter.program;
-    api
-      .get('/marketing/heatmap', { params })
-      .then((r) => setHeatmap(r.data))
-      .catch(() => {});
-  }, [heatmapFilter]);
+  useSection('/marketing/dashboard', {}, true, setData, undefined, setLoading);
+  useSection('/marketing/reminders', { daysSinceLastVisit: reminderDays, ...reminderFilter }, true, setReminders, 'reminders', undefined, reminderRevision);
+  useSection('/marketing/incomplete-services', {}, true, setIncompleteServices);
+  useSection('/products', { category: 'servicio', active: true }, catalogVisible, setServices);
+  useSection('/products', { category: 'programa', active: true }, catalogVisible, setProgramsList);
+  useSection('/marketing/predictions', {}, forecastVisible, setPredictions, 'predictions');
+  useSection('/marketing/next-week', {}, forecastVisible, setNextWeek);
+  useSection('/marketing/appointments-breakdown', breakdownFilter, breakdownVisible, setBreakdown);
+  useSection('/marketing/programs', {}, programVisible, setPrograms);
+  useSection('/marketing/heatmap', heatmapFilter, heatmapVisible, setHeatmap);
+  useSection('/marketing/referrers', {}, referrersVisible, setReferrers);
+  const evolutionParams = { service: evolutionService, range: evolutionRange, ...(evolutionRange === 'custom' ? evolutionCustom : {}) };
+  useSection('/marketing/service-evolution', evolutionParams,
+    !!evolutionService && (evolutionRange !== 'custom' || !!(evolutionCustom.startDate && evolutionCustom.endDate)), setEvolution);
 
   const tStatus = (data?.treatmentsByStatus || []).reduce((acc, x) => {
     acc[x._id || 'activo'] = x.count;
-    return acc;
-  }, {});
-
-  const apptTotals = (data?.apptStats || []).reduce((acc, x) => {
-    acc[x._id || 'pendiente'] = x.count;
     return acc;
   }, {});
 
@@ -370,6 +310,7 @@ export default function Marketing() {
         </div>
       </section>
 
+      <div ref={catalogRef} />
       {/* Evolución de un servicio en el tiempo */}
       <section className="bg-white rounded-xl border border-slate-200 p-4">
         <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
@@ -412,7 +353,7 @@ export default function Marketing() {
             )}
           </div>
         </div>
-        {!evolution || !evolution.series?.length ? (
+        {!evolutionService || !evolution || !evolution.series?.length ? (
           <div className="text-sm text-slate-400">Selecciona un servicio para ver su evolución.</div>
         ) : (
           <div className="grid lg:grid-cols-[1fr_220px] gap-4">
@@ -473,7 +414,7 @@ export default function Marketing() {
             <span>Sin venir hace</span>
             <NumericInput min="1" value={reminderDays} onChange={(e) => setReminderDays(Number(e.target.value))} className="w-16 border border-slate-200 rounded px-2 py-1 text-sm" />
             <span>días</span>
-            <button onClick={load} className="px-3 py-1 bg-emerald-600 text-white rounded text-sm cursor-pointer border-none">Actualizar</button>
+            <button onClick={() => setReminderRevision((n) => n + 1)} className="px-3 py-1 bg-emerald-600 text-white rounded text-sm cursor-pointer border-none">Actualizar</button>
             <button onClick={openWhatsappModal} className="px-3 py-1 bg-green-600 text-white rounded text-sm cursor-pointer border-none">
               WhatsApp masivo
             </button>
@@ -569,6 +510,7 @@ export default function Marketing() {
         )}
       </section>
 
+      <div ref={forecastRef} />
       <section className="bg-white rounded-xl border border-slate-200 p-4">
         <h2 className="font-semibold text-slate-800 mb-2 flex items-center gap-2">
           <HiOutlineSparkles className="text-emerald-600" /> Predicciones de demanda (próximo mes)
@@ -639,6 +581,7 @@ export default function Marketing() {
         </section>
       )}
 
+      <div ref={breakdownRef} />
       {/* Estadísticas de citas (unificadas con desglose) */}
       <section className="bg-white rounded-xl border border-slate-200 p-4">
         <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
@@ -725,6 +668,7 @@ export default function Marketing() {
       </section>
 
       {/* Programas y sus servicios (con desempeño mensual) */}
+      <div ref={programRef} />
       {programs.length > 0 && (
         <section className="bg-white rounded-xl border border-slate-200 p-4">
           <h2 className="font-semibold text-slate-800 mb-3 flex items-center gap-2">
@@ -791,6 +735,7 @@ export default function Marketing() {
       )}
 
       {/* Heatmap zonas de Guayaquil */}
+      <div ref={heatmapRef} />
       {heatmap && (
         <section className="bg-white rounded-xl border border-slate-200 p-4">
           <div className="flex items-center justify-between flex-wrap gap-2 mb-2">
@@ -999,6 +944,7 @@ export default function Marketing() {
       )}
 
       {/* Quién refirió a cada paciente */}
+      <div ref={referrersRef} />
       {referrers.length > 0 && (
         <section className="bg-white rounded-xl border border-slate-200 p-4">
           <h2 className="font-semibold text-slate-800 mb-2 flex items-center gap-2">
@@ -1102,4 +1048,19 @@ function KPI({ label, value, color }) {
       <div className="text-2xl font-bold">{value || 0}</div>
     </div>
   );
+}
+
+// Each section loads independently; changing a filter cancels its previous request.
+function useSection(url, params, enabled, setter, field, setLoading, revision = 0) {
+  const key = JSON.stringify(params);
+  useEffect(() => {
+    if (!enabled) return;
+    const controller = new AbortController();
+    setLoading?.(true);
+    api.get(url, { params: JSON.parse(key), signal: controller.signal })
+      .then((r) => { if (!controller.signal.aborted) setter(field ? r.data[field] || [] : r.data); })
+      .catch((e) => { if (!controller.signal.aborted) toast.error(e.response?.data?.message || 'Error al cargar una seccion de marketing'); })
+      .finally(() => { if (!controller.signal.aborted) setLoading?.(false); });
+    return () => controller.abort();
+  }, [url, key, enabled, setter, field, setLoading, revision]);
 }

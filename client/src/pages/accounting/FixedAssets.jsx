@@ -1,6 +1,8 @@
 import { useAuth } from '../../context/AuthContext';
 import { useEffect, useState } from 'react';
 import api from '../../api/axios';
+import useProgressiveList from '../../hooks/useProgressiveList';
+import LoadMore from '../../components/LoadMore';
 import toast from 'react-hot-toast';
 import Modal from '../../components/Modal';
 import Field from '../../components/Field';
@@ -28,7 +30,7 @@ const asList = (data) => {
 
 export default function FixedAssets() {
   const { restrictedAdmin } = useAuth();
-  const [list, setList] = useState([]);
+  const { items: list, pagination, loading, loadMore, reload: load } = useProgressiveList('/inventory-advanced/assets');
   const [categories, setCategories] = useState([]);
   const [clinics, setClinics] = useState([]);
   const [purchases, setPurchases] = useState([]);
@@ -40,17 +42,14 @@ export default function FixedAssets() {
   const [depPreview, setDepPreview] = useState(null);
   const [showDep, setShowDep] = useState(false);
 
-  const load = async () => {
-    try { const r = await api.get('/inventory-advanced/assets'); setList(asList(r.data)); }
-    catch (e) { toast.error(e.response?.data?.message || 'Error'); }
-  };
   useEffect(() => {
     api.get('/inventory-advanced/categories', { params: { kind: 'ACTIVO_FIJO' } }).then((r) => setCategories(asList(r.data))).catch(() => {});
     api.get('/clinics').then((r) => setClinics(asList(r.data))).catch(() => {});
-    api.get('/purchase-invoices').then((r) => setPurchases(asList(r.data))).catch(() => {});
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- carga inicial: el setState ocurre tras el await (asíncrono, seguro).
-    load();
   }, []);
+
+  useEffect(() => {
+    if (show) api.get('/purchase-invoices').then((r) => setPurchases(asList(r.data))).catch(() => {});
+  }, [show]);
 
   // Categorías raíz (sin parent) y tipos (con parent = categoría seleccionada)
   const rootCategories = categories.filter((c) => !c.parent);
@@ -189,6 +188,7 @@ export default function FixedAssets() {
         </table>
       </div>
 
+      <LoadMore pagination={pagination} loading={loading} onLoadMore={loadMore} count={list.length} />
       <Modal isOpen={show} onClose={() => setShow(false)} title={editing ? 'Editar activo fijo' : 'Nuevo activo fijo'} size="lg">
         <form onSubmit={submit} className="space-y-3">
           <div className="grid grid-cols-2 gap-3">

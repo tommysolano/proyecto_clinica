@@ -1209,8 +1209,13 @@ exports.listReconciliations = async (req, res) => {
   const filter = { clinic: req.clinicId };
   if (req.query.bankAccount) filter.bankAccount = req.query.bankAccount;
   // El detalle de las importadas (miles de líneas) se carga al abrir cada una.
-  const items = await Reconciliation.find(filter).select('-journalItems').populate('bankAccount', 'name bank').sort({ cutDate: -1, createdAt: -1 });
-  res.json(items);
+  const paging = require('../utils/listPage').listPage(req.query);
+  const query = Reconciliation.find(filter).select('-journalItems').populate('bankAccount', 'name bank').sort({ cutDate: -1, createdAt: -1, _id: 1 });
+  if (paging) {
+    const [items, total] = await Promise.all([query.skip(paging.skip).limit(paging.limit).lean(), Reconciliation.countDocuments(filter)]);
+    return res.json(require('../utils/listPage').pageResult(items, total, paging));
+  }
+  res.json(await query);
 };
 
 /**
@@ -1537,12 +1542,18 @@ exports.listChecks = async (req, res) => {
     const n = parseInt(req.query.q, 10);
     filter.$or = Number.isFinite(n) ? [{ beneficiary: rx }, { number: n }] : [{ beneficiary: rx }];
   }
-  const items = await BankCheck.find(filter)
+  const paging = require('../utils/listPage').listPage(req.query);
+  const query = BankCheck.find(filter)
     .populate('payment', 'number type date total partyName status')
     .populate('transaction', 'date description amount voided')
-    .sort({ number: 1 })
-    .limit(2000);
-  res.json(items);
+    .sort({ number: 1, _id: 1 });
+  if (paging) {
+    const [items, total] = await Promise.all([query.skip(paging.skip).limit(paging.limit).lean(), BankCheck.countDocuments(filter)]);
+    const cast = BankCheck.find(filter).cast(BankCheck);
+    const counts = await BankCheck.aggregate([{ $match: cast }, { $group: { _id: '$status', count: { $sum: 1 } } }]);
+    return res.json({ ...require('../utils/listPage').pageResult(items, total, paging), stats: Object.fromEntries(counts.map((r) => [r._id, r.count])) });
+  }
+  res.json(await query.limit(2000));
 };
 
 /** Genera un rango de cheques (chequera) para una cuenta. body: { bankAccount, from, to } */

@@ -12,12 +12,15 @@ exports.list = async (req, res) => {
   }
   if (req.query.active !== undefined) filter.active = req.query.active === 'true';
   if (req.query.role) filter.roles = req.query.role;
-  const q = Supplier.find(filter).populate('defaultExpenseAccount defaultPayableAccount', 'code name').sort({ razonSocial: 1 });
+  const { listPage, pageResult } = require('../utils/listPage');
+  const paging = listPage(req.query);
+  const q = Supplier.find(filter).populate('defaultExpenseAccount defaultPayableAccount', 'code name').sort({ razonSocial: 1, _id: 1 });
   // El buscador de cliente de Nueva Venta escribe letra a letra: sin tope traería el padrón entero.
   const lim = Math.min(parseInt(req.query.limit, 10) || 0, 500);
-  if (lim) q.limit(lim);
-  const items = await q;
-  res.json(items);
+  if (paging) q.skip(paging.skip).limit(paging.limit);
+  else if (lim) q.limit(lim);
+  const [items, total] = await Promise.all([q.lean(), paging ? Supplier.countDocuments(filter) : null]);
+  res.json(paging ? pageResult(items, total, paging) : items);
 };
 
 /**

@@ -336,3 +336,101 @@ test('conciliación no adivina entre citas de otros profesionales, empresas o pa
   await annotate(list, { reconcileUnlinkedSales: true });
   assert.equal(list[0]._atendido.servicios, null, 'los paquetes conservan el valor por sesión usada');
 });
+
+test('todos los roles médicos: mismo valor en el listado general, por doctor y por sucursal', async () => {
+  const s = await seed();
+  await Appointment.deleteMany({});
+  const product = await H.makeProduct(s.clinicId, { name: 'Consulta general', category: 'servicio' });
+  const svc = await require('../models/AppointmentServiceItem').create({ clinic: s.clinicId, name: 'Consulta general', slug: 'consulta general', product: product._id });
+  const doctors = [];
+  for (const [i, role] of require('../constants/roles').DOCTOR_LIKE_ROLES.entries()) {
+    const doctor = await User.create({ name: `Profesional ${role}`, email: `all-${role}@t.com`, password: 'secreto123', active: i !== 1, clinics: [{ clinic: s.clinicId, role }] });
+    doctors.push(doctor);
+    const patient = await Patient.create({ clinic: s.clinicId, firstName: `Paciente ${role}` });
+    const a = await Appointment.create({ clinic: s.clinicId, patient: patient._id, doctor: doctor._id, date: when('2026-01-10'), startTime: '10:00', status: 'completada', serviceItem: svc._id, serviceName: svc.name });
+    const amount = 20 + i;
+    await s.sale({ clinic: i % 2 ? s.branch : s.clinicId, patient: patient._id, appointment: i % 3 ? null : a._id, createdAt: when('2026-01-11'), total: amount, items: [{ product: product._id, productName: svc.name, category: 'servicio', quantity: 1, unitPrice: amount, subtotal: amount, lineTotal: amount }] });
+  }
+  const general = (await H.runController(reports.doctorServices, s.req())).payload;
+  assert.equal(general.doctores.length, doctors.length);
+  assert.equal(general.totales.sinValor, 0);
+  for (const [i, doctor] of doctors.entries()) {
+    const row = general.doctores.find((d) => d.doctorId === String(doctor._id));
+    assert.equal(row.valor, 20 + i, doctor.name);
+    const one = (await H.runController(reports.doctorServices, s.req({ doctor: String(doctor._id) }))).payload;
+    const branch = (await H.runController(reports.doctorServices, s.req({ doctor: String(doctor._id), clinic: String(s.clinicId) }))).payload;
+    assert.deepEqual(one.doctores[0], row, `filtrar no altera ${doctor.name}`);
+    assert.deepEqual(branch.doctores[0], row, `facturar en otra sede no altera ${doctor.name}`);
+  }
+});
+
+test('el filtro de doctor o fecha no vuelve única una venta ambigua en los extremos del margen', async () => {
+  const s = await seed();
+  await Appointment.deleteMany({});
+  const product = await H.makeProduct(s.clinicId, { name: 'Consulta', category: 'servicio' });
+  const svc = await require('../models/AppointmentServiceItem').create({ clinic: s.clinicId, name: 'Consulta', slug: 'consulta', product: product._id });
+  const make = (date, doctor, patient) => Appointment.create({ clinic: s.clinicId, patient, doctor, date: when(date), startTime: '10:00', status: 'completada', serviceItem: svc._id, serviceName: svc.name });
+  await make('2026-01-10', s.doctor._id, s.patient._id);
+  await make('2026-01-24', s.nurse._id, s.patient._id);
+  const items = [{ product: product._id, productName: svc.name, category: 'servicio', quantity: 1, unitPrice: 25, subtotal: 25, lineTotal: 25 }];
+  await s.sale({ createdAt: new Date('2026-01-17T23:30:00-05:00'), items, total: 25 });
+  for (const query of [{}, { doctor: String(s.doctor._id) }, { startDate: '2026-01-10', endDate: '2026-01-10' }]) {
+    const r = (await H.runController(reports.doctorServices, s.req(query))).payload;
+    const d = r.doctores.find((d) => d.doctorId === String(s.doctor._id));
+    assert.equal(d.valor, 0);
+    assert.equal(d.sinValor, 1, 'ambigua incluso si la otra cita está fuera de las fechas consultadas');
+  }
+  const patient = await Patient.create({ clinic: s.clinicId, firstName: 'Otro paciente' });
+  await make('2026-01-10', s.doctor._id, patient._id);
+  await s.sale({ patient: patient._id, createdAt: new Date('2026-01-17T23:30:00-05:00'), items, total: 25 });
+  const r = (await H.runController(reports.doctorServices, s.req({ startDate: '2026-01-10', endDate: '2026-01-10', doctor: String(s.doctor._id) }))).payload;
+  assert.equal(r.doctores[0].valor, 25, 'el séptimo día se incluye completo');
+  assert.equal(r.doctores[0].sinValor, 1);
+});
+
+test('varios doctores en la visita: distingue servicio cobrado, sin valor y cortesía por servicio', async () => {
+  const s = await seed();
+  await Appointment.deleteMany({});
+  const doctorB = await User.create({ name: 'Segunda doctora', email: 'segunda@t.com', password: 'secreto123', clinics: [{ clinic: s.clinicId, role: 'ginecologia' }] });
+  const products = await Promise.all(['Consulta A', 'Consulta B'].map((name) => H.makeProduct(s.clinicId, { name, category: 'servicio' })));
+  const Service = require('../models/AppointmentServiceItem');
+  const services = await Promise.all(products.map((p, i) => Service.create({ clinic: s.clinicId, name: p.name, slug: `consulta-${i}`, product: p._id })));
+  const a = await Appointment.create({ clinic: s.clinicId, patient: s.patient._id, doctor: s.doctor._id, date: when('2026-01-10'), startTime: '10:00', status: 'completada', serviceItem: services[0]._id, serviceName: services[0].name,
+    additionalServices: [{ serviceItem: services[1]._id, name: services[1].name }], serviceAttendants: services.map((v, i) => ({ serviceItem: v._id, kind: 'doctor', doctors: [i ? doctorB._id : s.doctor._id] })),
+  });
+  await s.sale({ appointment: a._id, total: 25, items: [{ product: products[0]._id, productName: products[0].name, category: 'servicio', quantity: 1, unitPrice: 25, subtotal: 25, lineTotal: 25 }] });
+  let r = (await H.runController(reports.doctorServices, s.req())).payload;
+  assert.equal(r.doctores.find((d) => d.doctorId === String(s.doctor._id)).valor, 25);
+  const b = r.doctores.find((d) => d.doctorId === String(doctorB._id));
+  assert.equal(b.sinValor, 1);
+  assert.equal(b.detalle[0].valor, null, 'la factura de otro servicio no demuestra que este fue gratuito');
+  await Appointment.updateOne({ _id: a._id }, { $set: { noChargeServices: [{ serviceItem: services[1]._id, kind: 'cortesia' }] } });
+  r = (await H.runController(reports.doctorServices, s.req())).payload;
+  const free = r.doctores.find((d) => d.doctorId === String(doctorB._id));
+  assert.equal(free.valor, 0);
+  assert.equal(free.sinValor, 0, 'la cortesía sí es un cero identificado');
+  assert.equal(r.totales.valor, 25);
+});
+
+test('las compras de productos no se convierten en valor de consulta y conservan el valor acordado', async () => {
+  const s = await seed();
+  const a = await Appointment.findOne();
+  await s.sale({ appointment: a._id });
+  let r = (await H.runController(reports.doctorServices, s.req())).payload;
+  let visit = r.doctores.find((d) => d.doctorId === String(s.doctor._id)).detalle.find((d) => d.citaId === String(a._id));
+  assert.equal(visit.valor, null, 'una factura exclusivamente de productos no vale como consulta de $100 ni como consulta gratuita');
+  const { res, state } = H.mockRes();
+  const done = new Promise((resolve, reject) => { res.on('finish', resolve); res.on('error', reject); });
+  await reports.doctorServicesExcel(s.req(), res);
+  await done;
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(state.payload);
+  const sheet = wb.getWorksheet('Por profesional');
+  const row = sheet.getRows(1, sheet.rowCount).find((v) => v.getCell(1).value === s.doctor.name);
+  assert.equal(row.getCell(5).value, null, 'el Excel tampoco transforma los valores desconocidos en $0');
+  assert.equal(row.getCell(6).value, 3);
+  await Appointment.updateOne({ _id: a._id }, { $set: { agreedValue: 30 } });
+  r = (await H.runController(reports.doctorServices, s.req())).payload;
+  visit = r.doctores.find((d) => d.doctorId === String(s.doctor._id)).detalle.find((d) => d.citaId === String(a._id));
+  assert.equal(visit.valor, 30);
+});

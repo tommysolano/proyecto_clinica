@@ -352,8 +352,9 @@ const appointmentSchema = new mongoose.Schema(
      * `aplicarValorDeCita` (appointmentController), igual que `doctor` con los
      * turnos.
      *
-     * Es un dato OPERATIVO, como el valor de la cita: no genera venta, ni
-     * factura, ni asiento. Lo contable vive en su módulo.
+     * El importe recibido con forma de pago conocida genera un cobro y saldo
+     * a favor mediante services/appointmentAdvances, junto al guardado de la cita.
+     * No emite factura: el anticipo se aplica al facturar el servicio.
      */
     advancePayment: {
       type: String,
@@ -362,14 +363,14 @@ const appointmentSchema = new mongoose.Schema(
     },
     paidInAdvance: { type: Boolean, default: false },
     advanceAmount: { type: Number, default: 0, min: 0 },
+    advancePaymentRef: { type: mongoose.Schema.Types.ObjectId, ref: 'Payment', default: null },
     /**
      * CÓMO pagó ese adelanto. '' = no se dijo (o no hubo adelanto).
      *
      * Lo pidió el call center: saber que abonó 20 no basta cuando el paciente
      * llega y hay que cuadrar la caja del día — no es lo mismo un efectivo que
      * mostrador tiene que haber recibido que una transferencia que hay que ir a
-     * buscar al banco. Sigue siendo un dato OPERATIVO, como el resto de este
-     * bloque: no genera cobro ni asiento.
+     * buscar al banco. Sin método queda pendiente de verificar y no suma saldo.
      */
     advanceMethod: {
       type: String,

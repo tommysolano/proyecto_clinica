@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import toast from 'react-hot-toast';
 import { HiOutlineArrowsRightLeft, HiOutlinePlus, HiOutlineTrash, HiOutlineInboxArrowDown } from 'react-icons/hi2';
 import api from '../api/axios';
+import useProgressiveList from '../hooks/useProgressiveList';
+import LoadMore from '../components/LoadMore';
 import Modal from '../components/Modal';
 import Field from '../components/Field';
 import NumericInput from '../components/NumericInput';
@@ -34,30 +36,19 @@ const esTrasladable = (p) => !p.unlimited && !p.disabled && !p.isComposite && ![
 
 export default function TransferRequests() {
   const [ctx, setCtx] = useState(null);
-  const [items, setItems] = useState([]);
-  const [loading, setLoading] = useState(true);
   const [filtro, setFiltro] = useState('PENDIENTE');
   const [products, setProducts] = useState([]);
   const [nueva, setNueva] = useState(false);
   const [atender, setAtender] = useState(null);
 
-  const cargar = async () => {
-    setLoading(true);
-    try {
-      const r = await api.get('/transfer-requests', { params: filtro ? { status: filtro } : {} });
-      setItems(r.data || []);
-    } catch (e) {
-      toast.error(e.response?.data?.message || 'No se pudieron cargar las solicitudes');
-    } finally {
-      setLoading(false);
-    }
-  };
+  const { items, loading, reload: cargar, pagination, loadMore } = useProgressiveList('/transfer-requests', filtro ? { status: filtro } : {});
 
   useEffect(() => {
     api.get('/transfer-requests/context').then((r) => setCtx(r.data)).catch(() => setCtx({ canManage: false, canRequest: false }));
-    api.get('/products').then((r) => setProducts((r.data || []).filter(esTrasladable))).catch(() => {});
   }, []);
-  useEffect(() => { cargar(); }, [filtro]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (nueva) api.get('/products').then((r) => setProducts((r.data || []).filter(esTrasladable))).catch(() => {});
+  }, [nueva]);
 
   const retirar = async (s) => {
     if (!window.confirm(`¿Retirar la solicitud ${s.code}?`)) return;
@@ -199,6 +190,7 @@ export default function TransferRequests() {
         </div>
       )}
 
+      <LoadMore pagination={pagination} loading={loading} onLoadMore={loadMore} count={items.length} />
       <NuevaSolicitudModal
         isOpen={nueva}
         onClose={() => setNueva(false)}

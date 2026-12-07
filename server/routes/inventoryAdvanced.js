@@ -42,6 +42,7 @@ router.post('/transfer', requireRole('admin', 'contabilidad'), c.transferStock);
 // Toma física: contar la puede hacer quien está en la bodega; CONFIRMAR (que genera el asiento
 // de ajuste) es una decisión contable.
 router.get('/counts', verInventario, requireCap('inventory.view'), c.listCounts);
+router.get('/counts/:id', verInventario, requireCap('inventory.view'), c.getCount);
 router.post('/counts', verInventario, requireCap('count.start'), c.startCount);
 router.put('/counts/:id', verInventario, requireCap('count.edit'), c.updateCount);
 // Toma por Excel: se descarga lo que dice el sistema y se sube lo contado.

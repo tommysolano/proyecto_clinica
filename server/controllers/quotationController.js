@@ -14,10 +14,22 @@ exports.list = async (req, res) => {
     const query = { clinic: req.clinicId };
     if (status) query.status = status;
     if (patient) query.patient = patient;
-    const quotations = await Quotation.find(query)
+    const summaryQuery = { ...query };
+    if (req.query.q) {
+      const rx = new RegExp(String(req.query.q).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      query.$or = [{ quotationNumber: rx }, { clientName: rx }, { clientCedula: rx }];
+    }
+    const { listPage, pageResult } = require('../utils/listPage');
+    const paging = listPage(req.query);
+    const request = Quotation.find(query)
       .populate(POPULATE)
-      .sort({ createdAt: -1 });
-    res.json(quotations);
+      .sort({ createdAt: -1, _id: -1 });
+    if (paging) request.skip(paging.skip).limit(paging.limit);
+    const [quotations, total, stats] = await Promise.all([request, paging ? Quotation.countDocuments(query) : null,
+      paging ? Quotation.aggregate([{ $match: { ...summaryQuery, clinic: new (require('mongoose').Types.ObjectId)(req.clinicId) } }, { $group: {
+        _id: null, count: { $sum: 1 }, amount: { $sum: '$total' }, accepted: { $sum: { $cond: [{ $eq: ['$status', 'aceptada'] }, 1, 0] } },
+      } }]) : null]);
+    res.json(paging ? { ...pageResult(quotations, total, paging), stats: stats[0] || { count: 0, amount: 0, accepted: 0 } } : quotations);
   } catch (error) {
     res.status(500).json({ message: 'Error al obtener cotizaciones', error: error.message });
   }

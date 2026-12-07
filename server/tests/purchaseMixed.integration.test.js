@@ -19,6 +19,8 @@ const FixedAsset = require('../models/FixedAsset');
 const Product = require('../models/Product');
 const RecurringAccount = require('../models/RecurringAccount');
 const Supplier = require('../models/Supplier');
+const Warehouse = require('../models/Warehouse');
+const WAREHOUSE_ID = new (require('mongoose').Types.ObjectId)();
 
 test.before(async () => { await H.startDb(); });
 test.after(async () => { await H.stopDb(); });
@@ -34,6 +36,7 @@ const FECHA_HOY = (() => {
 
 async function setup() {
   const { clinicId, userId } = await H.seedClinic({ date: H.docDate() });
+  await Warehouse.create({ _id: WAREHOUSE_ID, clinic: clinicId, code: 'COMPRAS', name: 'Bodega de compras' });
   const gasto = await ChartOfAccount.findOne({ clinic: clinicId, code: '6.1.99' });
   const assetAcc = await ChartOfAccount.create({ clinic: clinicId, code: '1.2.05.99', name: 'Equipos (test)', type: 'ACTIVO', nature: 'DEBITO', allowsMovement: true });
   const depAcc = await ChartOfAccount.create({ clinic: clinicId, code: '5.2.99', name: 'Gasto depreciación (test)', type: 'GASTO', nature: 'DEBITO', allowsMovement: true });
@@ -51,7 +54,7 @@ async function setup() {
 const makeInvProduct = (clinicId, invCat, overrides = {}) =>
   H.makeProduct(clinicId, { category: 'insumo', stock: 0, inventoryCategory: invCat._id, ...overrides });
 const gastoLine = (acc, val = 100) => ({ description: 'Transporte', lineType: 'GASTO', quantity: 1, unitPrice: val, ivaRate: 0, subtotal: val, account: acc });
-const invLine = (product, qty = 10, price = 5) => ({ description: 'Insumo', lineType: 'INVENTARIO', product, quantity: qty, unitPrice: price, ivaRate: 0, subtotal: qty * price });
+const invLine = (product, qty = 10, price = 5) => ({ description: 'Insumo', lineType: 'INVENTARIO', product, warehouse: WAREHOUSE_ID, quantity: qty, unitPrice: price, ivaRate: 0, subtotal: qty * price });
 const afLine = (catId, val = 1000) => ({ description: 'Ecógrafo', lineType: 'ACTIVO_FIJO', quantity: 1, unitPrice: val, ivaRate: 0, subtotal: val, fixedAsset: { category: catId, name: 'Ecógrafo' } });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -194,13 +197,13 @@ test('edición de compra ANTIGUA (item con producto sin lineType) sigue funciona
   // Inserta una factura "antigua": item con producto pero SIN lineType, ya REGISTRADA, sin asiento.
   const legacy = await PurchaseInvoice.create({
     clinic: clinicId, supplier: sup._id, fechaEmision: H.docDate(), serie: '001-001-000000999',
-    items: [{ description: 'Insumo viejo', product: prod._id, quantity: 5, unitPrice: 4, subtotal: 20, ivaRate: 0 }],
+    items: [{ description: 'Insumo viejo', product: prod._id, warehouse: WAREHOUSE_ID, quantity: 5, unitPrice: 4, subtotal: 20, ivaRate: 0 }],
     subtotal: 20, total: 20, balance: 20, status: 'REGISTRADA',
   });
   // Editar: cambiar cantidad. classify infiere INVENTARIO por el producto y no exige cuenta.
   const upd = await H.runController(purchase.update, H.mockReq(clinicId, userId, {
     fechaEmision: H.docDate(),
-    items: [{ description: 'Insumo viejo', product: prod._id, quantity: 8, unitPrice: 4, subtotal: 32, ivaRate: 0 }],
+    items: [{ description: 'Insumo viejo', product: prod._id, warehouse: WAREHOUSE_ID, quantity: 8, unitPrice: 4, subtotal: 32, ivaRate: 0 }],
   }, { params: { id: String(legacy._id) } }));
   assert.equal(upd.statusCode, 200, JSON.stringify(upd.payload));
   const inv = await PurchaseInvoice.findById(legacy._id);
@@ -287,7 +290,7 @@ test('editar una compra LEGACY con producto SIN categoría ahora se BLOQUEA (est
   // Editar ahora exige categoría (Tarea 1.2): sin ella, bloquea con un mensaje que guía a configurarla.
   const upd = await H.runController(purchase.update, H.mockReq(clinicId, userId, {
     fechaEmision: H.docDate(),
-    items: [{ description: 'Insumo legacy', lineType: 'INVENTARIO', product: prod._id, quantity: 5, unitPrice: 4, subtotal: 20, ivaRate: 0 }],
+    items: [{ description: 'Insumo legacy', lineType: 'INVENTARIO', product: prod._id, warehouse: WAREHOUSE_ID, quantity: 5, unitPrice: 4, subtotal: 20, ivaRate: 0 }],
   }, { params: { id: String(legacy._id) } }));
   assert.equal(upd.statusCode, 400, JSON.stringify(upd.payload));
   assert.match(upd.payload.message, /categoría contable/i);
@@ -307,7 +310,7 @@ test('editar compra NUEVA de inventario tras perder la cuenta de la categoría d
   await InventoryCategory.updateOne({ _id: invCat._id }, { $unset: { assetAccount: 1 } });
   const upd = await H.runController(purchase.update, H.mockReq(clinicId, userId, {
     fechaEmision: H.docDate(),
-    items: [{ description: 'Insumo', lineType: 'INVENTARIO', product: prod._id, quantity: 12, unitPrice: 5, ivaRate: 0, subtotal: 60 }],
+    items: [{ description: 'Insumo', lineType: 'INVENTARIO', product: prod._id, warehouse: WAREHOUSE_ID, quantity: 12, unitPrice: 5, ivaRate: 0, subtotal: 60 }],
   }, { params: { id: String(r.payload._id) } }));
   assert.equal(upd.statusCode, 400, JSON.stringify(upd.payload));
   assert.match(upd.payload.message, /cuenta de inventario/i);
@@ -335,7 +338,7 @@ test('editar compra NUEVA de inventario con categoría válida sigue funcionando
   assert.equal(r.statusCode, 201, JSON.stringify(r.payload));
   const upd = await H.runController(purchase.update, H.mockReq(clinicId, userId, {
     fechaEmision: H.docDate(),
-    items: [{ description: 'Insumo', lineType: 'INVENTARIO', product: prod._id, quantity: 12, unitPrice: 5, ivaRate: 0, subtotal: 60 }],
+    items: [{ description: 'Insumo', lineType: 'INVENTARIO', product: prod._id, warehouse: WAREHOUSE_ID, quantity: 12, unitPrice: 5, ivaRate: 0, subtotal: 60 }],
   }, { params: { id: String(r.payload._id) } }));
   assert.equal(upd.statusCode, 200, JSON.stringify(upd.payload));
   assert.equal(await H.accountBalanceByCode(clinicId, '1.1.04.01'), 60);
@@ -351,7 +354,7 @@ test('authorize sigue siendo ESTRICTO: inventario sin categoría no se puede aut
   // Factura POR_AUTORIZAR con una línea de inventario cuyo producto no tiene categoría.
   const inv = await PurchaseInvoice.create({
     clinic: clinicId, supplier: sup._id, fechaEmision: H.docDate(), serie: '001-001-000000555',
-    items: [{ description: 'Insumo', lineType: 'INVENTARIO', product: prod._id, quantity: 10, unitPrice: 5, subtotal: 50, ivaRate: 0 }],
+    items: [{ description: 'Insumo', lineType: 'INVENTARIO', product: prod._id, warehouse: WAREHOUSE_ID, quantity: 10, unitPrice: 5, subtotal: 50, ivaRate: 0 }],
     subtotal: 50, total: 50, balance: 50, status: 'POR_AUTORIZAR',
   });
   const r = await H.runController(purchase.authorize, H.mockReq(clinicId, userId, {}, { params: { id: String(inv._id) } }));

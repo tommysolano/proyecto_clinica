@@ -146,6 +146,20 @@ exports.list = async (req, res) => {
     if (puedeGestionar(req) && req.query.mine !== '1') filtro.clinic = { $in: await sucursalesEmpresa(req.clinicId) };
     else filtro.requestedBy = req.user._id;
     if (['PENDIENTE', 'APROBADA', 'RECHAZADA', 'CANCELADA'].includes(req.query.status)) filtro.status = req.query.status;
+    const { listPage, pageResult } = require('../utils/listPage');
+    const paging = listPage(req.query);
+    if (paging) {
+      const cast = TransferRequest.find(filtro).cast(TransferRequest);
+      const [ids, total] = await Promise.all([
+        TransferRequest.aggregate([{ $match: cast }, { $set: { priority: { $cond: [{ $eq: ['$status', 'PENDIENTE'] }, 0, 1] } } },
+          { $sort: { priority: 1, createdAt: -1, _id: -1 } }, { $skip: paging.skip }, { $limit: paging.limit }, { $project: { _id: 1 } }]),
+        TransferRequest.countDocuments(filtro),
+      ]);
+      const items = await TransferRequest.find({ _id: { $in: ids.map((it) => it._id) } }).populate(POPULATE).lean();
+      const order = new Map(ids.map((it, i) => [String(it._id), i]));
+      items.sort((a, b) => order.get(String(a._id)) - order.get(String(b._id)));
+      return res.json(pageResult(items, total, paging));
+    }
     const items = await TransferRequest.find(filtro)
       .populate(POPULATE)
       .sort({ createdAt: -1 })

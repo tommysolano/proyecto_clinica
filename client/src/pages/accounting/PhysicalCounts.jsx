@@ -1,6 +1,8 @@
 import { useEffect, useState, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import api from '../../api/axios';
+import useProgressiveList from '../../hooks/useProgressiveList';
+import LoadMore from '../../components/LoadMore';
 import toast from 'react-hot-toast';
 import Modal from '../../components/Modal';
 import Field from '../../components/Field';
@@ -35,7 +37,7 @@ const ESTADO_DIF = (d) => {
 
 export default function PhysicalCounts() {
   const { restrictedAdmin } = useAuth();
-  const [list, setList] = useState([]);
+  const { items: list, pagination, loading, loadMore, reload: load } = useProgressiveList('/inventory-advanced/counts');
   const [show, setShow] = useState(false);
   const [warehouses, setWarehouses] = useState([]);
   const [categories, setCategories] = useState([]);
@@ -52,26 +54,31 @@ export default function PhysicalCounts() {
   // `?id=` abre esa toma (llega desde Bodegas → Toma física → «Revisar y confirmar»).
   const [searchParams] = useSearchParams();
   const idInicial = searchParams.get('id');
-  const load = async () => {
-    try {
-      const r = await api.get('/inventory-advanced/counts');
-      setList(r.data || []);
-      if (idInicial) setSelected((prev) => prev || (r.data || []).find((c) => c._id === idInicial) || null);
-    }
-    catch (e) { toast.error(e.response?.data?.message || 'Error'); }
-  };
   useEffect(() => {
     api.get('/inventory-advanced/warehouses').then((r) => setWarehouses(r.data || [])).catch(() => {});
     api.get('/inventory-advanced/categories', { params: { kind: 'INVENTARIO' } })
       .then((r) => setCategories(r.data || [])).catch(() => {});
-    api.get('/users').then((r) => setUsers(r.data?.items || r.data || [])).catch(() => {});
-    load();
+
   }, []);
+
+  useEffect(() => {
+    if (show) api.get('/users').then((r) => setUsers(r.data?.items || r.data || [])).catch(() => {});
+  }, [show]);
+  useEffect(() => {
+    if (!idInicial) return;
+    const controller = new AbortController();
+    api.get(`/inventory-advanced/counts/${idInicial}`, { signal: controller.signal })
+      .then((r) => setSelected(r.data)).catch((e) => { if (!controller.signal.aborted) toast.error(e.response?.data?.message || 'Toma no disponible'); });
+    return () => controller.abort();
+  }, [idInicial]);
 
   /** Abre una toma; si está en borrador, primero pone al día su lista de productos (nov-2026). */
   const abrir = async (c) => {
-    setSelected(c);
-    if (c.status !== 'BORRADOR') return;
+    if (c.status !== 'BORRADOR') {
+      try { const r = await api.get(`/inventory-advanced/counts/${c._id}`); setSelected(r.data); }
+      catch (e) { toast.error(e.response?.data?.message || 'No se pudo abrir la toma'); }
+      return;
+    }
     try {
       const r = await api.post(`/inventory-advanced/counts/${c._id}/refresh`);
       setSelected(r.data.count);
@@ -129,7 +136,7 @@ export default function PhysicalCounts() {
   /** Resumen que se muestra ANTES de confirmar: nadie ajusta el inventario a ciegas. */
   const resumen = useMemo(() => {
     if (!selected) return null;
-    const conDif = (selected.items || []).filter((it) => Math.abs(it.difference || 0) > 0.00001);
+    const conDif = (selected.items || []).filter((it) => it.counted && Math.abs(it.difference || 0) > 0.00001);
     const sobrantes = conDif.filter((it) => it.difference > 0);
     const faltantes = conDif.filter((it) => it.difference < 0);
     const valor = (rows) => rows.reduce((s, it) => s + Math.abs(Number(it.adjustmentValue) || 0), 0);
@@ -197,6 +204,7 @@ export default function PhysicalCounts() {
         </button>
       </div>
 
+      <LoadMore pagination={pagination} loading={loading} onLoadMore={loadMore} count={list.length} />
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
         {/* Historial */}
         <div className="bg-white rounded-2xl shadow-md shadow-slate-200/60 overflow-hidden">
@@ -420,7 +428,7 @@ export default function PhysicalCounts() {
               )}
             </div>
             <p className="text-xs text-slate-600">
-              Se ajustará el stock <b>de esa bodega</b> y se generará el asiento contable de la diferencia.
+              Se aplicará al mismo inventario <b>de esa bodega</b> la diferencia entre lo contado y las existencias al iniciar la toma, únicamente para los productos contados. Las compras, ventas y traslados posteriores se conservan. Se generará el asiento contable cuando corresponda.
               {resumen.conDif === 0 && ' No hay diferencias: la toma se cerrará sin asiento.'}
               {' '}Una toma confirmada <b>no se puede editar</b>.
             </p>

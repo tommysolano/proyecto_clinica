@@ -1,4 +1,6 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect } from 'react';
+import useProgressiveList from '../hooks/useProgressiveList';
+import LoadMore from '../components/LoadMore';
 import api from '../api/axios';
 import useDebounce from '../hooks/useDebounce';
 import { downloadFile } from '../utils/download';
@@ -28,19 +30,16 @@ const emptyMovement = { product: '', type: 'entrada', quantity: '', reason: '', 
 export default function Inventory() {
   const { hasRole, restrictedAdmin } = useAuth();
   const canWrite = !restrictedAdmin && hasRole('admin', 'contabilidad');
-  const [products, setProducts] = useState([]);
-  const [movements, setMovements] = useState([]);
+  const [catalogProducts, setCatalogProducts] = useState([]);
   const [transfers, setTransfers] = useState([]);
   // Carga propia de cada pestaña: el `loading` de arriba es solo el de productos.
   // Sin esto, Movimientos y Traslados afirman "No hay…" mientras aún consultan.
-  const [movLoading, setMovLoading] = useState(true);
   const [trLoading, setTrLoading] = useState(true);
   const [clinicsList, setClinicsList] = useState([]);
   const [warehouses, setWarehouses] = useState([]);
   // Filtros del historial de traslados (el usuario pregunta "qué se movió y cuándo").
   const [trFilters, setTrFilters] = useState({ from: '', to: '', warehouse: '', q: '' });
   const [transferModal, setTransferModal] = useState(false);
-  const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebounce(search, 300);
   const [categoryFilter, setCategoryFilter] = useState(''); // filtro por tipo
@@ -93,37 +92,22 @@ export default function Inventory() {
     finally { setBulkUploading(false); }
   };
 
-  // Contador de peticiones: solo la respuesta de la última búsqueda actualiza
-  // la lista. Evita que una respuesta antigua (fuera de orden) sobrescriba los
-  // resultados con datos obsoletos, p. ej. "vuelve a mostrar todos".
-  const reqRef = useRef(0);
-  const fetchProducts = async () => {
-    const reqId = ++reqRef.current;
-    try {
-      const res = await api.get('/products', {
-        // El inventario muestra también los inhabilitados (marcados), para poder habilitarlos.
-        params: { search: debouncedSearch, category: categoryFilter, inventoryCategory: categoriaFilter || undefined, lowStock: showLowStock || undefined, includeDisabled: 'true' },
-      });
-      if (reqId !== reqRef.current) return; // respuesta obsoleta: descartar
-      setProducts(res.data);
-    } catch {
-      if (reqId === reqRef.current) toast.error('Error al cargar productos');
-    } finally {
-      if (reqId === reqRef.current) setLoading(false);
-    }
-  };
+  const { items: products, setItems: setProducts, loading, reload: fetchProducts, pagination, loadMore } = useProgressiveList('/products', {
+    search: debouncedSearch, category: categoryFilter, inventoryCategory: categoriaFilter || undefined,
+    lowStock: showLowStock || undefined, includeDisabled: 'true',
+  }, { enabled: tab === 'products' });
+  // Los formularios conservan acceso al catálogo completo, pero solo lo piden
+  // al abrirse. Paginar la tabla no debe recortar las opciones de un traslado.
+  useEffect(() => {
+    if (!productModal && !movementModal && !transferModal) return;
+    const controller = new AbortController();
+    api.get('/products', { params: { includeDisabled: 'true' }, signal: controller.signal })
+      .then((r) => setCatalogProducts(r.data || []))
+      .catch((e) => { if (!controller.signal.aborted) toast.error(e.response?.data?.message || 'No se pudo cargar el catálogo'); });
+    return () => controller.abort();
+  }, [productModal, movementModal, transferModal]);
 
-  const fetchMovements = async () => {
-    setMovLoading(true);
-    try {
-      const res = await api.get('/inventory');
-      setMovements(res.data);
-    } catch {
-      toast.error('No se pudieron cargar los movimientos');
-    } finally {
-      setMovLoading(false);
-    }
-  };
+  const { items: movements, loading: movLoading, reload: fetchMovements, pagination: movPagination, loadMore: moreMovements } = useProgressiveList('/inventory', {}, { enabled: tab === 'movements' });
 
   /** Historial de traslados: el servidor ya devuelve UNA fila por documento con sus productos. */
   const fetchTransfers = async () => {
@@ -145,8 +129,6 @@ export default function Inventory() {
     }
   };
 
-  useEffect(() => { fetchProducts(); }, [debouncedSearch, categoryFilter, categoriaFilter, showLowStock]);
-  useEffect(() => { if (tab === 'movements') fetchMovements(); }, [tab]);
   useEffect(() => { if (tab === 'transfers') fetchTransfers(); }, [tab, trFilters]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     api.get('/clinics').then((r) => setClinicsList(r.data || [])).catch(() => {});
@@ -412,6 +394,7 @@ export default function Inventory() {
         </>
       )}
 
+      {tab === 'products' && <LoadMore pagination={pagination} loading={loading} onLoadMore={loadMore} count={products.length} />}
       {tab === 'movements' && (
         <div className="bg-white rounded-2xl shadow-md shadow-slate-200/60 border border-emerald-100 overflow-hidden">
           <div className="overflow-x-auto">
@@ -427,7 +410,7 @@ export default function Inventory() {
                 </tr>
               </thead>
               <tbody>
-                {movLoading ? (
+                {movLoading && !movements.length ? (
                   <tr><td colSpan="6" className="text-center py-10 text-slate-400 text-sm">Cargando movimientos…</td></tr>
                 ) : movements.length === 0 ? (
                   <tr><td colSpan="6"><EmptyState icon={HiOutlineArrowDown} title="No hay movimientos" hint="Los movimientos de inventario aparecerán aquí." /></td></tr>
@@ -464,6 +447,7 @@ export default function Inventory() {
       )}
 
       {/* Traslados entre bodegas: qué se movió, de dónde a dónde y cuándo */}
+      {tab === 'movements' && <LoadMore pagination={movPagination} loading={movLoading} onLoadMore={moreMovements} count={movements.length} />}
       {tab === 'transfers' && (
         <div className="space-y-4">
           <div className="bg-white rounded-2xl shadow-md shadow-slate-200/60 border border-emerald-100 p-4">
@@ -569,7 +553,7 @@ export default function Inventory() {
         onClose={() => setTransferModal(false)}
         onDone={() => { fetchProducts(); if (tab === 'transfers') fetchTransfers(); if (tab === 'movements') fetchMovements(); }}
         warehouses={warehouses}
-        products={products}
+        products={catalogProducts}
       />
 
       {/* Product Modal (formulario completo reutilizable) */}
@@ -577,7 +561,7 @@ export default function Inventory() {
         isOpen={productModal}
         onClose={() => setProductModal(false)}
         editingProduct={editingProductObj}
-        products={products}
+        products={catalogProducts}
         clinicsList={clinicsList}
         onSaved={() => { setProductModal(false); fetchProducts(); }}
       />
@@ -587,7 +571,7 @@ export default function Inventory() {
         <form onSubmit={handleMovementSubmit} className="space-y-4">
           <div>
             <label className="block text-sm font-medium text-slate-700 mb-1.5">Producto *</label>
-            <ProductSelect products={products} value={movementForm.product} onChange={(v) => setMovementForm({ ...movementForm, product: v })} placeholder="Seleccionar" required />
+            <ProductSelect products={catalogProducts} value={movementForm.product} onChange={(v) => setMovementForm({ ...movementForm, product: v })} placeholder="Seleccionar" required />
           </div>
           {warehouses.length > 0 && (
             <div>

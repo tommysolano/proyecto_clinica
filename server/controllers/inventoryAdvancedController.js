@@ -1037,6 +1037,21 @@ exports.warehouseStock = async (req, res) => {
         }))
         .sort((a, b) => (a.warehouse?.code || '~').localeCompare(b.warehouse?.code || '~')),
     })).sort((a, b) => (a.product.name || '').localeCompare(b.product.name || ''));
+    const paging = require('../utils/listPage').listPage(req.query);
+    if (paging) {
+      const summary = new Map();
+      for (const row of out) for (const w of row.warehouses) {
+        const key = String(w.warehouse?._id || '__sin__');
+        if (!summary.has(key)) summary.set(key, { key, warehouse: w.warehouse, qty: 0, productos: 0 });
+        const item = summary.get(key);
+        item.qty += w.qty;
+        if (w.qty) item.productos += 1;
+      }
+      const q = String(req.query.q || '').trim().toLocaleLowerCase();
+      const filtered = q ? out.filter((r) => `${r.product.name || ''} ${r.product.code || ''} ${r.product.barcode || ''}`.toLocaleLowerCase().includes(q)) : out;
+      return res.json({ ...require('../utils/listPage').pageResult(filtered.slice(paging.skip, paging.skip + paging.limit), filtered.length, paging),
+        stats: { warehouses: [...summary.values()].map((w) => ({ ...w, qty: kardex.round4(w.qty) })), products: out.length } });
+    }
     res.json(out);
   } catch (e) { res.status(500).json({ message: e.message }); }
 };
@@ -1217,7 +1232,7 @@ exports.stockHistory = async (req, res) => {
       const wh = warehouse ? await Warehouse.findById(warehouse).select('code name').lean() : null;
       ws.addRow([`Bodega: ${wh ? `${wh.code} - ${wh.name}` : 'Todas'} · del ${ddmm(cortes[0].desde)} al ${ddmm(new Date(ultimo))} · cortes por ${step}`]);
       const cab = ['Código', 'Producto'];
-      etiquetas.forEach((e) => cab.push(`${e.label} Sistema`, `${e.label} Físico`));
+      etiquetas.forEach((e) => cab.push(`${e.label} Existencias`));
       cab.push('Entradas', 'Salidas', 'Movimientos');
       ws.addRow(cab);
       ws.getRow(2).font = { bold: true };
@@ -1226,7 +1241,7 @@ exports.stockHistory = async (req, res) => {
       ws.getColumn(2).width = 40;
       for (const f of filas) {
         const fila = [f.product.code, f.product.name];
-        f.sistema.forEach((s, i) => fila.push(s, f.fisico[i]));
+        f.sistema.forEach((s) => fila.push(s));
         fila.push(f.entradas, f.salidas, f.movimientos);
         ws.addRow(fila);
       }
@@ -1351,12 +1366,27 @@ function countForRole(req, pc) {
 }
 
 exports.listCounts = async (req, res) => {
-  const items = await PhysicalCount.find({ clinic: req.clinicId })
+  const filter = { clinic: req.clinicId };
+  if (req.query.warehouse) filter.warehouse = req.query.warehouse;
+  const paging = require('../utils/listPage').listPage(req.query);
+  const query = PhysicalCount.find(filter)
     .populate('warehouse', 'code name')
     .populate('category', 'code name')
     .populate('responsible confirmedBy', 'name')
-    .sort({ date: -1 });
-  res.json(items.map((c) => countForRole(req, c)));
+    .sort({ date: -1, _id: -1 });
+  if (paging || req.query.summary === '1') query.select('-items');
+  if (paging) {
+    const [items, total] = await Promise.all([query.skip(paging.skip).limit(paging.limit).lean(), PhysicalCount.countDocuments(filter)]);
+    return res.json(require('../utils/listPage').pageResult(items.map((c) => countForRole(req, c)), total, paging));
+  }
+  res.json((await query).map((c) => countForRole(req, c)));
+};
+
+exports.getCount = async (req, res) => {
+  const count = await PhysicalCount.findOne({ _id: req.params.id, clinic: req.clinicId })
+    .populate('warehouse', 'code name').populate('category', 'code name').populate('responsible confirmedBy', 'name');
+  if (!count) return res.status(404).json({ message: 'Toma no encontrada' });
+  res.json(countForRole(req, count));
 };
 
 /**
@@ -1458,10 +1488,11 @@ exports.updateCount = async (req, res) => {
       for (const it of req.body.items) {
         const base = porProducto.get(String(it.product));
         if (!base) continue;
-        const contado = Number(it.countedQty ?? base.systemQty) || 0;
+        const contado = Number(it.countedQty ?? base.systemQty);
+        if (!Number.isFinite(contado) || contado < 0) return res.status(400).json({ message: 'La cantidad contada debe ser un número mayor o igual a cero.' });
         base.countedQty = contado;
         base.counted = it.counted !== undefined ? !!it.counted : true;
-        base.difference = kardex.round4(contado - base.systemQty);
+        base.difference = base.counted ? kardex.round4(contado - base.systemQty) : 0;
         base.adjustmentValue = kardex.round2(base.difference * base.unitCost);
         if (it.notes !== undefined) base.notes = it.notes;
       }
@@ -1740,6 +1771,7 @@ exports.confirmCount = async (req, res) => {
        * faltante = consume FIFO de SU bodega y se valora al costo real de lo que sale.
        */
       const conDiferencia = pc.items
+        .filter((it) => it.counted)
         .map((it) => ({ it, diff: kardex.round4((it.countedQty || 0) - (it.systemQty || 0)) }))
         .filter((x) => Math.abs(x.diff) >= 0.00001);
       const ajustes = conDiferencia.length;
@@ -1773,7 +1805,7 @@ exports.confirmCount = async (req, res) => {
         if (diff > 0) {
           const capa = {
             _id: new mongoose.Types.ObjectId(),
-            clinic: req.clinicId, product: it.product, warehouse: pc.warehouse, costCenter: null,
+            clinic: req.clinicId, product: it.product, warehouse: pc.warehouse, costCenter,
             lot: '', expiryDate: null, qtyInitial: diff, qtyRemaining: diff,
             unitCost: kardex.round4(Math.max(0, costoReal)), date,
             sourceModel: 'PhysicalCount', sourceRef: pc._id, createdBy: req.user._id,
@@ -1913,11 +1945,16 @@ exports.listAssets = async (req, res) => {
   if (req.query.status) filter.status = req.query.status;
   if (req.query.category) filter.category = req.query.category;
   if (req.query.locationClinic) filter.locationClinic = req.query.locationClinic;
-  const items = await FixedAsset.find(filter)
+  const paging = require('../utils/listPage').listPage(req.query);
+  const query = FixedAsset.find(filter)
     .populate('category assetType', 'code name')
     .populate('locationClinic', 'name nombreComercial')
-    .sort({ code: 1 });
-  res.json(items);
+    .sort({ code: 1, _id: 1 });
+  if (paging) {
+    const [items, total] = await Promise.all([query.skip(paging.skip).limit(paging.limit).lean(), FixedAsset.countDocuments(filter)]);
+    return res.json(require('../utils/listPage').pageResult(items, total, paging));
+  }
+  res.json(await query);
 };
 
 exports.getAsset = async (req, res) => {

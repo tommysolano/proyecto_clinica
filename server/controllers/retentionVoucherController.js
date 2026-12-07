@@ -337,8 +337,13 @@ exports.list = async (req, res) => {
     const q = { clinic: req.clinicId };
     if (req.query.estado) q.estado = req.query.estado;
     if (req.query.supplier) q.supplier = req.query.supplier;
-    const items = await RetentionVoucher.find(q).sort({ fechaEmision: -1 }).limit(1000);
-    res.json(items);
+    const { listPage, pageResult } = require('../utils/listPage');
+    const paging = listPage(req.query);
+    const request = RetentionVoucher.find(q).sort({ fechaEmision: -1, _id: -1 });
+    if (paging) request.skip(paging.skip).limit(paging.limit);
+    else request.limit(1000);
+    const [items, total] = await Promise.all([request, paging ? RetentionVoucher.countDocuments(q) : null]);
+    res.json(paging ? pageResult(items, total, paging) : items);
   } catch (e) {
     res.status(500).json({ message: 'Error al listar retenciones', error: e.message });
   }

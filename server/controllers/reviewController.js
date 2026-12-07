@@ -7,11 +7,15 @@ exports.list = async (req, res) => {
   try {
     const filter = { clinic: req.clinicId };
     if (req.query.status) filter.status = req.query.status;
-    const list = await ReviewRequest.find(filter)
+    const paging = require('../utils/listPage').listPage(req.query);
+    const query = ReviewRequest.find(filter)
       .populate('patient', 'firstName lastName phone')
-      .sort({ createdAt: -1 })
-      .limit(300);
-    res.json(list);
+      .sort({ createdAt: -1, _id: -1 });
+    if (paging) {
+      const [items, total] = await Promise.all([query.skip(paging.skip).limit(paging.limit).lean(), ReviewRequest.countDocuments(filter)]);
+      return res.json(require('../utils/listPage').pageResult(items, total, paging));
+    }
+    res.json(await query.limit(300));
   } catch (err) {
     res.status(500).json({ message: 'Error al listar reseñas', error: err.message });
   }

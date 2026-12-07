@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import LoadMore from '../components/LoadMore';
+import { mergeCommissionPage } from '../utils/progressiveCommissions';
 import NursingRecommendations from '../components/NursingRecommendations';
 import { useSearchParams } from 'react-router-dom';
 import api from '../api/axios';
@@ -111,6 +113,7 @@ export default function Commissions() {
   const [personasVistas, setPersonasVistas] = useState({});
   const [services, setServices] = useState([]);
   const [rawData, setData] = useState(null);
+  const [recommendationRevision, setRecommendationRevision] = useState(0);
   // El resumen solo vale para su área: al cambiar de pestaña no se enseñan los
   // doctores bajo «Enfermería» mientras llega la respuesta (ni al revés).
   const data = rawData && (rawData.area || 'doctor') === area ? rawData : null;
@@ -143,6 +146,8 @@ export default function Commissions() {
   const [payoutPreview, setPayoutPreview] = useState(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [savingPayout, setSavingPayout] = useState(false);
+  const summaryRequest = useRef(null);
+  useEffect(() => () => summaryRequest.current?.abort(), []);
 
   const filtrosBase = () => {
     const params = { start, end };
@@ -180,19 +185,24 @@ export default function Commissions() {
 
   const filtrosCC = () => ({ ...filtrosBase(), fecha: fechaCC });
 
-  const load = async () => {
+  const load = async (requestedPage = 1) => {
+    const page = Number.isInteger(requestedPage) ? requestedPage : 1;
+    summaryRequest.current?.abort();
+    const controller = new AbortController();
+    summaryRequest.current = controller;
     setLoading(true);
     try {
       const [resDoc, resCC] = await Promise.all([
-        isSuper && esPersonal ? api.get('/commissions/doctor-summary', { params: filtrosActuales() }) : null,
-        tab === 'marketing' ? api.get('/commissions/callcenter-summary', { params: filtrosCC() }) : null,
+        isSuper && esPersonal ? api.get('/commissions/doctor-summary', { params: { ...filtrosActuales(), paged: 1, limit: 5, page }, signal: controller.signal }) : null,
+        tab === 'marketing' ? api.get('/commissions/callcenter-summary', { params: filtrosCC(), signal: controller.signal }) : null,
       ]);
-      if (resDoc) setData(resDoc.data);
+      if (controller.signal.aborted) return;
+      if (resDoc) setData((previous) => mergeCommissionPage(previous, resDoc.data));
       if (resCC) setDataCC(resCC.data);
     } catch (err) {
-      toast.error(err.response?.data?.message || 'Error al cargar el resumen');
+      if (!controller.signal.aborted) toast.error(err.response?.data?.message || 'Error al cargar el resumen');
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   };
 
@@ -234,8 +244,9 @@ export default function Commissions() {
    * «Calcular» queda para forzar el recálculo a mano.
    */
   useEffect(() => {
+    setData(null);
     const t = setTimeout(load, 250);
-    return () => clearTimeout(t);
+    return () => { clearTimeout(t); summaryRequest.current?.abort(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [start, end, clinic, doctorFilter, statusFilter, serviceFilter, tab, fechaCC]);
 
@@ -681,7 +692,7 @@ export default function Commissions() {
             </label>
           )}
           <button
-            onClick={load}
+            onClick={() => { setRecommendationRevision((v) => v + 1); load(); }}
             className="px-4 py-2 bg-emerald-600 text-white rounded-xl shadow-sm shadow-emerald-600/20 text-sm border-none cursor-pointer hover:bg-emerald-700"
           >
             Calcular
@@ -748,12 +759,15 @@ export default function Commissions() {
 
       {loading && <div className="text-slate-500">Cargando...</div>}
 
-      {isSuper && tab === 'enfermeria' && <NursingRecommendations start={start} end={end} clinic={clinic} nurses={doctorFilter.join(',')} services={serviceFilter.join(',')} refresh={loading} />}
+      {isSuper && tab === 'enfermeria' && <NursingRecommendations refresh={recommendationRevision} start={start} end={end} clinic={clinic} nurses={doctorFilter.join(',')} services={serviceFilter.join(',')} />}
 
       {esPersonal && data && (
         <div className="space-y-3">
           {/* Totales del filtro: lo que pagaron los pacientes y lo que se debe a los doctores. */}
           <div className="bg-white rounded-xl border border-slate-200 p-3 space-y-3">
+            {data.pagination && <p className="text-xs text-slate-500">
+              Mostrando {data.doctors.length} de {data.pagination.total} profesionales. Los totales corresponden a los profesionales cargados{data.pagination.page < data.pagination.pages ? '; carga los siguientes para completar el período.' : '.'}
+            </p>}
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
               <Stat label="Citas en el filtro" value={data.totals?.total ?? 0} />
               <Stat
@@ -872,6 +886,9 @@ export default function Commissions() {
                       />
                       <Stat label="Ya pagado" tone="teal" value={money(d.paidTotal)} />
                       <Stat label="Por pagar" tone="amber" value={money(d.pendingTotal)} />
+                      {d.pendingBaseCount > 0 && <p className="col-span-full text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2">
+                        Cálculo pendiente de completar: {d.pendingBaseCount} cita(s) sin valor completo verificado. Revisa sus cobros o la corrección de base antes de pagar este período.
+                      </p>}
                     </div>
                     {!d.hasConfiguredCommissions && (
                       <p className="text-[11px] text-slate-400">
@@ -1073,6 +1090,7 @@ export default function Commissions() {
         </div>
       )}
 
+      {esPersonal && data?.pagination && <LoadMore pagination={data.pagination} loading={loading} count={data.doctors.length} onLoadMore={() => load(data.pagination.page + 1)} />}
       {tab === 'marketing' && dataCC && (
         <div className="space-y-3">
           {/* Totales del filtro: lo agendado por el call center y lo que se le paga. */}

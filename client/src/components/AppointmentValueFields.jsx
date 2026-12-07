@@ -234,6 +234,7 @@ export default function AppointmentValueFields({
                   );
                 })}
               </div>
+              {!advanceMethod && <p className="mt-2 text-xs text-amber-800">Selecciona cómo pagó para registrar el anticipo como saldo a favor. Sin forma de pago quedará pendiente de verificar.</p>}
             </div>
           )}
         </div>

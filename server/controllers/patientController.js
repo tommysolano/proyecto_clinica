@@ -735,7 +735,8 @@ exports.getSaldoAFavor = async (req, res) => {
         .limit(100)
         .lean(),
     ]);
-    res.json({ saldo, movimientos });
+    const pendingAdvances = await require('../services/appointmentAdvances').pending(req.clinicId, req.params.id);
+    res.json({ saldo, movimientos, pendingAdvances });
   } catch (error) {
     res.status(500).json({ message: 'Error al obtener el saldo a favor', error: error.message });
   }

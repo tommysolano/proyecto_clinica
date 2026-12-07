@@ -14,8 +14,8 @@ import { downloadFile } from '../../utils/download';
  * TOMA FÍSICA DESDE BODEGAS (nov-2026).
  *
  * Por bodega: se inicia una toma (congela lo que el sistema dice que hay), se descarga en Excel,
- * quien cuenta llena «Stock físico» y la sube. Aquí se ven los DOS inventarios lado a lado:
- * lo del sistema y lo contado, con la diferencia de cada producto.
+ * quien cuenta llena «Stock físico» y la sube. Compara las existencias del mismo inventario
+ * al iniciar la toma con lo contado, para registrar únicamente la diferencia.
  *
  * Confirmar la toma (ajustar el stock y generar el asiento) sigue siendo un paso aparte, en
  * Tomas físicas: es una decisión contable, no de quien cuenta.
@@ -66,7 +66,7 @@ export default function WarehouseCountPanel({ warehouses, initialWarehouse = '' 
   }, [activas.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const loadCounts = async () => {
-    try { const r = await api.get('/inventory-advanced/counts'); setCounts(r.data || []); }
+    try { const r = await api.get('/inventory-advanced/counts', { params: { summary: '1' } }); setCounts(r.data || []); }
     catch (e) { toast.error(e.response?.data?.message || 'No se pudieron cargar las tomas'); }
   };
   useEffect(() => { loadCounts(); }, []);
@@ -94,12 +94,13 @@ export default function WarehouseCountPanel({ warehouses, initialWarehouse = '' 
   // compuestos o están inhabilitados (si nadie los contó).
   const estadoToma = counts.find((c) => c._id === tomaId)?.status;
   useEffect(() => {
-    if (!tomaId || estadoToma !== 'BORRADOR') return undefined;
+    if (!tomaId) return undefined;
     let vivo = true;
-    api.post(`/inventory-advanced/counts/${tomaId}/refresh`)
+    const request = estadoToma === 'BORRADOR' ? api.post(`/inventory-advanced/counts/${tomaId}/refresh`) : api.get(`/inventory-advanced/counts/${tomaId}`);
+    request
       .then((r) => {
         if (!vivo) return;
-        reemplazar(r.data.count);
+        reemplazar(r.data.count || r.data);
         const { agregados, quitados } = r.data.cambios || {};
         if (agregados || quitados) toast(`Lista de la toma al día: ${agregados || 0} producto(s) nuevo(s), ${quitados || 0} quitado(s) (compuestos o inhabilitados).`, { icon: 'ℹ️', duration: 6000 });
       })

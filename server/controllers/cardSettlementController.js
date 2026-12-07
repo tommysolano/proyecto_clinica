@@ -368,11 +368,16 @@ async function resolveAccount(clinicId, selectedId, role, session) {
 exports.list = async (req, res) => {
   const filter = { clinic: req.clinicId };
   if (req.query.status) filter.status = req.query.status;
-  const items = await CardSettlement.find(filter)
+  const paging = require('../utils/listPage').listPage(req.query);
+    const query = CardSettlement.find(filter)
     .populate('supplier', 'razonSocial nombreComercial')
     .populate('bankAccount', 'name')
-    .sort({ issueDate: -1, createdAt: -1 });
-  res.json(items);
+    .sort({ issueDate: -1, createdAt: -1, _id: -1 });
+  if (paging) {
+      const [items, total] = await Promise.all([query.skip(paging.skip).limit(paging.limit).lean(), CardSettlement.countDocuments(filter)]);
+      return res.json(require('../utils/listPage').pageResult(items, total, paging));
+    }
+    res.json(await query);
 };
 
 exports.get = async (req, res) => {

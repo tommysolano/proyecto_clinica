@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import api from '../api/axios';
+import useProgressiveList from '../hooks/useProgressiveList';
+import LoadMore from '../components/LoadMore';
 import toast from 'react-hot-toast';
 import Modal from '../components/Modal';
 import { useAuth } from '../context/AuthContext';
@@ -32,8 +34,7 @@ const EMPTY = {
 
 export default function Discounts() {
   const { clinics = [] } = useAuth();
-  const [list, setList] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const { items: list, loading, reload: load, pagination, loadMore } = useProgressiveList('/discounts');
   const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(EMPTY);
@@ -44,22 +45,9 @@ export default function Discounts() {
   const toggleClinic = (id) => setForm((f) => ({ ...f, clinics: f.clinics.includes(id) ? f.clinics.filter((x) => x !== id) : [...f.clinics, id] }));
   const toggleProduct = (id) => setForm((f) => ({ ...f, products: f.products.includes(id) ? f.products.filter((x) => x !== id) : [...f.products, id] }));
 
-  const load = async () => {
-    setLoading(true);
-    try {
-      const r = await api.get('/discounts');
-      setList(r.data || []);
-    } catch (err) {
-      toast.error(err.response?.data?.message || 'Error');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    api.get('/products').then((r) => setProducts(r.data.products || r.data || []));
-    load();
-  }, []);
+    if (showModal) api.get('/products').then((r) => setProducts(r.data.products || r.data || [])).catch(() => {});
+  }, [showModal]);
 
   const submit = async (e) => {
     e.preventDefault();
@@ -163,6 +151,7 @@ export default function Discounts() {
         </table>
       </div>
 
+      <LoadMore pagination={pagination} loading={loading} onLoadMore={loadMore} count={list.length} />
       <Modal isOpen={showModal} onClose={() => setShowModal(false)} title={editing ? 'Editar descuento' : 'Nuevo descuento'}>
         <form onSubmit={submit} className="space-y-3">
           <label className="block">

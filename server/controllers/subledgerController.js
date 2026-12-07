@@ -2,6 +2,7 @@ const ExcelJS = require('exceljs');
 const Receivable = require('../models/Receivable');
 const Payable = require('../models/Payable');
 const { scopedDocuments } = require('../services/scopedDocuments');
+const { listPage, pageResult } = require('../utils/listPage');
 
 function modelForSide(side) {
   return side === 'AP' ? Payable : Receivable;
@@ -106,8 +107,17 @@ function agingFromDocs(docs, asOf) {
 exports.list = async (req, res) => {
   try {
     const Model = modelForSide(req.query.side);
-    const docs = await Model.find(buildListFilter(req)).sort({ issueDate: -1 }).limit(2000);
-    res.json(docs);
+    const filter = buildListFilter(req);
+    const paging = listPage(req.query);
+    const query = Model.find(filter).sort({ issueDate: -1, _id: -1 });
+    if (!paging) return res.json(await query.limit(2000));
+    const castFilter = Model.find(filter).cast(Model);
+    const [docs, total, balances] = await Promise.all([
+      query.skip(paging.skip).limit(paging.limit).lean(),
+      Model.countDocuments(filter),
+      Model.aggregate([{ $match: castFilter }, { $group: { _id: null, balance: { $sum: '$balance' } } }]),
+    ]);
+    res.json({ ...pageResult(docs, total, paging), stats: { balance: round2(balances[0]?.balance) } });
   } catch (e) {
     res.status(500).json({ message: 'Error al listar cartera', error: e.message });
   }
@@ -121,8 +131,13 @@ exports.aging = async (req, res) => {
   try {
     const Model = modelForSide(req.query.side);
     const asOf = parseAsOf(req);
-    const docs = await Model.find(buildAgingFilter(req));
+    const docs = await Model.find(buildAgingFilter(req)).select('party number balance dueDate issueDate').lean();
     const { rows, totals } = agingFromDocs(docs, asOf);
+    const paging = listPage(req.query);
+    if (paging) {
+      rows.sort((a, b) => a.partyName.localeCompare(b.partyName) || String(a.partyRef).localeCompare(String(b.partyRef)));
+      return res.json({ ...pageResult(rows.slice(paging.skip, paging.skip + paging.limit), rows.length, paging), stats: totals, asOf });
+    }
     res.json({ asOf, side: req.query.side === 'AP' ? 'AP' : 'AR', rows, totals });
   } catch (e) {
     res.status(500).json({ message: 'Error al calcular aging', error: e.message });
@@ -177,7 +192,10 @@ exports.cartera = async (req, res) => {
       side: req.query.side === 'AP' ? 'AP' : 'AR',
       asOf: corteDe(req),
       q: req.query.q || '',
+      paging: listPage(req.query),
+      filter: req.query.filter || 'todos',
     });
+    if (data.pagination) return res.json({ items: data.partes, pagination: data.pagination, stats: data.kpis });
     res.json(data);
   } catch (e) {
     res.status(500).json({ message: 'Error al cargar la cartera', error: e.message });

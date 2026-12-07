@@ -46,7 +46,26 @@ const miCajaAbierta = async (req, session = null) => {
  * Ven las cajas de todos y de todas las sucursales (nov-2026): el super administrador,
  * contabilidad (las audita) y marketing (solo lectura, ver routes/cashClosings).
  */
-const veTodo = (req) => !!req.user.isSuperAdmin || ['contabilidad', 'asistente_contable', 'marketing'].includes(req.role);
+const puedeCerrarOtra = (req) => !!req.user.isSuperAdmin || ['admin', 'contabilidad', 'asistente_contable'].includes(req.role);
+const veTodo = (req) => puedeCerrarOtra(req) || req.role === 'marketing';
+
+// Consulta ligera para el aviso global: no calcula saldos ni expone cajas ajenas.
+exports.sessionStatus = async (req, res) => {
+  try {
+    const punto = await puntoDelUsuario(req.clinicId, req.user._id);
+    const open = punto && await CashClosing.findOne(filtroCajaAbierta(req.clinicId, req.user._id, punto)).select('_id openedAt').lean();
+    res.json({ open: open || null, puntoEmision: punto ? { _id: punto._id, establecimiento: punto.establecimiento, codigo: punto.codigo } : null });
+  } catch (e) { res.status(500).json({ message: e.message }); }
+};
+
+exports.closingSummary = async (req, res) => {
+  try {
+    const closing = await CashClosing.findOne({ _id: req.params.id, clinic: { $in: await sucursalesEmpresa(req.clinicId) }, status: 'ABIERTA' }).populate('openedBy', 'name').populate('puntoEmision', PUNTO_FIELDS);
+    if (!closing || (!closing.puntoEmision && String(closing.clinic) !== String(req.clinicId))) return res.status(404).json({ message: 'Caja abierta no encontrada' });
+    if (String(closing.openedBy?._id) !== String(req.user._id) && !puedeCerrarOtra(req)) return res.status(403).json({ message: 'Solo puedes cerrar tu propia caja' });
+    res.json({ open: closing, live: await resumenSesion(closing, new Date()) });
+  } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
+};
 
 /**
  * Cajero y ADMIN ven solo SUS cajas (las que abrieron o cerraron), igual que cualquiera que
@@ -136,7 +155,7 @@ const dayRange = (dateStr) => {
  * Agrega las ventas (por método de pago) en un rango de fechas. Con `puntoEmision` solo
  * cuenta las ventas registradas desde ese punto de venta (caja por punto).
  */
-const salesByMethod = async (clinicIds, start, end, puntoEmision = null) => {
+const salesByMethod = async (clinicIds, start, end, puntoEmision = null, owner = null) => {
   const ids = Array.isArray(clinicIds) ? clinicIds : [clinicIds];
   const match = { clinic: { $in: ids.map(oid) }, status: 'completada', createdAt: { $gte: start, $lte: end } };
   if (puntoEmision) match.puntoEmision = oid(puntoEmision);
@@ -167,6 +186,14 @@ const salesByMethod = async (clinicIds, start, end, puntoEmision = null) => {
   ]);
   const byMethod = { efectivo: 0, tarjeta: 0, transferencia: 0 };
   rows.forEach((r) => { if (r._id in byMethod) byMethod[r._id] = +Number(r.amount || 0).toFixed(2); });
+  // Los anticipos y cobros de cartera entran a caja antes o después de la venta.
+  // Aplicar un anticipo en una venta no vuelve a ingresar efectivo.
+  const receipts = await require('../models/Payment').aggregate([
+    { $match: { clinic: { $in: ids.map(oid) }, type: 'COBRO', status: 'REGISTRADO', date: { $gte: start, $lte: end }, ...(owner ? { createdBy: oid(owner) } : {}) } },
+    { $group: { _id: '$method', total: { $sum: '$total' } } },
+  ]);
+  const methods = { EFECTIVO: 'efectivo', TARJETA: 'tarjeta', TRANSFERENCIA: 'transferencia', DEPOSITO: 'transferencia' };
+  for (const row of receipts) if (methods[row._id]) byMethod[methods[row._id]] = +((byMethod[methods[row._id]] || 0) + row.total).toFixed(2);
   return { byMethod, salesCount: totals[0]?.count || 0, totalSales: +Number(totals[0]?.total || 0).toFixed(2) };
 };
 
@@ -180,7 +207,7 @@ const resumenSesion = async (closing, end, session = null) => {
   const duenio = punto ? (closing.openedBy?._id || closing.openedBy) : null;
   // Con punto, lo cobrado desde cualquier sucursal de la empresa (la caja es del punto).
   const clinicId = await sucursalesDeLaCaja(closing);
-  const { byMethod, salesCount, totalSales } = await salesByMethod(clinicId, closing.openedAt, end, punto);
+  const { byMethod, salesCount, totalSales } = await salesByMethod(clinicId, closing.openedAt, end, punto, duenio);
   // Efectivo esperado = fondo inicial + neto de la cuenta Caja en el mayor
   // (incluye ventas de contado, cobros de crédito en efectivo, gastos de caja
   //  chica, retiros y depósitos), sin doble conteo.
@@ -246,6 +273,7 @@ exports.open = async (req, res) => {
       notes: req.body.notes || '',
     });
     res.status(201).json(closing);
+    require('../realtime').emitToUser(req.user._id, 'cash-session:changed', {});
   } catch (e) { res.status(e.status || 400).json({ message: e.message, code: e.code }); }
 };
 
@@ -293,14 +321,18 @@ exports.list = async (req, res) => {
       if (req.query.startDate) filter.date.$gte = localDate(req.query.startDate, '00:00:00');
       if (req.query.endDate) filter.date.$lte = localDate(req.query.endDate, '23:59:59.999');
     }
-    const items = await CashClosing.find(filter)
+    const paging = require('../utils/listPage').listPage(req.query);
+    const query = CashClosing.find(filter)
       .populate('closedBy', 'name')
       .populate('openedBy', 'name')
       .populate('puntoEmision', PUNTO_FIELDS)
       .populate('clinic', 'name')
-      .sort({ date: -1 })
-      .limit(500);
-    res.json(items);
+      .sort({ date: -1, _id: -1 });
+    if (paging) {
+      const [items, total] = await Promise.all([query.skip(paging.skip).limit(paging.limit).lean(), CashClosing.countDocuments(filter)]);
+      return res.json(require('../utils/listPage').pageResult(items, total, paging));
+    }
+    res.json(await query.limit(500));
   } catch (e) { res.status(500).json({ message: e.message }); }
 };
 
@@ -628,7 +660,7 @@ exports.close = async (req, res) => {
         }
         if (!closing) throw Object.assign(new Error('Caja abierta no encontrada'), { status: 404 });
         // El cajero solo cierra SU caja; admin/contabilidad pueden cerrar la de otro.
-        if (req.role === 'cajero' && !req.user.isSuperAdmin && String(closing.openedBy) !== String(req.user._id)) {
+        if (!puedeCerrarOtra(req) && String(closing.openedBy) !== String(req.user._id)) {
           throw Object.assign(new Error('Solo puedes cerrar tu propia caja'), { status: 403 });
         }
 
@@ -659,6 +691,7 @@ exports.close = async (req, res) => {
         return closing._id;
       });
       const closing = await CashClosing.findById(closingId);
+      require('../realtime').emitToUser(closing.openedBy, 'cash-session:changed', {});
       return res.json({ ...closing.toObject(), accountingWarning: null });
     }
   } catch (e) { res.status(e.status || 400).json({ message: e.message }); }

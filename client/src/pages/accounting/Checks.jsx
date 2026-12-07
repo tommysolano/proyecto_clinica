@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../../api/axios';
+import useProgressiveList from '../../hooks/useProgressiveList';
+import useDebounce from '../../hooks/useDebounce';
+import LoadMore from '../../components/LoadMore';
 import toast from 'react-hot-toast';
 import Modal from '../../components/Modal';
 import Field from '../../components/Field';
@@ -16,22 +19,16 @@ export default function Checks() {
   const [account, setAccount] = useState('');
   const [status, setStatus] = useState('');
   const [q, setQ] = useState('');
-  const [list, setList] = useState([]);
+
   const [show, setShow] = useState(false);
   const [range, setRange] = useState({ from: '', to: '' });
 
   useEffect(() => { api.get('/banks/accounts').then((r) => { setAccounts(r.data || []); if (r.data?.[0]) setAccount(r.data[0]._id); }).catch(() => {}); }, []);
-  const load = async () => {
-    if (!account) return;
-    try {
-      const r = await api.get('/banks/checks', { params: { bankAccount: account, status: status || undefined, q: q.trim() || undefined } });
-      setList(r.data || []);
-    } catch (e) { toast.error(e.response?.data?.message || 'Error'); }
-  };
-  useEffect(() => { load(); /* eslint-disable-next-line */ }, [account, status, q]);
+  const search = useDebounce(q, 300);
+  const { items: list, stats, pagination, loading, loadMore, reload: load } = useProgressiveList('/banks/checks', { bankAccount: account, status: status || undefined, q: search.trim() || undefined }, { enabled: !!account });
 
   const resumen = ['DISPONIBLE', 'GIRADO', 'COBRADO', 'ANULADO']
-    .map((s) => ({ s, n: list.filter((c) => c.status === s).length }))
+    .map((s) => ({ s, n: stats?.[s] || 0 }))
     .filter((x) => x.n > 0);
 
   const generate = async () => {
@@ -104,6 +101,7 @@ export default function Checks() {
         Un cheque solo se puede usar si está <b>registrado en esta chequera</b> y disponible: al pagar con
         un número que no existe (o ya usado), el sistema lo rechaza indicando el rango registrado.
       </p>
+      <LoadMore pagination={pagination} loading={loading} onLoadMore={loadMore} count={list.length} />
       <Modal isOpen={show} onClose={() => setShow(false)} title="Generar chequera">
         <div className="space-y-3">
           <p className="text-sm text-slate-500">Crea un rango de cheques disponibles para la cuenta seleccionada.</p>

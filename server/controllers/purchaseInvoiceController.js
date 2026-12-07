@@ -958,6 +958,7 @@ async function postInventoryEntries(inv, req, session) {
     if (!it.product || !it.quantity || it.quantity <= 0) continue;
     const prod = await Product.findOne({ _id: it.product, clinic: require('../utils/catalogoEmpresa').filtroCatalogo(req.clinicId) }).session(session || null);
     if (!prod || prod.unlimited || prod.category === 'servicio') continue;
+    if (!it.warehouse) throw Object.assign(new Error(`Selecciona la bodega de destino para "${prod.name}". La compra debe ingresar a una bodega.`), { status: 400 });
     const qty = Number(it.quantity);
     const unitCost = Number(it.unitPrice) || 0;
     // Centro de costo EFECTIVO de la línea (ya resuelto contra la bodega en
@@ -984,6 +985,7 @@ async function postInventoryEntries(inv, req, session) {
     prod.averageCost = cur.averageCost;
     if (unitCost > 0) prod.purchasePrice = unitCost;
     await prod.save({ session });
+    const warehouseStock = await kardex.currentStock({ clinicId: req.clinicId, product: prod._id, warehouse: it.warehouse }, session);
     await InventoryMovement.create([{
       clinic: req.clinicId,
       product: prod._id,
@@ -991,7 +993,7 @@ async function postInventoryEntries(inv, req, session) {
       quantity: qty,
       unitCost,
       totalCost: +(qty * unitCost).toFixed(2),
-      balanceAfter: cur.qty,
+      balanceAfter: warehouseStock.qty,
       lot: it.lot || '',
       expiryDate: it.expiryDate || null,
       // La BODEGA y el CENTRO viajan con el movimiento, no solo con la capa: sin ellos el

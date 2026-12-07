@@ -38,23 +38,23 @@ async function seed() {
   return { clinicId, admin, cajera, conta, sa, deAdmin, deCajera };
 }
 
-test('el admin ve solo sus cajas; contabilidad y super admin ven todas', async () => {
+test('director general, contabilidad y super admin ven todas; cajero conserva solo sus cajas', async () => {
   const { clinicId, admin, cajera, conta, sa, deAdmin, deCajera } = await seed();
   const ids = async (u, role) => (await H.runController(cashClosing.list, como(clinicId, u, role, { query: { clinic: 'all' } }))).payload.map((c) => String(c._id)).sort();
 
-  assert.deepEqual(await ids(admin, 'admin'), [String(deAdmin._id)]);
+  assert.deepEqual(await ids(admin, 'admin'), [String(deAdmin._id), String(deCajera._id)].sort());
   assert.deepEqual(await ids(cajera, 'cajero'), [String(deCajera._id)]);
   assert.deepEqual(await ids(conta, 'contabilidad'), [String(deAdmin._id), String(deCajera._id)].sort());
   assert.deepEqual(await ids(sa, 'admin'), [String(deAdmin._id), String(deCajera._id)].sort());
 
   // Detalle de la caja de otra persona: el admin no; el super admin sí.
   const verDetalle = (u, role) => H.runController(cashClosing.detail, como(clinicId, u, role, { params: { id: String(deCajera._id) }, query: {} }));
-  assert.equal((await verDetalle(admin, 'admin')).statusCode, 403);
+  assert.equal((await verDetalle(admin, 'admin')).statusCode, 200);
   assert.equal((await verDetalle(sa, 'admin')).statusCode, 200);
 
   // El filtro de sucursales («todas») es solo del super admin.
   const branches = async (u, role) => (await H.runController(cashClosing.branches, como(clinicId, u, role))).payload.canSeeAll;
-  assert.equal(await branches(admin, 'admin'), false);
+  assert.equal(await branches(admin, 'admin'), true);
   assert.equal(await branches(sa, 'admin'), true);
 });
 

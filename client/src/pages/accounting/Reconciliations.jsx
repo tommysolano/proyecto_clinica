@@ -1,5 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import api from '../../api/axios';
+import useProgressiveList from '../../hooks/useProgressiveList';
+import LoadMore from '../../components/LoadMore';
 import toast from 'react-hot-toast';
 import Modal from '../../components/Modal';
 import Field from '../../components/Field';
@@ -20,7 +22,7 @@ const PENDING_GROUPS = [
 ];
 
 export default function Reconciliations() {
-  const [list, setList] = useState([]);
+  const { items: list, pagination, loading, loadMore, reload: load } = useProgressiveList('/banks/reconciliations');
   const [banks, setBanks] = useState([]);
   const [show, setShow] = useState(false);
   const [selected, setSelected] = useState(null);
@@ -32,13 +34,8 @@ export default function Reconciliations() {
   // Las importadas de Contífico son de solo lectura aunque allá sigan «Pendiente».
   const isDraft = selected?.status === 'BORRADOR' && selected?.source !== 'CONTIFICO';
 
-  const load = async () => {
-    try { const r = await api.get('/banks/reconciliations'); setList(r.data || []); }
-    catch (e) { toast.error(e.response?.data?.message || 'Error'); }
-  };
   useEffect(() => {
     api.get('/banks/accounts').then((r) => setBanks(r.data || []));
-    load();
   }, []);
 
   const openDetail = async (c) => {
@@ -395,6 +392,7 @@ export default function Reconciliations() {
         )}
       </div>
 
+      <LoadMore pagination={pagination} loading={loading} onLoadMore={loadMore} count={list.length} />
       <Modal isOpen={show} onClose={() => setShow(false)} title="Nueva conciliación">
         <form onSubmit={start} className="space-y-3">
           <Field label="Cuenta bancaria" required>

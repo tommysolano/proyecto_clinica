@@ -685,7 +685,7 @@ async function datosDoctorServicios(req) {
       : [{ 'serviceAttendants.doctors': oid }, filtroCitasConDoctor([oid])];
   }
   const citas = await Appointment.find(query)
-    .select('date startTime status clinic patient doctor attendedByNurse turns serviceItem serviceName additionalServices serviceAttendants agreedValue advancePayment advanceAmount isCanje isCortesia')
+    .select('date startTime status clinic patient doctor attendedByNurse turns serviceItem serviceName additionalServices serviceAttendants agreedValue advancePayment advanceAmount isCanje isCortesia noChargeServices')
     .populate('patient', 'firstName lastName')
     .populate('doctor', 'name')
     .populate('attendedByNurse', 'name')
@@ -725,7 +725,7 @@ exports.doctorServicesExcel = async (req, res) => {
         { header: 'Valor identificado', key: 'valor', money: true },
         { header: 'Citas sin valor identificado', key: 'sinValor', number: true },
       ],
-      rows: d.doctores,
+      rows: d.doctores.map((doc) => ({ ...doc, valor: doc.sinValor === doc.citas ? null : doc.valor })),
       notes: [
         'Un servicio atendido por varios profesionales se le cuenta a CADA uno con su valor completo: la suma por profesional puede superar el total del filtro.',
         `Total de la clínica (cada servicio una vez): ${d.totales.citas} citas, ${d.totales.servicios} servicios, ${dinero(d.totales.valor)}.`,
@@ -746,7 +746,7 @@ exports.doctorServicesExcel = async (req, res) => {
         { header: 'Atenciones compartidas', key: 'compartidos', number: true },
         { header: 'Con quién', key: 'conQuienTxt', width: 40 },
       ],
-      rows: d.doctores.flatMap((doc) => doc.porServicio.map((p) => ({ doctor: doc.doctor, ...p, conQuienTxt: p.conQuien.join(', ') }))),
+      rows: d.doctores.flatMap((doc) => doc.porServicio.map((p) => ({ doctor: doc.doctor, ...p, valor: p.sinValor === p.cantidad ? null : p.valor, conQuienTxt: p.conQuien.join(', ') }))),
     });
     XL.addSheet(wb, {
       title: 'Detalle',

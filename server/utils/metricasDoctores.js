@@ -90,7 +90,7 @@ function construirMetricas(citas, { doctor = null, area = 'doctor' } = {}) {
     if (!servicios.length) continue;
     const porServicio = c._atendido?.porServicio || {};
     const valorServicio = (s) => {
-      if (s.id && porServicio[s.id] != null) return Number(porServicio[s.id]) || 0;
+      if (s.id && Object.prototype.hasOwnProperty.call(porServicio, s.id)) return porServicio[s.id] == null ? null : Number(porServicio[s.id]) || 0;
       // Sin reparto (cita sin servicio o sin valor por servicio): lo de la visita entre sus servicios.
       const serv = c._atendido?.servicios;
       return serv == null ? null : (Number(serv) || 0) / servicios.length;

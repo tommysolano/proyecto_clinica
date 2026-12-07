@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import api from '../api/axios';
 import Modal from '../components/Modal';
 import { downloadFile } from '../utils/download';
@@ -424,6 +424,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
   const [recibido, setRecibido] = useState('');
   // Saldo a favor del paciente de la venta (se carga más abajo, cuando se conoce el paciente).
   const [saldoAFavor, setSaldoAFavor] = useState(0);
+  const [pendingAdvances, setPendingAdvances] = useState([]);
   const [patientSearch, setPatientSearch] = useState('');
   // Personas registradas en Personas con el rol CLIENTE. El buscador de la venta solo miraba
   // los PACIENTES: quien registraba un cliente por allí no lo encontraba nunca al facturar,
@@ -1121,12 +1122,14 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
     if (!form.patient) { setEnlazadoPorCedula(''); cedulaEnlazadaRef.current = ''; }
   }, [form.patient]);
   useEffect(() => {
-    if (!modalOpen || !pacienteVenta) { setSaldoAFavor(0); return undefined; }
+    if (!modalOpen || !pacienteVenta) { setSaldoAFavor(0); setPendingAdvances([]); return undefined; }
     let vivo = true;
-    api.get(`/patients/${pacienteVenta}/saldo-a-favor`)
-      .then((r) => { if (vivo) setSaldoAFavor(Number(r.data?.saldo) || 0); })
-      .catch(() => { if (vivo) setSaldoAFavor(0); });
-    return () => { vivo = false; };
+    const refresh = () => api.get(`/patients/${pacienteVenta}/saldo-a-favor`)
+      .then((r) => { if (vivo) { setSaldoAFavor(Number(r.data?.saldo) || 0); setPendingAdvances(r.data?.pendingAdvances || []); } })
+      .catch(() => { if (vivo) { setSaldoAFavor(0); setPendingAdvances([]); } });
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => { vivo = false; window.removeEventListener('focus', refresh); };
   }, [modalOpen, pacienteVenta]);
 
   /**
@@ -2580,6 +2583,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 {/* SALDO A FAVOR OBLIGATORIO (nov-2026): se aplica solo, primero, hasta donde
                     alcance. Los métodos de abajo cubren únicamente lo que falta. */}
+                {pendingAdvances.length > 0 && <div className="sm:col-span-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">Este paciente tiene {pendingAdvances.length} pagos adelantados pendientes de verificar. Revisa su <Link to={'/patients/' + pacienteVenta} target="_blank" className="underline font-semibold">saldo a favor en el perfil</Link> antes de cobrar.</div>}
                 {saldoAplicado > 0 && (
                   <div className="sm:col-span-3 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900 space-y-0.5">
                     <p>

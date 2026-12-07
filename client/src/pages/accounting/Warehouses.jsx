@@ -1,11 +1,14 @@
 import { useAuth } from '../../context/AuthContext';
-import { useEffect, useMemo, useState, Fragment } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import api from '../../api/axios';
+import useProgressiveList from '../../hooks/useProgressiveList';
+import useDebounce from '../../hooks/useDebounce';
+import LoadMore from '../../components/LoadMore';
 import toast from 'react-hot-toast';
 import Modal from '../../components/Modal';
 import Field from '../../components/Field';
 import { HiOutlinePlus, HiOutlineCube, HiOutlinePencilSquare, HiOutlineTrash, HiOutlineArrowsRightLeft, HiOutlineDocumentText, HiOutlineMagnifyingGlass } from 'react-icons/hi2';
-import { fmt, fmtDate } from './_utils';
+import { fmt } from './_utils';
 import AccountSelect from '../../components/AccountSelect';
 import JournalEntryViewModal from '../../components/JournalEntryViewModal';
 import TransferStockModal from '../../components/TransferStockModal';
@@ -24,12 +27,10 @@ export default function Warehouses() {
   const { restrictedAdmin } = useAuth();
   const [tab, setTab] = useState('list');
   const [list, setList] = useState([]);
-  const [stock, setStock] = useState([]);
+
   const [transfers, setTransfers] = useState([]);
   const [products, setProducts] = useState([]);
-  const [loadingStock, setLoadingStock] = useState(false);
-  // Lo último CONTADO de cada producto en cada bodega (toma física): [{ product, warehouse, qty, date, code }]
-  const [fisico, setFisico] = useState([]);
+
   // Existencias: '' = todas las bodegas (vista por producto); un id = solo esa bodega.
   const [bodegaSel, setBodegaSel] = useState('');
   const [busq, setBusq] = useState('');
@@ -54,40 +55,39 @@ export default function Warehouses() {
     try { const r = await api.get('/inventory-advanced/warehouses'); setList(r.data || []); }
     catch (e) { toast.error(e.response?.data?.message || 'Error'); }
   };
-  const loadStock = async () => {
-    setLoadingStock(true);
-    try {
-      const [r, f] = await Promise.all([
-        api.get('/inventory-advanced/warehouse-stock'),
-        api.get('/inventory-advanced/physical-stock').catch(() => ({ data: [] })),
-      ]);
-      setStock(r.data || []);
-      setFisico(f.data || []);
-    }
-    catch (e) { toast.error(e.response?.data?.message || 'Error'); }
-    finally { setLoadingStock(false); }
-  };
+  const search = useDebounce(busq, 300);
+  const { items: stock, stats: stockStats, pagination, loading: loadingStock, loadMore, reload: loadStock } = useProgressiveList('/inventory-advanced/warehouse-stock', { q: search }, { enabled: tab === 'stock' });
   const loadTransfers = async () => {
     try { const r = await api.get('/inventory-advanced/transfers'); setTransfers(r.data || []); }
     catch (e) { toast.error(e.response?.data?.message || 'Error'); }
   };
   useEffect(() => {
-    loadWarehouses();
-    api.get('/products', { params: { includeDisabled: 'true' } }).then((r) => setProducts((r.data || []).filter((p) => !p.unlimited))).catch(() => {});
-    api.get('/chart-of-accounts', { params: { active: true } }).then((r) => setAccounts(r.data || [])).catch(() => {});
-    api.get('/cost-centers', { params: { active: true } }).then((r) => setCostCenters(r.data || [])).catch(() => {});
+    api.get('/inventory-advanced/warehouses').then((r) => setList(r.data || [])).catch((e) => toast.error(e.response?.data?.message || 'Error'));
   }, []);
 
   useEffect(() => {
-    if (tab === 'stock') loadStock();
-    if (tab === 'transfers') { loadStock(); loadTransfers(); }
+    if (showTransfer) api.get('/products', { params: { includeDisabled: 'true' } }).then((r) => setProducts((r.data || []).filter((p) => !p.unlimited))).catch(() => {});
+  }, [showTransfer]);
+  useEffect(() => {
+    if (!show) return;
+    api.get('/chart-of-accounts', { params: { active: true } }).then((r) => setAccounts(r.data || [])).catch(() => {});
+    api.get('/cost-centers', { params: { active: true } }).then((r) => setCostCenters(r.data || [])).catch(() => {});
+  }, [show]);
+
+  useEffect(() => {
+    if (tab !== 'transfers') return;
+    const controller = new AbortController();
+    api.get('/inventory-advanced/transfers', { signal: controller.signal }).then((r) => setTransfers(r.data || []))
+      .catch((e) => { if (!controller.signal.aborted) toast.error(e.response?.data?.message || 'Error'); });
+    return () => controller.abort();
   }, [tab]);
 
   /** Totales POR BODEGA: unidades y cuántos productos tienen existencias en ella. */
   const resumenBodegas = useMemo(() => {
     const acc = new Map();
     list.filter((w) => w.active !== false).forEach((w) => acc.set(String(w._id), { warehouse: w, qty: 0, productos: 0 }));
-    for (const s of stock) {
+    for (const item of stockStats?.warehouses || []) acc.set(item.key, { ...item, warehouse: acc.get(item.key)?.warehouse || item.warehouse });
+    for (const s of stockStats ? [] : stock) {
       for (const w of s.warehouses) {
         const k = claveBodega(w.warehouse);
         if (!acc.has(k)) acc.set(k, { warehouse: w.warehouse, qty: 0, productos: 0 });
@@ -100,19 +100,8 @@ export default function Warehouses() {
       .map(([key, r]) => ({ key, ...r, qty: +r.qty.toFixed(4) }))
       .sort((a, b) => (b.warehouse?.isMain ? 1 : 0) - (a.warehouse?.isMain ? 1 : 0)
         || String(a.warehouse?.code || '~').localeCompare(String(b.warehouse?.code || '~')));
-  }, [list, stock]);
+  }, [list, stock, stockStats]);
 
-  /**
-   * MATRIZ DE EXISTENCIAS (nov-2026, a pedido de contabilidad): una fila por producto con TODO a
-   * la vista, sin desplegables — stock del sistema y de la toma física en total y por cada
-   * bodega. «Física» es lo último que se contó de ese producto en esa bodega (su toma más
-   * reciente); el total físico suma solo las bodegas donde se contó.
-   */
-  const fisicoPorClave = useMemo(() => {
-    const m = new Map();
-    for (const f of fisico) m.set(`${f.product}|${f.warehouse}`, f);
-    return m;
-  }, [fisico]);
   // Columnas: la bodega elegida, o todas las del resumen (activas + las que aún tienen stock).
   /** El reporte abre consolidado; sus propios filtros permiten elegir un centro. */
   const abrirReporteProducto = (productId) => {
@@ -127,21 +116,15 @@ export default function Warehouses() {
       .map((s) => {
         const porBodega = columnas.map((c) => {
           const sis = s.warehouses.find((w) => claveBodega(w.warehouse) === c.key);
-          const fis = c.key === SIN_BODEGA ? null : fisicoPorClave.get(`${s.product._id}|${c.key}`) || null;
-          return { key: c.key, sistema: Number(sis?.qty) || 0, fisico: fis };
+          return { key: c.key, sistema: Number(sis?.qty) || 0 };
         });
-        const contadas = porBodega.filter((b) => b.fisico);
         return {
           product: s.product,
           porBodega,
           sistema: +porBodega.reduce((a, b) => a + b.sistema, 0).toFixed(4),
-          fisico: contadas.length ? +contadas.reduce((a, b) => a + (Number(b.fisico.qty) || 0), 0).toFixed(4) : null,
-          contadas: contadas.length,
-          // El total físico se compara con el sistema de las MISMAS bodegas contadas (no con todo).
-          sistemaContadas: +contadas.reduce((a, b) => a + b.sistema, 0).toFixed(4),
         };
       });
-  }, [stock, busq, columnas, fisicoPorClave]);
+  }, [stock, busq, columnas]);
 
   // --- CRUD bodega ---
   const submit = async (e) => {
@@ -268,7 +251,7 @@ export default function Warehouses() {
             <p className={`text-[11px] uppercase m-0 ${bodegaSel === '' ? 'text-emerald-100' : 'text-slate-500'}`}>Todas las bodegas</p>
             <p className="text-xl font-bold font-mono m-0">{fmt(resumenBodegas.reduce((s, r) => s + r.qty, 0))}</p>
             <p className={`text-[11px] m-0 ${bodegaSel === '' ? 'text-emerald-100' : 'text-slate-500'}`}>
-              unidades · {stock.length} productos
+              unidades · {stockStats?.products ?? stock.length} productos
             </p>
           </button>
           {resumenBodegas.map((r) => {
@@ -314,27 +297,18 @@ export default function Warehouses() {
             )}
           </div>
           <p className="px-3 py-1.5 text-[11px] text-slate-500 border-b border-slate-100">
-            <b>Sistema</b>: existencias del kardex hoy. <b>Física</b>: lo último que se contó en una toma física
-            (pasa el cursor para ver cuál y cuándo); <span className="text-amber-700 font-medium">en ámbar</span> si no coincide con el sistema; «—» si nunca se contó.
+            Existencias actuales por bodega, actualizadas con compras, ventas y traslados. Las tomas físicas verifican estas cantidades; al confirmarlas se registra el ajuste en el mismo kardex.
           </p>
           <div className="overflow-x-auto">
             <table className="tbl text-sm min-w-max">
               <thead className="bg-emerald-50 text-xs uppercase text-emerald-800">
                 <tr>
-                  <th rowSpan={2} className="px-3 py-2 text-left sticky left-0 z-10 bg-emerald-50 min-w-[220px] border-r border-emerald-100">Producto</th>
-                  {!bodegaSel && <th colSpan={2} className="px-3 py-1.5 text-center border-r border-emerald-100">Total</th>}
+                  <th className="px-3 py-2 text-left sticky left-0 z-10 bg-emerald-50 min-w-[220px] border-r border-emerald-100">Producto</th>
+                  {!bodegaSel && <th className="px-3 py-1.5 text-right border-r border-emerald-100">Total</th>}
                   {columnas.map((c) => (
-                    <th key={c.key} colSpan={2} className="px-3 py-1.5 text-center border-r border-emerald-100 whitespace-nowrap normal-case font-semibold" title={c.warehouse?.name || 'Sin bodega'}>
+                    <th key={c.key} className="px-3 py-1.5 text-right border-r border-emerald-100 whitespace-nowrap normal-case font-semibold" title={c.warehouse?.name || 'Sin bodega'}>
                       {c.warehouse ? <><span className="font-mono">{c.warehouse.code}</span> · {c.warehouse.name}</> : 'Sin bodega'}
                     </th>
-                  ))}
-                </tr>
-                <tr className="text-[10px]">
-                  {[...(bodegaSel ? [] : ['total']), ...columnas.map((c) => c.key)].map((k) => (
-                    <Fragment key={k}>
-                      <th className="px-3 py-1 text-right">Sistema</th>
-                      <th className="px-3 py-1 text-right border-r border-emerald-100">Física</th>
-                    </Fragment>
                   ))}
                 </tr>
               </thead>
@@ -345,14 +319,7 @@ export default function Warehouses() {
                     {busq.trim() ? 'Ningún ítem coincide con la búsqueda.' : 'No hay ítems inventariables.'}
                   </td></tr>
                 )}
-                {!loadingStock && filas.map((f) => {
-                  const celdaFisica = (fis, sistema, extraTitle = '') => {
-                    if (fis == null) return <td className="px-3 py-2 text-right font-mono text-slate-300 border-r border-slate-100">—</td>;
-                    const qty = typeof fis === 'object' ? Number(fis.qty) || 0 : fis;
-                    const difiere = Math.abs(qty - sistema) > 0.0001;
-                    const title = typeof fis === 'object' ? `Toma ${fis.code || ''} del ${fmtDate(fis.date)}` : extraTitle;
-                    return <td title={title} className={`px-3 py-2 text-right font-mono border-r border-slate-100 ${difiere ? 'text-amber-700 font-semibold bg-amber-50/60' : 'text-slate-700'}`}>{fmt(qty)}</td>;
-                  };
+                {filas.map((f) => {
                   const celdaSistema = (q) => <td className={`px-3 py-2 text-right font-mono ${q < 0 ? 'text-rose-700 font-semibold' : q === 0 ? 'text-slate-400' : ''}`}>{fmt(q)}</td>;
                   return (
                     <tr key={f.product._id} className="border-t hover:bg-slate-50">
@@ -368,17 +335,9 @@ export default function Warehouses() {
                           <div className="text-[11px] text-slate-400 font-mono">{f.product.code}</div>
                         </button>
                       </td>
-                      {!bodegaSel && (
-                        <>
-                          {celdaSistema(f.sistema)}
-                          {celdaFisica(f.fisico, f.sistemaContadas, `Suma de lo contado en ${f.contadas} bodega(s); en esas bodegas el sistema dice ${fmt(f.sistemaContadas)}`)}
-                        </>
-                      )}
+                      {!bodegaSel && celdaSistema(f.sistema)}
                       {f.porBodega.map((b) => (
-                        <Fragment key={b.key}>
-                          {celdaSistema(b.sistema)}
-                          {celdaFisica(b.fisico, b.sistema)}
-                        </Fragment>
+                        <td key={b.key} className={`px-3 py-2 text-right font-mono ${b.sistema < 0 ? 'text-rose-700' : ''}`}>{fmt(b.sistema)}</td>
                       ))}
                     </tr>
                   );
@@ -392,7 +351,7 @@ export default function Warehouses() {
       {/* --- Pestaña Toma física: sistema vs. lo contado, por Excel --- */}
       {tab === 'count' && <WarehouseCountPanel warehouses={list} initialWarehouse={bodegaToma} />}
 
-      {/* --- Pestaña Movimiento por fechas: sistema vs. físico por fecha, y rotación --- */}
+      {/* --- Pestaña Movimiento por fechas: existencias y rotación --- */}
       {tab === 'history' && <StockHistoryPanel warehouses={list} />}
 
       {/* --- Pestaña Traslados --- */}
@@ -482,6 +441,7 @@ export default function Warehouses() {
       </Modal>
 
       {/* Traslado: uno o VARIOS productos en el mismo documento (modal compartido). */}
+      {tab === 'stock' && <LoadMore pagination={pagination} loading={loadingStock} onLoadMore={loadMore} count={stock.length} />}
       <TransferStockModal
         isOpen={showTransfer}
         onClose={() => setShowTransfer(false)}

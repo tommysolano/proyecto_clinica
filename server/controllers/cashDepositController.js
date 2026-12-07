@@ -221,11 +221,20 @@ exports.list = async (req, res) => {
       if (startDate) filter.date.$gte = new Date(startDate);
       if (endDate) filter.date.$lte = new Date(`${String(endDate).slice(0, 10)}T23:59:59.999`);
     }
-    const items = await CashDeposit.find(filter)
+    const paging = require('../utils/listPage').listPage(req.query);
+    const query = CashDeposit.find(filter)
       .populate('bankAccount', 'name bank accountNumber')
       .populate('createdBy', 'name')
-      .sort({ date: -1, createdAt: -1 })
-      .limit(500);
+      .sort({ date: -1, createdAt: -1, _id: -1 });
+    if (paging) {
+      const cast = CashDeposit.find(filter).cast(CashDeposit);
+      const [items, count, totals] = await Promise.all([
+        query.skip(paging.skip).limit(paging.limit).lean(), CashDeposit.countDocuments(filter),
+        CashDeposit.aggregate([{ $match: cast }, { $match: { status: { $ne: 'ANULADO' } } }, { $group: { _id: null, total: { $sum: '$total' } } }]),
+      ]);
+      return res.json({ ...require('../utils/listPage').pageResult(items, count, paging), stats: { total: round2(totals[0]?.total) } });
+    }
+    const items = await query.limit(500);
     const total = round2(items.filter((d) => d.status !== 'ANULADO').reduce((s, d) => s + Number(d.total || 0), 0));
     res.json({ items, total, count: items.length });
   } catch (e) {

@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import api from '../api/axios';
+import useProgressiveList from '../hooks/useProgressiveList';
+import useDebounce from '../hooks/useDebounce';
+import LoadMore from '../components/LoadMore';
 import { downloadFile } from '../utils/download';
 import toast from 'react-hot-toast';
 import Modal from '../components/Modal';
@@ -48,8 +51,6 @@ export default function Quotations() {
   const { hasRole, user, activeClinic } = useAuth();
   const canEdit = hasRole('admin', 'cajero', 'call_center', 'marketing');
   const canManageLogo = hasRole('admin') || user?.isSuperAdmin;
-  const [list, setList] = useState([]);
-  const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [showLogoModal, setShowLogoModal] = useState(false);
   const [form, setForm] = useState(EMPTY);
@@ -66,28 +67,18 @@ export default function Quotations() {
   const [patients, setPatients] = useState([]);
   const [search, setSearch] = useState('');
   const [viewItem, setViewItem] = useState(null);
-
-  const load = async () => {
-    setLoading(true);
-    try {
-      const r = await api.get('/quotations');
-      setList(r.data || []);
-    } catch (err) {
-      toast.error(err.response?.data?.message || 'Error');
-    } finally {
-      setLoading(false);
-    }
-  };
+  const debouncedSearch = useDebounce(search, 300);
+  const { items: list, loading, reload: load, pagination, loadMore, stats } = useProgressiveList('/quotations', { q: debouncedSearch });
 
   useEffect(() => {
+    if (!showModal) return;
     Promise.all([
       api.get('/products').then((r) => setProducts(r.data.products || r.data || [])),
       // withContact: la cotización copia cédula/correo/teléfono al facturar.
       api.get('/patients', { params: { withContact: 1 } })
         .then((r) => setPatients(r.data.patients || r.data || [])),
     ]).catch(() => {});
-    load();
-  }, []);
+  }, [showModal]);
 
   const updateItem = (idx, field, value) => {
     const items = [...form.items];
@@ -173,8 +164,8 @@ export default function Quotations() {
   }, [list, search]);
 
   const totalAmount = useMemo(
-    () => list.reduce((s, x) => s + Number(x.total || 0), 0),
-    [list]
+    () => stats?.amount || 0,
+    [stats]
   );
 
   return (
@@ -196,7 +187,7 @@ export default function Quotations() {
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div className="bg-gradient-to-br from-emerald-50 to-teal-50 rounded-2xl border border-emerald-100 p-4">
           <p className="text-xs text-emerald-700 font-medium uppercase tracking-wider">Total cotizaciones</p>
-          <p className="text-3xl font-bold text-slate-800 mt-1">{list.length}</p>
+          <p className="text-3xl font-bold text-slate-800 mt-1">{stats?.count || 0}</p>
         </div>
         <div className="bg-gradient-to-br from-sky-50 to-indigo-50 rounded-2xl border border-sky-100 p-4">
           <p className="text-xs text-sky-700 font-medium uppercase tracking-wider">Monto total</p>
@@ -205,7 +196,7 @@ export default function Quotations() {
         <div className="bg-gradient-to-br from-amber-50 to-orange-50 rounded-2xl border border-amber-100 p-4">
           <p className="text-xs text-amber-700 font-medium uppercase tracking-wider">Aceptadas</p>
           <p className="text-3xl font-bold text-slate-800 mt-1">
-            {list.filter((q) => q.status === 'aceptada').length}
+            {stats?.accepted || 0}
           </p>
         </div>
       </div>
@@ -278,6 +269,7 @@ export default function Quotations() {
       </div>
 
       {/* Modal ver cotización */}
+      <LoadMore pagination={pagination} loading={loading} onLoadMore={loadMore} count={list.length} />
       <Modal isOpen={!!viewItem} onClose={() => setViewItem(null)} title={`Cotización ${viewItem?.quotationNumber || ''}`} size="lg">
         {viewItem && (
           <div className="space-y-3 text-sm">

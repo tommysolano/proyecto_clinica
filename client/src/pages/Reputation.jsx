@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import api from '../api/axios';
+import useProgressiveList from '../hooks/useProgressiveList';
+import LoadMore from '../components/LoadMore';
 import toast from 'react-hot-toast';
 import { HiOutlineStar, HiStar } from 'react-icons/hi2';
 
@@ -27,28 +29,13 @@ function Stars({ value }) {
 
 export default function Reputation() {
   const [stats, setStats] = useState(null);
-  const [rows, setRows] = useState([]);
+
   const [filter, setFilter] = useState('');
-  const [loading, setLoading] = useState(true);
+  const { items: rows, pagination, loading, loadMore } = useProgressiveList('/reviews', filter ? { status: filter } : {});
 
-  const load = async () => {
-    setLoading(true);
-    try {
-      const [s, l] = await Promise.all([
-        api.get('/reviews/stats'),
-        api.get('/reviews', { params: filter ? { status: filter } : {} }),
-      ]);
-      setStats(s.data);
-      setRows(l.data || []);
-    } catch (err) {
-      toast.error(err.response?.data?.message || 'Error al cargar reputación');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { load(); }, [filter]);
+  useEffect(() => {
+    api.get('/reviews/stats').then((r) => setStats(r.data)).catch((e) => toast.error(e.response?.data?.message || 'Error al cargar indicadores'));
+  }, []);
 
   const fmt = (d) => (d ? new Date(d).toLocaleString('es-EC', { timeZone: 'America/Guayaquil', day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—');
   const pct = (n, d) => (d > 0 ? Math.round((n / d) * 100) : 0);
@@ -86,7 +73,7 @@ export default function Reputation() {
             </select>
           </div>
         </div>
-        {loading ? (
+        {loading && !rows.length ? (
           <div className="text-center py-10 text-slate-400 text-sm">Cargando…</div>
         ) : rows.length === 0 ? (
           <div className="text-center py-10 text-slate-400 text-sm">Sin solicitudes de reseña aún.</div>
@@ -121,6 +108,7 @@ export default function Reputation() {
           </div>
         )}
       </div>
+      <LoadMore pagination={pagination} loading={loading} onLoadMore={loadMore} count={rows.length} />
     </div>
   );
 }

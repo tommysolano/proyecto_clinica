@@ -1,5 +1,7 @@
 import { useEffect, useState, useMemo } from 'react';
 import api from '../../api/axios';
+import useProgressiveList from '../../hooks/useProgressiveList';
+import LoadMore from '../../components/LoadMore';
 import toast from 'react-hot-toast';
 import Modal from '../../components/Modal';
 import { HiOutlinePlus, HiOutlineCreditCard, HiOutlineCheckCircle, HiOutlineEye, HiOutlinePencilSquare, HiOutlineTrash, HiOutlineXCircle, HiOutlineMagnifyingGlass } from 'react-icons/hi2';
@@ -35,7 +37,7 @@ const round = (n) => +(Number(n) || 0).toFixed(2);
 
 export default function CardSettlements() {
   const location = useLocation();
-  const [list, setList] = useState([]);
+  const { items: list, pagination, loading, loadMore, reload: load } = useProgressiveList('/card-settlements');
   const [banks, setBanks] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
   const [accounts, setAccounts] = useState([]);
@@ -61,18 +63,14 @@ export default function CardSettlements() {
   const [accrediting, setAccrediting] = useState(false);
   const [batchInfo, setBatchInfo] = useState(null);
 
-  const load = async () => {
-    try { const r = await api.get('/card-settlements'); setList(r.data || []); }
-    catch (e) { toast.error(e.response?.data?.message || 'Error'); }
-  };
   useEffect(() => {
+    if (!show && !accreditItem) return;
     api.get('/banks/accounts').then((r) => setBanks(r.data || [])).catch(() => {});
     api.get('/suppliers').then((r) => setSuppliers((r.data || []).filter((s) => (s.roles || []).includes('PROVEEDOR')))).catch(() => {});
     api.get('/chart-of-accounts').then((r) => setAccounts(r.data || [])).catch(() => {});
     api.get('/cost-centers').then((r) => setCostCenters(r.data || [])).catch(() => {});
     api.get('/retention-rules', { params: { active: 'true' } }).then((r) => setRules(r.data || [])).catch(() => {});
-    load();
-  }, []);
+  }, [show, accreditItem]);
 
   useEffect(() => {
     const batchId = new URLSearchParams(location.search).get('batch');
@@ -383,6 +381,7 @@ export default function CardSettlements() {
       </div>
 
       {/* Modal crear/editar */}
+      <LoadMore pagination={pagination} loading={loading} onLoadMore={loadMore} count={list.length} />
       <Modal isOpen={show} onClose={() => setShow(false)} title={editId ? 'Editar liquidación' : 'Registrar liquidación de tarjeta'} size="full">
         <form onSubmit={submit} className="space-y-4">
           {batchInfo && <div className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-900">

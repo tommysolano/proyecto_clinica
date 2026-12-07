@@ -707,6 +707,7 @@ const buildServicesSnapshot = async (clinicId, items) => {
 // utilidad: entran por cinco puertas y una copia por puerta ya se demostro que
 // se desincroniza (ver utils/appointmentValue.js).
 const { puedeFijarValor, aplicarValorDeCita, podarSinCobro } = require('../utils/appointmentValue');
+const appointmentAdvances = require('../services/appointmentAdvances');
 /**
  * Resuelve el servicio de agenda y le suma un uso (ordena el buscador por lo
  * más pedido). Devuelve null si no llega ninguno: el servicio dejó de ser
@@ -1283,6 +1284,7 @@ async function crearCita(req, res) {
 
     // Normalizar ObjectId opcionales: convertir "" a undefined para evitar CastError
     const cleanBody = { ...req.body };
+    delete cleanBody.advancePaymentRef;
     /**
      * EL VALOR NO ENTRA POR EL CUERPO A PELO.
      *
@@ -1389,7 +1391,7 @@ async function crearCita(req, res) {
     if (!atribucion.ok) return res.status(atribucion.status).json({ message: atribucion.message });
     delete cleanBody.bookedBy;
 
-    const appointment = await Appointment.create({
+    const appointment = await appointmentAdvances.createAppointment({
       ...cleanBody,
       ...valorCita,
       date: localDate,
@@ -1405,7 +1407,7 @@ async function crearCita(req, res) {
       // Snapshot del nombre: si el usuario se da de baja, "agendada por" tiene
       // que seguir diciendo quién fue.
       ...atribucion.fields,
-    });
+    }, req);
 
     // La cola de atención, por la ÚNICA puerta que la escribe (ver
     // utils/appointmentTurns.js): así el espejo `doctor` y `currentTurn*` nacen
@@ -1570,7 +1572,7 @@ async function crearCita(req, res) {
     res.status(201).json(sueroSembrado ? { ...populated.toObject(), autoSerum: sueroSembrado } : populated);
   } catch (error) {
     console.error('[createAppointment] ERROR:', error);
-    res.status(500).json({ message: 'Error al crear cita', error: error.message, stack: error.stack });
+    res.status(error.status || 500).json({ message: error.status ? error.message : 'Error al crear cita', error: error.message });
   }
 }
 
@@ -1613,6 +1615,10 @@ exports.updateAppointment = async (req, res) => {
     }
 
     const update = { ...req.body };
+    delete update.advancePaymentRef;
+    // La API recibe campos de formulario; los operadores los construye el
+    // controlador después de validar y nunca pueden modificar el recibo.
+    for (const key of Object.keys(update)) if (key.startsWith('$') || key.includes('.')) delete update[key];
 
     /**
      * OTROS SERVICIOS DE LA CITA, resueltos contra el catálogo (sep-2026).
@@ -2014,19 +2020,13 @@ exports.updateAppointment = async (req, res) => {
       update.arrivalDelayMinutes = sello.arrivalDelayMinutes;
     }
 
-    const appointment = await Appointment.findOneAndUpdate(
-      { _id: req.params.id, clinic: clinicScope },
-      update,
-      { new: true, runValidators: true }
-    )
-      .populate('patient', POPULATE_PATIENT)
-      .populate('doctor', POPULATE_DOCTOR)
-      .populate('createdBy', POPULATE_CREATOR)
-      .populate('serviceItem', POPULATE_SERVICE_ITEM)
-      .populate('turns.user', POPULATE_DOCTOR)
-      .populate('services.product', 'name code salePrice category');
-
+    const appointment = await appointmentAdvances.updateAppointment({ _id: req.params.id, clinic: clinicScope }, update, req);
     if (!appointment) return res.status(404).json({ message: 'Cita no encontrada' });
+    await appointment.populate([
+      { path: 'patient', select: POPULATE_PATIENT }, { path: 'doctor', select: POPULATE_DOCTOR },
+      { path: 'createdBy', select: POPULATE_CREATOR }, { path: 'serviceItem', select: POPULATE_SERVICE_ITEM },
+      { path: 'turns.user', select: POPULATE_DOCTOR }, { path: 'services.product', select: 'name code salePrice category' },
+    ]);
 
     /**
      * CAMBIAR EL DOCTOR DESDE EL FORMULARIO MUEVE SU TURNO.
@@ -2127,7 +2127,7 @@ exports.updateAppointment = async (req, res) => {
       }
     res.json(sueroSembrado ? { ...appointment.toObject(), autoSerum: sueroSembrado } : appointment);
   } catch (error) {
-    res.status(500).json({ message: 'Error al actualizar cita', error: error.message });
+    res.status(error.status || 500).json({ message: error.status ? error.message : 'Error al actualizar cita', error: error.message });
   }
 };
 
@@ -2926,7 +2926,7 @@ exports.markAttended = async (req, res) => {
     // su hora del que entró cuarenta minutos tarde. Solo la primera vez: ver
     // utils/appointmentArrival.js.
     registrarLlegada(apt);
-    await apt.save();
+    await appointmentAdvances.saveAppointment(apt, req);
     // Solo si no estaba ya recibida (no al re-marcar): ver usarSesionesPrepagadas.
     if (!wasAttended) await usarSesionesPrepagadas(apt, req.user._id);
     if (apt.referral) {
@@ -2949,7 +2949,7 @@ exports.markAttended = async (req, res) => {
     if (!wasAttended) emitDomainEvent(DOMAIN_EVENTS.APPOINTMENT_ATTENDED, appointmentEventPayload(populated));
     res.json(populated);
   } catch (error) {
-    res.status(500).json({ message: 'Error al marcar asistencia' });
+    res.status(error.status || 500).json({ message: error.status ? error.message : 'Error al marcar asistencia' });
   }
 };
 
@@ -3542,7 +3542,7 @@ exports.updateServiceAndValue = async (req, res) => {
 
     if (!cambio) return res.status(400).json({ message: 'No hay nada que cambiar' });
 
-    await apt.save();
+    await appointmentAdvances.saveAppointment(apt, req);
 
     const populated = await Appointment.findById(apt._id)
       .populate('patient', POPULATE_PATIENT)
@@ -3555,7 +3555,7 @@ exports.updateServiceAndValue = async (req, res) => {
     if (populated.doctor?._id) emitToUser(populated.doctor._id, 'appointment:updated', populated);
     res.json(populated);
   } catch (error) {
-    res.status(500).json({ message: 'Error al actualizar el servicio y el valor de la cita' });
+    res.status(error.status || 500).json({ message: error.status ? error.message : 'Error al actualizar el servicio y el valor de la cita' });
   }
 };
 
@@ -3952,7 +3952,7 @@ exports.assignDoctor = async (req, res) => {
      * doctor escogido al agendar no la ve (ver `filtroCitasDelDoctor`).
      */
     if (pasos.length && !apt.attentionAssignedAt) apt.attentionAssignedAt = new Date();
-    await apt.save();
+    await appointmentAdvances.saveAppointment(apt, req);
     // Si la atención está PREPAGADA, la cita aparta aquí su sesión (también si es de
     // otro día); cuenta como usada —«Sesión 2 de 5»— cuando la cita quede atendida.
     const sesionesUsadas = wasAttended ? [] : await usarSesionesPrepagadas(apt, req.user._id);
@@ -4030,7 +4030,7 @@ exports.assignDoctor = async (req, res) => {
       // `isModified`: un turno puede quedar apuntando a la receta del primero de
       // su paso (varios enfermeros) sin que se haya escrito nada nuevo.
       if (suerosSembrados.length || r.corregidos.length || suerosAntes.length || apt.isModified()) {
-        await apt.save();
+        await appointmentAdvances.saveAppointment(apt, req);
         emitToClinic(apt.clinic, 'clinicalRecord:updated', { patient: apt.patient });
       }
     } catch (e) {
@@ -4099,7 +4099,7 @@ exports.assignDoctor = async (req, res) => {
         : populated
     );
   } catch (error) {
-    res.status(500).json({ message: 'Error al asignar la atención', error: error.message });
+    res.status(error.status || 500).json({ message: error.status ? error.message : 'Error al asignar la atención', error: error.message });
   }
 };
 

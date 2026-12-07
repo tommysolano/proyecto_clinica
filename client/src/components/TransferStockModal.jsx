@@ -10,7 +10,6 @@ import DateInput from './DateInput';
 
 const fmt = (n) => Number(n || 0).toLocaleString('es-EC', { minimumFractionDigits: 0, maximumFractionDigits: 4 });
 const hoy = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Guayaquil' });
-const fechaCorta = (d) => (d ? new Date(d).toLocaleDateString('es-EC', { timeZone: 'America/Guayaquil', day: '2-digit', month: '2-digit', year: 'numeric' }) : '');
 /**
  * Solo se trasladan productos con stock FÍSICO propio (nov-2026). Un COMPUESTO (p. ej. «ACIDO
  * ALPHALIPOICO 10ML», que sale del frasco de 50 ml por su composición fija) no tiene capas
@@ -29,8 +28,7 @@ const nuevaLinea = () => ({ key: `l${Math.random().toString(36).slice(2, 9)}`, p
  *
  * Debajo de cada línea se muestra lo que hay REALMENTE en la bodega de origen (de las
  * capas del kardex, vía `/inventory-advanced/warehouse-stock`), para no enviar a mano una
- * cantidad que el servidor va a rechazar, y lo último CONTADO en la toma física de esa bodega
- * (`/inventory-advanced/physical-stock`).
+ * cantidad que el servidor va a rechazar. Incluye compras, ventas, ajustes y traslados.
  *
  * Sin centro de costo (nov-2026): un traslado no lo pide; el servidor usa el de cada bodega.
  */
@@ -48,7 +46,7 @@ export default function TransferStockModal({
   const [reason, setReason] = useState('');
   const [lines, setLines] = useState([nuevaLinea()]);
   const [stock, setStock] = useState([]);
-  const [fisico, setFisico] = useState([]);
+
   const [saving, setSaving] = useState(false);
 
   const activas = useMemo(() => warehouses.filter((w) => w.active !== false), [warehouses]);
@@ -64,9 +62,7 @@ export default function TransferStockModal({
     api.get('/inventory-advanced/warehouse-stock')
       .then((r) => setStock(r.data || []))
       .catch(() => setStock([]));
-    api.get('/inventory-advanced/physical-stock')
-      .then((r) => setFisico(r.data || []))
-      .catch(() => setFisico([]));
+
   }, [isOpen, defaultProduct]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Existencia real del producto en la bodega de origen (null = todavía no se sabe). */
@@ -76,12 +72,6 @@ export default function TransferStockModal({
     if (!fila) return 0;
     const w = fila.warehouses.find((x) => String(x.warehouse?._id) === String(fromWarehouse));
     return w?.qty || 0;
-  };
-
-  /** Lo último contado en toma física del producto en la bodega de origen (null = nunca se contó). */
-  const contado = (productId) => {
-    if (!productId || !fromWarehouse) return null;
-    return fisico.find((f) => String(f.product) === String(productId) && String(f.warehouse) === String(fromWarehouse)) || null;
   };
 
   const setLinea = (key, campo, valor) =>
@@ -172,7 +162,6 @@ export default function TransferStockModal({
             {lines.map((l) => {
               const hay = disponible(l.product);
               const excede = hay != null && Number(l.quantity) > hay;
-              const toma = contado(l.product);
               return (
                 <div key={l.key} className="p-3 grid grid-cols-12 gap-2 items-start">
                   <div className="col-span-12 sm:col-span-7">
@@ -186,13 +175,7 @@ export default function TransferStockModal({
                     {l.product && fromWarehouse && (
                       <div className="text-[11px] mt-1 space-y-0.5">
                         <p className={hay > 0 ? 'text-slate-500' : 'text-rose-600'}>
-                          Sistema en {nombreBodega(fromWarehouse)}: <b>{fmt(hay || 0)}</b>
-                        </p>
-                        <p className="text-slate-500">
-                          Toma física:{' '}
-                          {toma
-                            ? <><b>{fmt(toma.qty)}</b> <span className="text-slate-400">({toma.code} · {fechaCorta(toma.date)}{toma.status === 'BORRADOR' ? ' · sin confirmar' : ''})</span></>
-                            : <span className="text-slate-400">sin contar en esta bodega</span>}
+                          Existencias en {nombreBodega(fromWarehouse)}: <b>{fmt(hay || 0)}</b>
                         </p>
                       </div>
                     )}

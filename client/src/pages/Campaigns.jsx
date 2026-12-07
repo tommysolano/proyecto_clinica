@@ -50,16 +50,8 @@ export default function Campaigns() {
 
   const load = async () => {
     try {
-      const [cs, segs, tpls, etpls] = await Promise.all([
-        api.get('/campaigns'),
-        api.get('/segments'),
-        api.get('/message-templates?channel=whatsapp'),
-        api.get('/message-templates?channel=email').catch(() => ({ data: [] })),
-      ]);
+      const cs = await api.get('/campaigns');
       setList(cs.data);
-      setSegments(segs.data);
-      setTemplates(tpls.data.filter((t) => t.status === 'approved'));
-      setEmailTemplates(etpls.data || []);
     } catch (e) {
       toast.error(e.response?.data?.message || 'Error al cargar campañas');
     } finally {
@@ -70,6 +62,21 @@ export default function Campaigns() {
   useEffect(() => {
     load();
   }, []);
+
+  const creatingOpen = !!creating;
+  useEffect(() => {
+    if (!creatingOpen) return;
+    const controller = new AbortController();
+    Promise.all([
+      api.get('/segments', { signal: controller.signal }),
+      api.get('/message-templates?channel=whatsapp', { signal: controller.signal }),
+      api.get('/message-templates?channel=email', { signal: controller.signal }).catch(() => ({ data: [] })),
+    ]).then(([segs, tpls, etpls]) => {
+      if (controller.signal.aborted) return;
+      setSegments(segs.data); setTemplates(tpls.data.filter((t) => t.status === 'approved')); setEmailTemplates(etpls.data || []);
+    }).catch((e) => { if (!controller.signal.aborted) toast.error(e.response?.data?.message || 'No se pudieron cargar los catalogos'); });
+    return () => controller.abort();
+  }, [creatingOpen]);
 
   // Refresca periódicamente mientras haya campañas en curso.
   useEffect(() => {

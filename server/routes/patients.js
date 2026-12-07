@@ -58,7 +58,20 @@ router.get('/:id', requireRole('admin', 'cajero', 'doctor', 'call_center', 'enfe
 // contabilidad. Quien atiende ve el avance del tratamiento en la propia ficha.
 router.get('/:id/purchases', requireRole('admin', 'contabilidad'), getPatientPurchases);
 // Saldo a favor del paciente (anticipos): lo ve quien cobra y contabilidad.
-router.get('/:id/saldo-a-favor', requireRole('admin', 'cajero', 'contabilidad'), getSaldoAFavor);
+router.get('/:id/saldo-a-favor', requireRole('admin', 'cajero', 'contabilidad', 'call_center', 'marketing'), getSaldoAFavor);
+router.post('/:id/appointment-advances/:appointmentId/confirm', requireRole('admin', 'cajero', 'contabilidad', 'call_center', 'marketing'), async (req, res) => {
+  try {
+    const advances = require('../services/appointmentAdvances');
+    const pending = await advances.pending(req.clinicId, req.params.id);
+    if (!pending.some((a) => String(a._id) === req.params.appointmentId)) return res.status(409).json({ message: 'El anticipo ya fue incorporado o la cita requiere revisar sus cobros.' });
+    if (!['efectivo', 'transferencia', 'tarjeta_credito', 'tarjeta_debito'].includes(req.body.advanceMethod)) return res.status(400).json({ message: 'Selecciona la forma de pago verificada.' });
+    const apt = await require('../models/Appointment').findOne({ _id: req.params.appointmentId, patient: req.params.id });
+    if (!apt || !require('../utils/clinicScope').alcanzaSucursal(req, apt.clinic)) return res.status(403).json({ message: 'No tienes acceso a la sucursal de la cita' });
+    apt.advanceMethod = req.body.advanceMethod;
+    const saved = await advances.saveAppointment(apt, req, { confirmLegacy: true });
+    res.json({ appointment: saved._id, payment: saved.advancePaymentRef });
+  } catch (e) { res.status(e.status || 500).json({ message: e.message }); }
+});
 // Facturas y sesiones prepagadas del paciente en toda la empresa (pestaña Facturas).
 router.get('/:id/facturas', requireRole('admin', 'cajero', 'contabilidad'), getPatientInvoices);
 router.get('/:id/prepaid', requireRole('admin', 'cajero', 'contabilidad'), getPatientPrepaid);

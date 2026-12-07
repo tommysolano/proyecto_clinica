@@ -22,6 +22,7 @@
 const Sale = require('../models/Sale');
 const PrepaidService = require('../models/PrepaidService');
 const { anotarFacturado, valorDeCita } = require('./valorFacturado');
+const { tipoSinCobroDelServicio } = require('./appointmentValue');
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const idDe = (v) => (v && typeof v === 'object' && v._id ? String(v._id) : v ? String(v) : '');
@@ -100,6 +101,13 @@ async function anotarValorAtendido(citas, { reconcileUnlinkedSales = false } = {
   const ventas = await Sale.find({ appointment: { $in: ids }, status: 'completada' })
     .select('appointment invoice items.product items.category items.lineTotal items.unitPrice items.quantity items.discount total createdAt').lean();
   ventas.push(...reconciled);
+  if (reconcileUnlinkedSales) {
+    // Las líneas antiguas pueden carecer de categoría. Un producto físico no
+    // debe convertirse por defecto en ingreso por atención del doctor.
+    const products = await require('../models/Product').find({ _id: { $in: ventas.flatMap((v) => v.items.filter((i) => !i.category).map((i) => i.product)).filter(Boolean) } }).select('category').lean();
+    const categories = new Map(products.map((p) => [idDe(p), p.category]));
+    for (const v of ventas) for (const item of v.items) if (!item.category) item.category = categories.get(idDe(item.product));
+  }
   const invoiceLabels = reconcileUnlinkedSales ? await require('./invoiceNumbers').invoiceNumbers(ventas) : new Map();
   const paquetes = await PrepaidService.find({
     status: 'activo',
@@ -115,17 +123,49 @@ async function anotarValorAtendido(citas, { reconcileUnlinkedSales = false } = {
   const precio = precioPorSesion(paquetes, ventaDe);
   const { clasificarUsos } = require('./sesionesPrepagadas');
   const usos = await clasificarUsos(paquetes);
+  const ventasPorCita = new Map();
+  for (const v of ventas) {
+    const key = idDe(v.appointment);
+    if (!ventasPorCita.has(key)) ventasPorCita.set(key, []);
+    ventasPorCita.get(key).push(v);
+  }
+  const paquetesPorCita = new Map();
+  for (const p of paquetes) {
+    const citasDelPaquete = new Set((p.uses || []).map((u) => idDe(u.appointment)));
+    const vendidaEn = ventaDe.get(idDe(p.sale))?.appointment;
+    if (vendidaEn) citasDelPaquete.add(idDe(vendidaEn));
+    for (const key of citasDelPaquete) {
+      if (!paquetesPorCita.has(key)) paquetesPorCita.set(key, []);
+      paquetesPorCita.get(key).push(p);
+    }
+  }
 
   for (const c of lista) {
     const cid = idDe(c._id);
     const fact = c._facturado;
     const conVenta = fact && fact.ventas > 0;
+    const ventasDeCita = ventasPorCita.get(cid) || [];
     // Importe por producto de servicio, ajustable.
     const porProducto = new Map();
     let servicios = conVenta ? Number(fact.servicios) || 0 : null;
-    const productos = conVenta ? Number(fact.productos) || 0 : 0;
+    let productos = conVenta ? Number(fact.productos) || 0 : 0;
+    let tieneLineasServicio = false;
+    if (reconcileUnlinkedSales && conVenta) {
+      servicios = null;
+      productos = 0;
+      for (const v of ventasDeCita) {
+        const amounts = importesDeVenta(v);
+        for (let i = 0; i < v.items.length; i++) {
+          if (!v.items[i].category || SERVICIO.has(v.items[i].category)) {
+            tieneLineasServicio = true;
+            servicios = (servicios || 0) + amounts[i];
+          } else productos += amounts[i];
+        }
+        if (!v.items.length) servicios = (servicios || 0) + Number(v.total || 0);
+      }
+    }
     if (conVenta) {
-      for (const v of ventas.filter((x) => idDe(x.appointment) === cid)) {
+      for (const v of ventasDeCita) {
         const importes = importesDeVenta(v);
         (v.items || []).forEach((it, i) => {
           if (it.category && !SERVICIO.has(it.category)) return;
@@ -136,11 +176,11 @@ async function anotarValorAtendido(citas, { reconcileUnlinkedSales = false } = {
     }
     const prepagoDejado = [];
     const sesionesPrepagadas = [];
-    for (const p of paquetes) {
+    for (const p of paquetesPorCita.get(cid) || []) {
       const pid = idDe(p._id);
       const ps = precio.get(pid) || 0;
       const aqui = (p.uses || []).filter((u) => idDe(u.appointment) === cid).length;
-      const vendidoAqui = ventas.some((v) => idDe(v._id) === idDe(p.sale) && idDe(v.appointment) === cid);
+      const vendidoAqui = ventasDeCita.some((v) => idDe(v._id) === idDe(p.sale));
       if (vendidoAqui) {
         // Lo que se cobró hoy para otras citas sale de esta: cuenta donde se atienda.
         const quedan = Math.max(0, (Number(p.quantity) || 0) - aqui);
@@ -165,7 +205,7 @@ async function anotarValorAtendido(citas, { reconcileUnlinkedSales = false } = {
     }
     if (servicios === null) {
       // Sin venta ni sesión prepagada: el valor escrito de siempre.
-      const escrito = valorDeCita(c);
+      const escrito = valorDeCita(reconcileUnlinkedSales ? { ...c, _facturado: null } : c);
       // La marca operativa «total» sin importe no prueba que el servicio fue gratuito.
       servicios = reconcileUnlinkedSales && escrito === 0 && !c.isCanje && !c.isCortesia
         && c.agreedValue == null && !(Number(c.advanceAmount) > 0) ? null : escrito;
@@ -177,7 +217,7 @@ async function anotarValorAtendido(citas, { reconcileUnlinkedSales = false } = {
       if (k && !vistos.has(k)) { vistos.add(k); servs.push(k); }
     }
     let porServicio = null;
-    if (servicios !== null && servs.length) {
+    if ((servicios !== null || reconcileUnlinkedSales) && servs.length) {
       porServicio = {};
       let asignado = 0;
       const sinPrecio = [];
@@ -186,14 +226,16 @@ async function anotarValorAtendido(citas, { reconcileUnlinkedSales = false } = {
         if (prod && porProducto.has(prod)) {
           porServicio[s] = r2(Math.max(0, porProducto.get(prod)));
           asignado += porServicio[s];
-        } else sinPrecio.push(s);
+        } else if (reconcileUnlinkedSales && tipoSinCobroDelServicio(c, s)) porServicio[s] = 0;
+        else sinPrecio.push(s);
       }
       // Lo que no se pudo atar a un servicio concreto (programas, valor escrito) se reparte por igual.
       const resto = Math.max(0, servicios - asignado);
-      for (const s of sinPrecio) porServicio[s] = r2(resto / sinPrecio.length);
+      for (const s of sinPrecio) porServicio[s] = servicios === null || (reconcileUnlinkedSales && tieneLineasServicio && resto < 0.005)
+        ? null : r2(resto / sinPrecio.length);
     }
     c._atendido = {
-      sales: ventas.filter((v) => idDe(v.appointment) === cid).map((v) => ({ id: idDe(v), ...invoiceLabels.get(idDe(v)), reconciliation: v.reconciliation || null })),
+      sales: ventasDeCita.map((v) => ({ id: idDe(v), ...invoiceLabels.get(idDe(v)), reconciliation: v.reconciliation || null })),
       servicios: servicios === null ? null : r2(Math.max(0, servicios)),
       productos: r2(productos),
       total: servicios === null && !productos ? null : r2(Math.max(0, servicios || 0) + productos),

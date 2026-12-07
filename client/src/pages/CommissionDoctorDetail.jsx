@@ -52,6 +52,7 @@ export default function CommissionDoctorDetail() {
   const doctorName = searchParams.get('name') || Persona;
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [revision, setRevision] = useState(0);
   const [clinics, setClinics] = useState([]);
   const [doctors, setDoctors] = useState([]);
 
@@ -113,7 +114,20 @@ export default function CommissionDoctorDetail() {
     }, 250);
     return () => clearTimeout(t);
     /* eslint-disable-next-line react-hooks/exhaustive-deps */
-  }, [doctorId, searchParams.toString()]);
+  }, [doctorId, searchParams.toString(), revision]);
+
+  const corregirBase = async (a) => {
+    const base = window.prompt(`Base verificada para la comisión por paciente de ${a.patient} ($). Esta corrección no modifica cobros ni facturas.`);
+    if (base == null) return;
+    if (!base.trim() || !Number.isFinite(Number(base)) || Number(base) < 0) return toast.error('Ingresa una base válida');
+    const reason = window.prompt('Motivo y soporte de la corrección (factura, registro de procedimiento u otro comprobante):');
+    if (!reason?.trim()) return;
+    try {
+      await api.put('/commissions/doctor-base', { appointment: a.id, doctor: doctorId, base: Number(base), reason });
+      toast.success('Base corregida para la comisión por paciente');
+      setRevision((n) => n + 1);
+    } catch (e) { toast.error(e.response?.data?.message || 'No se pudo corregir la base'); }
+  };
 
   const citas = data?.appointments || [];
   /**
@@ -320,7 +334,10 @@ export default function CommissionDoctorDetail() {
                           </span>
                         )}
                       </td>
-                      <td className="px-3 py-2 text-slate-600 whitespace-nowrap">{fmtPago(a)}</td>
+                      <td className="px-3 py-2 text-slate-600 whitespace-nowrap">
+                        {fmtPago(a)}
+                        {!esGeneral && <button type="button" onClick={() => corregirBase(a)} className="block text-xs text-amber-700 underline mt-1">Corregir base de comisión por paciente</button>}
+                      </td>
                       <td className="px-3 py-2 min-w-[200px]">
                         {(a.seguimientos || []).length > 0 ? (
                           <div className="space-y-1">

@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import api from '../api/axios';
+import useProgressiveList from '../hooks/useProgressiveList';
+import LoadMore from '../components/LoadMore';
 import { downloadFile } from '../utils/download';
 import toast from 'react-hot-toast';
 import Modal from '../components/Modal';
@@ -38,8 +40,6 @@ const EMPTY = {
 export default function Treatments() {
   const { hasRole } = useAuth();
   const canEdit = hasRole('admin', 'doctor');
-  const [list, setList] = useState([]);
-  const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState('');
   const [alertFilter, setAlertFilter] = useState(''); // '', 'completed', 'warning', 'abandoned'
   const [selectedIds, setSelectedIds] = useState([]);
@@ -56,37 +56,21 @@ export default function Treatments() {
   const [doctors, setDoctors] = useState([]);
   const [saving, setSaving] = useState(false);
 
-  const load = async () => {
-    setLoading(true);
-    try {
-      const params = {};
-      if (statusFilter) params.status = statusFilter;
-      const res = await api.get('/treatments', { params });
-      setList(res.data || []);
-    } catch (err) {
-      toast.error(err.response?.data?.message || 'Error al cargar tratamientos');
-    } finally {
-      setLoading(false);
-    }
-  };
+  const { items: list, loading, reload: load, pagination, loadMore } = useProgressiveList('/treatments', { status: statusFilter || undefined, alert: alertFilter || undefined });
 
   useEffect(() => {
+    if (!showModal) return;
     Promise.all([
       api.get('/patients').then((r) => setPatients(r.data.patients || r.data || [])),
-      api.get('/products').then((r) => setProducts((r.data.products || r.data || []).filter((p) => p.category === 'servicio' || p.category === 'programa'))),
-      api.get('/users').then((r) => setDoctors(r.data || [])),
+      api.get('/products', { params: { bookable: 'true' } }).then((r) => setProducts(r.data.products || r.data || [])),
+      api.get('/users/doctors').then((r) => setDoctors(r.data || [])),
     ]).catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [statusFilter]);
+  }, [showModal]);
 
   // Realtime
-  useSocketEvent('treatment:created', () => load(), []);
-  useSocketEvent('treatment:updated', () => load(), []);
-  useSocketEvent('treatment:deleted', () => load(), []);
+  useSocketEvent('treatment:created', () => load(), [load]);
+  useSocketEvent('treatment:updated', () => load(), [load]);
+  useSocketEvent('treatment:deleted', () => load(), [load]);
 
   // Apply alert filter client-side using the virtual `abandonAlert`
   const filteredList = useMemo(() => {
@@ -425,6 +409,7 @@ export default function Treatments() {
         })}
       </div>
 
+      <LoadMore pagination={pagination} loading={loading} onLoadMore={loadMore} count={list.length} />
       <Modal isOpen={showModal} onClose={() => setShowModal(false)} title={editing ? 'Editar tratamiento' : 'Nuevo tratamiento'}>
         <form onSubmit={submit} className="space-y-3">
           <div className="grid sm:grid-cols-2 gap-3">

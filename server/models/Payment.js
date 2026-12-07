@@ -28,6 +28,7 @@ const paymentSchema = new mongoose.Schema(
     // Tercero involucrado
     partyModel: { type: String, enum: ['Patient', 'Supplier', 'User'], required: true },
     partyRef: { type: mongoose.Schema.Types.ObjectId, refPath: 'partyModel' },
+    appointment: { type: mongoose.Schema.Types.ObjectId, ref: 'Appointment', default: null },
     partyName: { type: String, default: '' },
     partyId: { type: String, default: '' }, // cédula/ruc
     method: {
@@ -67,6 +68,7 @@ const paymentSchema = new mongoose.Schema(
 );
 
 paymentSchema.index({ clinic: 1, number: 1 }, { unique: true });
+paymentSchema.index({ appointment: 1 }, { unique: true, partialFilterExpression: { appointment: { $type: 'objectId' }, status: 'REGISTRADO' } });
 // Único por clínica SOLO cuando hay clave: dos pagos sin clave (legacy) no colisionan.
 paymentSchema.index(
   { clinic: 1, idempotencyKey: 1 },

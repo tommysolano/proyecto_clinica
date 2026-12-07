@@ -2,10 +2,15 @@ const Discount = require('../models/Discount');
 
 exports.list = async (req, res) => {
   try {
-    const discounts = await Discount.find({ clinic: req.clinicId })
+    const { listPage, pageResult } = require('../utils/listPage');
+    const paging = listPage(req.query);
+    const filter = { clinic: req.clinicId };
+    const request = Discount.find(filter)
       .populate('products', 'name code salePrice')
-      .sort({ createdAt: -1 });
-    res.json(discounts);
+      .sort({ createdAt: -1, _id: -1 });
+    if (paging) request.skip(paging.skip).limit(paging.limit);
+    const [discounts, total] = await Promise.all([request, paging ? Discount.countDocuments(filter) : null]);
+    res.json(paging ? pageResult(discounts, total, paging) : discounts);
   } catch (error) {
     res.status(500).json({ message: 'Error al obtener descuentos', error: error.message });
   }

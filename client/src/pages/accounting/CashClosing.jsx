@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import api from '../../api/axios';
+import useProgressiveList from '../../hooks/useProgressiveList';
+import LoadMore from '../../components/LoadMore';
 import { useAuth } from '../../context/AuthContext';
 import toast from 'react-hot-toast';
 import Modal from '../../components/Modal';
@@ -24,7 +26,11 @@ export default function CashClosing() {
   const { role, user } = useAuth();
   // Marketing revisa todas las cajas sin operar ninguna: no tiene caja propia.
   const soloLectura = role === 'marketing' && !user?.isSuperAdmin;
-  const [list, setList] = useState([]);
+  const canCloseOthers = !!user?.isSuperAdmin || ['admin', 'contabilidad', 'asistente_contable'].includes(role);
+  const [otherOpen, setOtherOpen] = useState([]);
+  const [closeTarget, setCloseTarget] = useState(null);
+  const [closeLive, setCloseLive] = useState(null);
+
   const [session, setSession] = useState({ open: null, live: null });
   // Filtros del historial. Admin y super admin pueden ver las cajas de todas las sucursales.
   const [branches, setBranches] = useState({ clinics: [], canSeeAll: false });
@@ -40,13 +46,14 @@ export default function CashClosing() {
   const [movForm, setMovForm] = useState(MOV_EMPTY);
   const [accounts, setAccounts] = useState([]);
 
-  const load = async (f = filters) => {
+  const { items: list, pagination, loading, loadMore, reload: reloadHistory } = useProgressiveList('/cash-closings', filters);
+  const loadSession = async () => {
     try {
-      const [l, s] = await Promise.all([
-        api.get('/cash-closings', { params: f }),
+      const [s, others] = await Promise.all([
         soloLectura ? { data: null } : api.get('/cash-closings/current'),
+        canCloseOthers ? api.get('/cash-closings', { params: { clinic: 'all', status: 'ABIERTA' } }) : { data: [] },
       ]);
-      setList(l.data || []);
+      setOtherOpen(others.data || []);
       setSession(s.data || { open: null, live: null });
       if (s.data?.open) {
         // Movimientos y las ventas/facturas que este usuario hizo en esta apertura de caja.
@@ -62,8 +69,10 @@ export default function CashClosing() {
       }
     } catch (e) { toast.error(e.response?.data?.message || 'Error'); }
   };
+  const load = () => { reloadHistory(); loadSession(); };
+  // Session balances do not depend on the history's date filters.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { load(filters); }, [filters]);
+  useEffect(() => { loadSession(); }, [soloLectura, canCloseOthers]);
   useEffect(() => {
     api.get('/cash-closings/branches')
       .then((r) => setBranches(r.data || { clinics: [], canSeeAll: false }))
@@ -101,14 +110,24 @@ export default function CashClosing() {
   const serie = (p) => (p ? `${p.establecimiento}-${p.codigo}${p.nombre ? ` · ${p.nombre}` : ''}` : '');
   const historial = list.filter((c) => !(open && c._id === open._id) && (c.status !== 'ABIERTA' || c.puntoEmision));
   const conSucursal = branches.canSeeAll && branches.clinics.length > 1;
-  const expectedCash = live?.expectedCash || 0;
-  const closeDiff = (+closeForm.countedCash || 0) - expectedCash;
+  const closeExpected = closeLive?.expectedCash || 0;
+  const closeDiff = (+closeForm.countedCash || 0) - closeExpected;
+  const prepareClose = async (target) => {
+    setBusy(true);
+    try {
+      const { data } = await api.get(`/cash-closings/${target._id}/closing-summary`);
+      setCloseTarget(data.open); setCloseLive(data.live);
+      setCloseForm({ countedCash: data.live.expectedCash, notes: '' }); setCloseModal(true);
+    } catch (err) { toast.error(err.response?.data?.message || 'No se pudo consultar la caja'); }
+    finally { setBusy(false); }
+  };
 
   const doOpen = async (e) => {
     e.preventDefault();
     setBusy(true);
     try {
       await api.post('/cash-closings/open', openForm);
+      window.dispatchEvent(new Event('cash-session-changed'));
       toast.success('Caja abierta');
       setOpenModal(false);
       setOpenForm({ openingBalance: 0, notes: '' });
@@ -121,7 +140,8 @@ export default function CashClosing() {
     e.preventDefault();
     setBusy(true);
     try {
-      const res = await api.post(`/cash-closings/${open._id}/close`, closeForm);
+      const res = await api.post(`/cash-closings/${closeTarget._id}/close`, closeForm);
+      window.dispatchEvent(new Event('cash-session-changed'));
       if (res.data?.accountingWarning) {
         toast(res.data.accountingWarning, { icon: '⚠️', duration: 7000 });
       } else {
@@ -144,7 +164,7 @@ export default function CashClosing() {
         {soloLectura ? (
           <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-600 border border-slate-200">Solo lectura</span>
         ) : open ? (
-          <button onClick={() => { setCloseForm({ countedCash: expectedCash, notes: '' }); setCloseModal(true); }} className="px-4 py-2 bg-rose-600 text-white rounded-lg flex items-center gap-2 border-none cursor-pointer hover:bg-rose-700"><HiOutlineLockClosed /> Cerrar caja</button>
+          <button disabled={busy} onClick={() => prepareClose(open)} className="px-4 py-2 bg-rose-600 text-white rounded-lg flex items-center gap-2 border-none cursor-pointer hover:bg-rose-700"><HiOutlineLockClosed /> Cerrar caja</button>
         ) : (
           <button onClick={() => setOpenModal(true)} disabled={sinPunto} className="px-4 py-2 bg-emerald-600 text-white rounded-xl shadow-sm shadow-emerald-600/20 flex items-center gap-2 border-none cursor-pointer hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed"><HiOutlineLockOpen /> Abrir caja</button>
         )}
@@ -164,6 +184,11 @@ export default function CashClosing() {
         )
       )}
 
+      {canCloseOthers && otherOpen.filter((c) => c.puntoEmision && c._id !== open?._id).length > 0 && <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2">
+        <h2 className="font-semibold text-slate-800">Cajas abiertas de otros usuarios</h2>
+        <p className="text-xs text-slate-500">Se muestran todas las cajas abiertas de la empresa, independientemente del filtro de fechas. El cierre quedará registrado a tu nombre.</p>
+        {otherOpen.filter((c) => c.puntoEmision && c._id !== open?._id).map((c) => <div key={c._id} className="flex justify-between items-center gap-3 border-t border-slate-100 py-2 text-sm"><div><b>{c.openedBy?.name}</b> · {serie(c.puntoEmision)}<p className="text-xs text-slate-500">{c.clinic?.name} · Abierta desde {fmtDate(c.openedAt)}</p></div><button type="button" disabled={busy} onClick={() => prepareClose(c)} className="px-3 py-2 rounded-lg bg-rose-600 text-white cursor-pointer disabled:opacity-50">Revisar y cerrar</button></div>)}
+      </div>}
       {/* Estado de la caja actual */}
       {open ? (
         <div className="bg-white rounded-2xl shadow-md shadow-slate-200/60 border border-emerald-200 p-4">
@@ -174,7 +199,7 @@ export default function CashClosing() {
           </div>
           <div className="grid grid-cols-2 md:grid-cols-5 gap-2 text-sm">
             <div className="bg-slate-50 rounded-lg p-2"><p className="text-xs text-slate-500">Fondo inicial</p><p className="font-bold">${fmt(open.openingBalance)}</p></div>
-            <div className="bg-emerald-50 rounded-lg p-2"><p className="text-xs text-emerald-700">Efectivo ventas</p><p className="font-bold text-emerald-800">${fmt(live?.byMethod?.efectivo)}</p></div>
+            <div className="bg-emerald-50 rounded-lg p-2"><p className="text-xs text-emerald-700">Efectivo cobrado</p><p className="font-bold text-emerald-800">${fmt(live?.byMethod?.efectivo)}</p></div>
             <div className="bg-sky-50 rounded-lg p-2"><p className="text-xs text-sky-700">Tarjeta</p><p className="font-bold text-sky-800">${fmt(live?.byMethod?.tarjeta)}</p></div>
             <div className="bg-violet-50 rounded-lg p-2"><p className="text-xs text-violet-700">Transferencia</p><p className="font-bold text-violet-800">${fmt(live?.byMethod?.transferencia)}</p></div>
             <div className="bg-amber-50 rounded-lg p-2"><p className="text-xs text-amber-700">Total facturado</p><p className="font-bold text-amber-800">${fmt(live?.totalSales)}</p>{live?.salesCount != null && <p className="text-[11px] text-amber-700/80">{live.salesCount} venta{live.salesCount === 1 ? '' : 's'}</p>}</div>
@@ -274,7 +299,7 @@ export default function CashClosing() {
         <table className="tbl">
           <thead className="bg-emerald-50 text-xs uppercase"><tr>
             <th className="px-3 py-2 text-left">Fecha</th>{conSucursal && <th className="px-3 py-2 text-left">Sucursal</th>}<th className="px-3 py-2 text-right">Fondo inicial</th>
-            <th className="px-3 py-2 text-right">Efectivo ventas</th><th className="px-3 py-2 text-right">Esperado</th>
+            <th className="px-3 py-2 text-right">Efectivo cobrado</th><th className="px-3 py-2 text-right">Esperado</th>
             <th className="px-3 py-2 text-right">Contado</th><th className="px-3 py-2 text-right">Diferencia</th>
             <th className="px-3 py-2 text-left">Caja</th><th className="px-3 py-2 text-left">Cajero</th><th className="px-3 py-2 text-center">Estado</th><th></th>
           </tr></thead>
@@ -299,6 +324,7 @@ export default function CashClosing() {
         </table>
       </div>
 
+      <LoadMore pagination={pagination} loading={loading} onLoadMore={loadMore} count={list.length} />
       {/* Modal abrir caja */}
       <Modal isOpen={openModal} onClose={() => setOpenModal(false)} title="Abrir caja" size="sm">
         <form onSubmit={doOpen} className="space-y-3">
@@ -315,21 +341,22 @@ export default function CashClosing() {
       {/* Modal cerrar caja */}
       <Modal isOpen={closeModal} onClose={() => setCloseModal(false)} title="Cerrar caja" size="lg">
         <form onSubmit={doClose} className="space-y-3">
-          {live && (
+          <p className="text-sm"><b>{closeTarget?.openedBy?.name}</b> {serie(closeTarget?.puntoEmision)}</p>
+          {closeLive && (
             <div className="grid grid-cols-2 md:grid-cols-5 gap-2 text-sm">
-              <div className="bg-slate-50 rounded-lg p-2"><p className="text-xs text-slate-500">Fondo inicial</p><p className="font-bold">${fmt(open?.openingBalance)}</p></div>
-              <div className="bg-emerald-50 rounded-lg p-2"><p className="text-xs text-emerald-700">Efectivo ventas</p><p className="font-bold text-emerald-800">${fmt(live.byMethod.efectivo)}</p></div>
-              <div className="bg-sky-50 rounded-lg p-2"><p className="text-xs text-sky-700">Tarjeta</p><p className="font-bold text-sky-800">${fmt(live.byMethod.tarjeta)}</p></div>
-              <div className="bg-violet-50 rounded-lg p-2"><p className="text-xs text-violet-700">Transferencia</p><p className="font-bold text-violet-800">${fmt(live.byMethod.transferencia)}</p></div>
+              <div className="bg-slate-50 rounded-lg p-2"><p className="text-xs text-slate-500">Fondo inicial</p><p className="font-bold">${fmt(closeTarget?.openingBalance)}</p></div>
+              <div className="bg-emerald-50 rounded-lg p-2"><p className="text-xs text-emerald-700">Efectivo cobrado</p><p className="font-bold text-emerald-800">${fmt(closeLive.byMethod.efectivo)}</p></div>
+              <div className="bg-sky-50 rounded-lg p-2"><p className="text-xs text-sky-700">Tarjeta</p><p className="font-bold text-sky-800">${fmt(closeLive.byMethod.tarjeta)}</p></div>
+              <div className="bg-violet-50 rounded-lg p-2"><p className="text-xs text-violet-700">Transferencia</p><p className="font-bold text-violet-800">${fmt(closeLive.byMethod.transferencia)}</p></div>
               {/* Suma de lo cobrado en el turno (efectivo + tarjeta + transferencia). */}
-              <div className="bg-emerald-600 rounded-lg p-2 col-span-2 md:col-span-1"><p className="text-xs text-emerald-50">Total cobrado</p><p className="font-bold text-white text-lg">${fmt((live.byMethod.efectivo || 0) + (live.byMethod.tarjeta || 0) + (live.byMethod.transferencia || 0))}</p></div>
+              <div className="bg-emerald-600 rounded-lg p-2 col-span-2 md:col-span-1"><p className="text-xs text-emerald-50">Total cobrado</p><p className="font-bold text-white text-lg">${fmt((closeLive.byMethod.efectivo || 0) + (closeLive.byMethod.tarjeta || 0) + (closeLive.byMethod.transferencia || 0))}</p></div>
             </div>
           )}
           <label className="text-xs text-slate-500 block">Efectivo físico contado ($)
             <NumericInput step="0.01" value={closeForm.countedCash} onChange={(e) => setCloseForm({ ...closeForm, countedCash: +e.target.value })} className="mt-1 w-full border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-right" autoFocus />
           </label>
           <div className="bg-slate-50 rounded-lg p-3 flex flex-wrap justify-between gap-3 text-sm">
-            <span>Efectivo esperado: <b className="font-mono">${fmt(expectedCash)}</b></span>
+            <span>Efectivo esperado: <b className="font-mono">${fmt(closeExpected)}</b></span>
             <span>Contado: <b className="font-mono">${fmt(closeForm.countedCash)}</b></span>
             <span>Diferencia: <b className={`font-mono ${closeDiff < 0 ? 'text-rose-600' : closeDiff > 0 ? 'text-amber-600' : 'text-emerald-700'}`}>${fmt(closeDiff)} {closeDiff < 0 ? '(faltante)' : closeDiff > 0 ? '(sobrante)' : '(cuadrado)'}</b></span>
           </div>

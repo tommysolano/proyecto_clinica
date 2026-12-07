@@ -197,7 +197,7 @@ export default function DoctorServicesReport() {
                       <td className="px-3 py-2 text-right">{d.citas}</td>
                       <td className="px-3 py-2 text-right">{d.servicios}</td>
                       <td className="px-3 py-2 text-right">{d.compartidos || '—'}</td>
-                      <td className="px-3 py-2 text-right font-semibold">{money(d.valor)}{d.sinValor > 0 && <p className="text-xs font-normal text-amber-700">{d.sinValor} citas sin valor</p>}</td>
+                      <td className="px-3 py-2 text-right font-semibold">{d.sinValor === d.citas ? 'Sin valor identificado' : money(d.valor)}{d.sinValor > 0 && <p className="text-xs font-normal text-amber-700">{d.sinValor} citas sin valor</p>}</td>
                     </tr>
                     {abierto === d.doctorId && (
                       <tr className="bg-slate-50/60">

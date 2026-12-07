@@ -1,0 +1,39 @@
+REGISTRO DE CAMBIOS DEL SISTEMA
+Actualizado: 6 de diciembre de 2026
+
+Cambios realizados durante esta revisión:
+
+- Se permite continuar y editar los despachos de bodega confirmados.
+- Se ampliaron las métricas por profesional, con productos recetados y vendidos,
+  filtros, gráficas y números de factura.
+- Call center y marketing pueden consultar los datos completos del paciente.
+- Las citas cobradas conservan la opción de cobro y advierten sobre cobros repetidos.
+- El cobro desde la cita permite facturar a nombre de otra persona.
+- Se corrigieron problemas del envío de archivos por Instagram.
+- Se incorporaron las recomendaciones de bioresonancias de enfermería a Comisiones.
+- El antiguo Administrador se identifica como Director general. El nuevo
+  Administrador tiene restricciones en facturas, inventario y reportes contables.
+- Se revisó el cálculo de métricas para todos los profesionales.
+- Los anticipos de citas generan saldo a favor cuando tienen forma de pago.
+  Los anticipos antiguos sin respaldo quedan pendientes de verificar.
+- Los roles autorizados pueden cerrar la caja de otro usuario. Se añadió el
+  aviso de caja abierta al intentar salir del sistema.
+- El inventario muestra una sola existencia por producto y bodega. Las compras
+  exigen bodega y las tomas físicas verifican y ajustan ese mismo inventario.
+- Se corrigieron las bases de cálculo de comisiones y se unificó su liquidación.
+- Se preparó la conciliación de Doménica del 1 al 27 de noviembre. Permanecen
+  diferencias de registros y bases pendientes de verificar; no es una liquidación final.
+- SCORE MAMÁ solo se muestra y guarda con embarazo actual confirmado.
+
+Estado: los cambios recientes siguen locales, sin commit ni push. Los archivos
+de conciliación no modifican por sí mismos los datos de producción.
+
+Mejoras de rendimiento realizadas:
+- Se realizó una revisión general de la carga de las pantallas del sistema.
+- Los listados principales y Comisiones cargan la información por bloques.
+- Se evitan consultas repetidas y se cargan detalles y formularios al abrirlos.
+- Marketing carga sus análisis por secciones. Los reportes contables conservan sus
+  indicadores completos y las descargas no se recortan.
+- Se verificaron búsquedas, permisos, saldos y carga progresiva con pruebas locales.
+
+Validación pendiente: comprobar los tiempos con el sistema desplegado y su uso real.

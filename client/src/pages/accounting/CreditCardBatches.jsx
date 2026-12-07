@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import api from '../../api/axios';
+import useProgressiveList from '../../hooks/useProgressiveList';
+import LoadMore from '../../components/LoadMore';
 import toast from 'react-hot-toast';
 import Modal from '../../components/Modal';
 import Field from '../../components/Field';
@@ -19,7 +21,7 @@ const round = (n) => +(Number(n) || 0).toFixed(2);
 
 export default function CreditCardBatches() {
   const navigate = useNavigate();
-  const [list, setList] = useState([]);
+  const { items: list, pagination, loading, loadMore, reload: load } = useProgressiveList('/credit-card-batches');
   const [banks, setBanks] = useState([]);
   const [show, setShow] = useState(false);
   const [form, setForm] = useState(EMPTY);
@@ -33,14 +35,10 @@ export default function CreditCardBatches() {
   const [searching, setSearching] = useState(false);
   const [pickerHint, setPickerHint] = useState('');
 
-  const load = async () => {
-    try { const r = await api.get('/credit-card-batches'); setList(r.data || []); }
-    catch (e) { toast.error(e.response?.data?.message || 'Error'); }
-  };
   useEffect(() => {
+    if (!show) return;
     api.get('/banks/accounts').then((r) => setBanks(r.data || [])).catch(() => {});
-    load();
-  }, []);
+  }, [show]);
 
   const totals = useMemo(() => round(form.vouchers.reduce((acc, v) => acc + (+v.grossAmount || 0), 0)), [form.vouchers]);
 
@@ -157,6 +155,7 @@ export default function CreditCardBatches() {
         </table>
       </div>
 
+      <LoadMore pagination={pagination} loading={loading} onLoadMore={loadMore} count={list.length} />
       <Modal isOpen={show} onClose={() => setShow(false)} title="Nuevo lote de tarjetas" size="full">
         <form onSubmit={submit} className="space-y-3">
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">

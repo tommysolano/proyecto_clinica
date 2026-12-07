@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react';
 import api from '../../api/axios';
+import useProgressiveList from '../../hooks/useProgressiveList';
+import useDebounce from '../../hooks/useDebounce';
+import LoadMore from '../../components/LoadMore';
 import toast from 'react-hot-toast';
 import Modal from '../../components/Modal';
 import JournalEntryViewModal from '../../components/JournalEntryViewModal';
@@ -14,27 +17,21 @@ import DateInput from '../../components/DateInput';
 const EMPTY = { date: today(), description: '', source: 'MANUAL', lines: [{ account: '', debit: 0, credit: 0, description: '' }, { account: '', debit: 0, credit: 0, description: '' }] };
 
 export default function JournalEntries() {
-  const [list, setList] = useState([]);
   const [accounts, setAccounts] = useState([]);
   const [show, setShow] = useState(false);
   const [form, setForm] = useState(EMPTY);
   const [filters, setFilters] = useState({ startDate: startOfMonth(), endDate: endOfMonth(), status: '', q: '' });
   const [viewing, setViewing] = useState(null); // id del asiento a ver
+  const debouncedFilters = useDebounce(filters, 300);
+  const { items: list, loading, reload: load, pagination, loadMore } = useProgressiveList('/journal-entries', debouncedFilters);
 
   // Deep-link (?doc=<idAsiento>): abre el asiento aunque no esté en el filtro actual.
   useDocDeepLink((id) => setViewing(id));
 
-  const load = async () => {
-    try {
-      const r = await api.get('/journal-entries', { params: filters });
-      setList(r.data?.entries || r.data || []);
-    } catch (e) { toast.error(e.response?.data?.message || 'Error'); }
-  };
   useEffect(() => {
+    if (!show) return;
     api.get('/chart-of-accounts', { params: { active: true } }).then((r) => setAccounts(r.data || []));
-    load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [show]);
 
   const addLine = () => setForm({ ...form, lines: [...form.lines, { account: '', debit: 0, credit: 0, description: '' }] });
   const setLine = (i, patch) => {
@@ -135,6 +132,7 @@ export default function JournalEntries() {
         </table>
       </div>
 
+      <LoadMore pagination={pagination} loading={loading} onLoadMore={loadMore} count={list.length} />
       <Modal isOpen={show} onClose={() => setShow(false)} title="Nuevo asiento manual" size="xl">
         <form onSubmit={submit} className="space-y-3">
           <div className="grid grid-cols-3 gap-3">

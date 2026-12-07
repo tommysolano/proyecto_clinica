@@ -855,8 +855,8 @@ const sanitizeGineco = (g) => {
       },
     },
     controlPrenatal: {
-      signosVitalesScore: String(cp.signosVitalesScore || '').trim(),
-      scoreMama: sanitizeScoreMama(cp.scoreMama),
+      signosVitalesScore: g.embarazoActual === true ? String(cp.signosVitalesScore || '').trim() : '',
+      scoreMama: g.embarazoActual === true ? sanitizeScoreMama(cp.scoreMama) : null,
       bebePosicion: String(cp.bebePosicion || '').trim(),
       actividadCardiaca: String(cp.actividadCardiaca || '').trim(),
     },

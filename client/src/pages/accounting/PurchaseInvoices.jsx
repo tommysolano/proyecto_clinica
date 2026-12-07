@@ -238,7 +238,6 @@ export default function PurchaseInvoices() {
     // Plan completo: AccountSelect filtra las elegibles (gasto/costo/inventario/activo)
     // y usa las agrupadoras para mostrar la ruta padre de cada cuenta.
     api.get('/chart-of-accounts').then((r) => setAccounts(r.data || []));
-    loadProducts();
     api.get('/inventory-advanced/warehouses').then((r) => setWarehouses(r.data || [])).catch(() => {});
     api.get('/banks/accounts').then((r) => setBanks(r.data || [])).catch(() => {});
     api.get('/cost-centers', { params: { active: true, scope: 'company' } }).then((r) => setCostCenters(r.data || [])).catch(() => {});
@@ -248,12 +247,13 @@ export default function PurchaseInvoices() {
     // encabezado de retención del formulario, como en Contífico.
     api.get('/retention-vouchers/config').then((r) => setRetConfig(r.data || null)).catch(() => {});
     api.get('/clinics').then((r) => setClinics(r.data?.items || r.data || [])).catch(() => {});
-    load();
   }, []);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { setPage(1); }, [search, statusFilter, sort, desde, hasta, supplierFilter, numeroFilter, docTypeFilter, pagoFilter]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { const t = setTimeout(load, 300); return () => clearTimeout(t); }, [search, statusFilter, sort, page, desde, hasta, supplierFilter, numeroFilter, docTypeFilter, pagoFilter]);
+
+  // El catalogo completo solo es necesario al abrir el formulario.
+  useEffect(() => { if (show) loadProducts(); }, [show]);
 
   // Cuentas recurrentes del proveedor: sugiere/autocompleta la cuenta de GASTO.
   useEffect(() => {
@@ -654,6 +654,7 @@ export default function PurchaseInvoices() {
     }
     for (const it of cleanItems) {
       if (it.lineType === 'INVENTARIO' && !it.product) return fail('En productos/inventario, selecciona el producto en cada línea');
+      if (it.lineType === 'INVENTARIO' && !it.warehouse) return fail('Selecciona la bodega de destino de cada producto: allí aumentarán sus existencias.');
       // El descuento es un MONTO en $, no un %: si supera cantidad × precio la línea queda negativa.
       if (lineBase(it) < -0.005) return fail(`El descuento de "${it.description || 'la línea'}" (${fmt(it.discount)}) es mayor que cantidad × precio (${fmt((Number(it.quantity) || 0) * (Number(it.unitPrice) || 0))}). Supera el 100 %: para un producto bonificado pon 100 en «Desc. %».`);
       if (it.lineType === 'ACTIVO_FIJO' && !(it.fixedAsset?.category)) return fail('En activos fijos, selecciona la categoría de activo fijo');
@@ -1341,7 +1342,7 @@ export default function PurchaseInvoices() {
                             </div>
                             {missing && <div className="text-[11px] text-rose-600 flex items-center gap-1 mt-1"><HiOutlineExclamationTriangle className="w-3.5 h-3.5" /> {cat ? 'La categoría del producto no tiene cuenta de inventario' : 'El producto no tiene categoría contable'}</div>}
                           </td>
-                          <td className="py-1.5 px-2 min-w-[140px]"><SearchableSelect options={[{ _id: '', name: 'General' }, ...warehouses.filter((w) => w.active !== false)]} value={it.warehouse} onChange={(v) => onPickWarehouse(it._uid, v)} getLabel={(w) => w.name} getSearchText={(w) => `${w.name} ${w.code || ''}`} renderOption={(w) => (<span className="block">{w.name}{w.code ? <span className="block text-[11px] text-slate-400 font-mono">{w.code}</span> : null}</span>)} placeholder="General" searchPlaceholder="Buscar bodega…" size="sm" menuMinWidth={320} wrapOptions /></td>
+                          <td className="py-1.5 px-2 min-w-[140px]"><SearchableSelect options={warehouses.filter((w) => w.active !== false)} value={it.warehouse} onChange={(v) => onPickWarehouse(it._uid, v)} getLabel={(w) => w.name} getSearchText={(w) => `${w.name} ${w.code || ''}`} renderOption={(w) => (<span className="block">{w.name}{w.code ? <span className="block text-[11px] text-slate-400 font-mono">{w.code}</span> : null}</span>)} placeholder="Selecciona bodega" searchPlaceholder="Buscar bodega…" size="sm" menuMinWidth={320} wrapOptions /></td>
                           <td className="py-1.5 px-2 min-w-[80px]"><NumericInput step="0.01" value={it.quantity} onChange={(e) => setItem(it._uid, { quantity: +e.target.value })} className={`${inputCls} text-right`} /></td>
                           <td className="py-1.5 px-2 min-w-[100px]"><NumericInput step="0.01" value={it.unitPrice} onChange={(e) => setItem(it._uid, { unitPrice: +e.target.value })} className={`${inputCls} text-right`} /></td>
                           <td className="py-1.5 px-2 min-w-[90px]">

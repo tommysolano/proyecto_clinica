@@ -161,7 +161,7 @@ test('«pagó todo» desde el chat deja pagado el valor de la cita', async () =>
   assert.equal(cita.advanceAmount, 60, 'al llegar no hay que cobrarle nada');
 });
 
-test('marketing agenda desde el chat, pero el importe no es suyo', async () => {
+test('marketing conserva el permiso de registrar valor; sin forma de pago el anticipo queda por verificar', async () => {
   const { matriz, userId, conv, servicio } = await seed();
 
   const req = H.mockReq(matriz, userId, {
@@ -171,6 +171,22 @@ test('marketing agenda desde el chat, pero el importe no es suyo', async () => {
   ok(await H.runController(chats.createAppointmentFromChat, req));
 
   const cita = await Appointment.findOne({}).lean();
-  assert.equal(cita.agreedValue ?? null, null, 'la cita se agenda, el precio no se cuela');
-  assert.equal(cita.advancePayment, '');
+  assert.equal(cita.agreedValue, 90);
+  assert.equal(cita.advancePayment, 'total');
+  assert.equal(cita.advanceAmount, 90);
+  assert.equal(await require('../models/Payment').countDocuments(), 0);
+  assert.equal((await require('../services/appointmentAdvances').pending(matriz, cita.patient)).length, 1);
+});
+
+test('call center agenda desde el chat con pago verificado y el valor aparece en el saldo del paciente', async () => {
+  const { matriz, userId, conv, servicio, patient } = await seed();
+  const req = H.mockReq(matriz, userId, {
+    appointments: [{ date: manana(), startTime: '09:00', serviceItem: String(servicio._id), agreedValue: 90, advancePayment: 'prepagado', advanceMethod: 'efectivo' }],
+  }, { role: 'call_center', params: { id: String(conv._id) } });
+  req.user.clinics = [{ clinic: matriz, role: 'call_center' }];
+  ok(await H.runController(chats.createAppointmentFromChat, req));
+  const appointment = await Appointment.findOne();
+  assert.ok(appointment.advancePaymentRef);
+  assert.equal(await require('../utils/saldoAFavor').saldoDisponible(matriz, patient._id), 90);
+  assert.equal(await require('../models/Payment').countDocuments(), 1);
 });

@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import api from '../api/axios';
+import useProgressiveList from '../hooks/useProgressiveList';
+import LoadMore from '../components/LoadMore';
 import toast from 'react-hot-toast';
 import { HiOutlinePlus, HiOutlineCheckCircle, HiOutlineTrash, HiOutlineClipboardDocumentList } from 'react-icons/hi2';
 import Modal from '../components/Modal';
@@ -8,34 +10,17 @@ import DateTimeInput from '../components/DateTimeInput';
 const blank = () => ({ title: '', notes: '', dueAt: '', assignedTo: '' });
 
 export default function Tasks() {
-  const [list, setList] = useState([]);
+
   const [agents, setAgents] = useState([]);
   const [creating, setCreating] = useState(null);
   const [filter, setFilter] = useState('open');
   // Mientras carga no se puede afirmar que no haya tareas (ver Workflows.jsx).
   // También cubre el cambio de filtro, que vuelve a consultar al servidor.
-  const [loading, setLoading] = useState(true);
-
-  const load = async () => {
-    setLoading(true);
-    try {
-      const [tasks, ag] = await Promise.all([
-        api.get(`/agent-tasks?status=${filter}`),
-        api.get('/call-center/agents').catch(() => ({ data: [] })),
-      ]);
-      setList(tasks.data);
-      setAgents(ag.data || []);
-    } catch (e) {
-      toast.error(e.response?.data?.message || 'Error al cargar tareas');
-    } finally {
-      setLoading(false);
-    }
-  };
+  const { items: list, pagination, loading, loadMore, reload: load } = useProgressiveList('/agent-tasks', { status: filter });
 
   useEffect(() => {
-    load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filter]);
+    if (creating) api.get('/call-center/agents').then((r) => setAgents(r.data || [])).catch(() => {});
+  }, [creating]);
 
   const save = async () => {
     if (!creating.title.trim()) return toast.error('Escribe un título');
@@ -116,6 +101,7 @@ export default function Tasks() {
         ))}
       </div>
 
+      <LoadMore pagination={pagination} loading={loading} onLoadMore={loadMore} count={list.length} />
       <Modal isOpen={!!creating} onClose={() => setCreating(null)} title="Nueva tarea" size="sm">
         {creating && (
           <>

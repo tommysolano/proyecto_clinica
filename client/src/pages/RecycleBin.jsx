@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useState } from 'react';
+import useProgressiveList from '../hooks/useProgressiveList';
+import LoadMore from '../components/LoadMore';
 import api from '../api/axios';
 import toast from 'react-hot-toast';
 import {
@@ -25,42 +27,19 @@ function daysLeft(purgeAt) {
 }
 
 export default function RecycleBin() {
-  const [items, setItems] = useState([]);
-  const [retentionDays, setRetentionDays] = useState(30);
-  const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState('');
   const [busyId, setBusyId] = useState(null);
 
-  const load = async () => {
-    setLoading(true);
-    try {
-      const { data } = await api.get('/trash', { params: tab ? { entityType: tab } : {} });
-      setItems(data.items || []);
-      setRetentionDays(data.retentionDays || 30);
-    } catch (e) {
-      toast.error(e.response?.data?.message || 'Error al cargar la papelera');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab]);
-
-  const counts = useMemo(() => {
-    const m = {};
-    items.forEach((it) => { m[it.entityType] = (m[it.entityType] || 0) + 1; });
-    return m;
-  }, [items]);
+  const { items, stats, pagination, loading, loadMore, reload: load } = useProgressiveList('/trash', tab ? { entityType: tab } : {});
+  const retentionDays = stats?.retentionDays || 30;
+  const counts = stats?.counts || {};
 
   const restore = async (item) => {
     setBusyId(item._id);
     try {
       await api.post(`/trash/${item._id}/restore`);
       toast.success(`"${item.label || item.entityLabel}" restaurado`);
-      setItems((prev) => prev.filter((it) => it._id !== item._id));
+      load();
     } catch (e) {
       toast.error(e.response?.data?.message || 'No se pudo restaurar');
     } finally {
@@ -74,7 +53,7 @@ export default function RecycleBin() {
     try {
       await api.delete(`/trash/${item._id}`);
       toast.success('Eliminado definitivamente');
-      setItems((prev) => prev.filter((it) => it._id !== item._id));
+      load();
     } catch (e) {
       toast.error(e.response?.data?.message || 'No se pudo eliminar');
     } finally {
@@ -111,7 +90,7 @@ export default function RecycleBin() {
         ))}
       </div>
 
-      {loading ? (
+      {loading && !items.length ? (
         <p className="text-slate-400">Cargando…</p>
       ) : items.length === 0 ? (
         <div className="text-center py-16 text-slate-400 border border-dashed border-slate-200 rounded-xl">
@@ -159,6 +138,7 @@ export default function RecycleBin() {
           })}
         </div>
       )}
+      <LoadMore pagination={pagination} loading={loading} onLoadMore={loadMore} count={items.length} />
     </div>
   );
 }

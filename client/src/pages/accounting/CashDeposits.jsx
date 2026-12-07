@@ -1,5 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import api from '../../api/axios';
+import useProgressiveList from '../../hooks/useProgressiveList';
+import useDebounce from '../../hooks/useDebounce';
+import LoadMore from '../../components/LoadMore';
 import toast from 'react-hot-toast';
 import Modal from '../../components/Modal';
 import Field from '../../components/Field';
@@ -23,7 +26,7 @@ import DateInput from '../../components/DateInput';
 const EMPTY = { date: today(), bankAccount: '', voucherNumber: '', description: '' };
 
 export default function CashDeposits() {
-  const [list, setList] = useState([]);
+
   const [banks, setBanks] = useState([]);
   const [filtros, setFiltros] = useState({ startDate: '', endDate: '', q: '' });
   const [detail, setDetail] = useState(null);
@@ -37,19 +40,10 @@ export default function CashDeposits() {
   const [busy, setBusy] = useState(false);
   const [intent, setIntent] = useState('');
 
-  const load = useCallback(async () => {
-    try {
-      const params = {};
-      if (filtros.startDate) params.startDate = filtros.startDate;
-      if (filtros.endDate) params.endDate = filtros.endDate;
-      if (filtros.q.trim()) params.q = filtros.q.trim();
-      const r = await api.get('/cash-deposits', { params });
-      setList(r.data?.items || []);
-    } catch (e) { toast.error(e.response?.data?.message || 'Error al cargar los depósitos'); }
-  }, [filtros]);
+  const search = useDebounce(filtros.q, 300);
+  const { items: list, stats, pagination, loading, loadMore, reload: load } = useProgressiveList('/cash-deposits', { ...filtros, q: search });
 
   useEffect(() => { api.get('/banks/accounts').then((r) => setBanks(r.data || [])).catch(() => setBanks([])); }, []);
-  useEffect(() => { load(); }, [load]);
 
   /** Trae el efectivo pendiente hasta la fecha de corte elegida. */
   const cargarPendientes = async (cutDate) => {
@@ -136,7 +130,7 @@ export default function CashDeposits() {
   // Deep-link desde el movimiento bancario o el asiento (?doc=<idDeposito>).
   useDocDeepLink((id) => verDetalle({ _id: id }));
 
-  const totalListado = list.filter((d) => d.status !== 'ANULADO').reduce((s, d) => s + Number(d.total || 0), 0);
+  const totalListado = stats?.total || 0;
 
   return (
     <div className="space-y-4">
@@ -203,7 +197,7 @@ export default function CashDeposits() {
           </tbody>
           {!!list.length && (
             <tfoot><tr className="border-t bg-slate-50 font-semibold">
-              <td colSpan={5} className="px-3 py-2 text-right text-xs">Total depositado ({list.length}):</td>
+              <td colSpan={5} className="px-3 py-2 text-right text-xs">Total depositado ({pagination?.total || 0}):</td>
               <td className="px-3 py-2 text-right font-mono">${fmt(totalListado)}</td>
               <td colSpan={2}></td>
             </tr></tfoot>
@@ -212,6 +206,7 @@ export default function CashDeposits() {
       </div>
 
       {/* Alta */}
+      <LoadMore pagination={pagination} loading={loading} onLoadMore={loadMore} count={list.length} />
       <Modal isOpen={show} onClose={() => setShow(false)} title="Nuevo depósito de efectivo" size="xl">
         <form onSubmit={submit} className="space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">

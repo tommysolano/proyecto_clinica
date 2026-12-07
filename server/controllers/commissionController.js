@@ -21,6 +21,11 @@ const { normalizePhone } = require('../utils/phoneNormalize');
 const { citasConHistoriaPrevia } = require('../utils/firstVisit');
 const { tipoSinCobroDelServicio } = require('../utils/appointmentValue');
 const { anotarFacturado, valorDeCita, valorDeCitaSinIva } = require('../utils/valorFacturado');
+const reconcileAppointmentSales = require('../services/reconcileAppointmentSales');
+async function anotarFacturadoComisiones(appts, options = {}) {
+  const extraSales = await reconcileAppointmentSales(appts);
+  return anotarFacturado(appts, { ...options, extraSales });
+}
 const {
   doctoresDeLaCita, filtroCitasConDoctor, enfermerosQueAtienden, filtroCitasConEnfermero,
   seguimientosDeSueroDelTurno,
@@ -324,6 +329,27 @@ exports.saveDoctorServiceRule = (req, res) => saveManagedDoctorRule(req, res, 's
 /** Comisión base por paciente, usada solo cuando la cita no comisiona por servicio. */
 exports.saveDoctorPatientRule = (req, res) => saveManagedDoctorRule(req, res, 'patient');
 
+exports.saveDoctorBase = async (req, res) => {
+  try {
+    const { appointment, doctor, base, reason } = req.body || {};
+    if (!mongoose.isValidObjectId(appointment) || !mongoose.isValidObjectId(doctor)
+      || base == null || base === '' || !Number.isFinite(Number(base)) || Number(base) < 0 || !String(reason || '').trim()) {
+      return res.status(400).json({ message: 'Indica la cita, el profesional, una base válida y el motivo de la corrección.' });
+    }
+    const apt = await Appointment.findById(appointment).populate('doctor', 'name clinics').populate('turns.user', 'name clinics').populate('attendedByNurse', 'name clinics');
+    if (!apt || ![...doctoresDeLaCita(apt), ...enfermerosQueAtienden(apt)].some((d) => idDe(d) === String(doctor))) {
+      return res.status(404).json({ message: 'La cita no corresponde al profesional.' });
+    }
+    const paid = await CommissionPayout.exists({ doctor, start: { $lte: apt.date }, end: { $gte: apt.date },
+      $or: [{ clinics: { $size: 0 } }, { clinics: apt.clinic }] });
+    if (paid) return res.status(409).json({ message: 'El período ya está pagado. Revisa ese pago antes de corregir la base.' });
+    const saved = await CommissionBaseOverride.findOneAndUpdate({ appointment, doctor }, {
+      $set: { base: Number(base), reason: String(reason).trim(), updatedBy: req.user._id },
+    }, { upsert: true, new: true, runValidators: true });
+    res.json(saved);
+  } catch (e) { res.status(400).json({ message: e.message }); }
+};
+
 /**
  * Comisión por DERIVACIÓN: el doctor gana cuando el paciente SE REALIZA la cita
  * a la que lo derivó. Con `service`, solo por las derivaciones a ese servicio;
@@ -405,7 +431,11 @@ const baseDeRegla = (rule, appt) => (rule?.percentWithoutVat
 
 // La tarifa por paciente también debe reconocer cada sesión usada, en vez del
 // importe total vendido en la primera cita o cero en las siguientes.
-const basePacienteConPrepago = (rule, appt) => {
+const basePacienteConPrepago = (rule, appt, servicios = [], catalogo = null) => {
+  if (catalogo && servicios.length) {
+    const bases = basesPorServicio(appt, servicios, catalogo, { sinIva: !!rule?.percentWithoutVat });
+    return Math.max(0, servicios.reduce((sum, s) => sum + num(bases.get(s.key)), 0));
+  }
   let base = baseDeRegla(rule, appt);
   for (const p of Object.values(appt._basesPrepagadas || {})) {
     base += (rule?.percentWithoutVat ? p.sinIva : p.importe)
@@ -461,7 +491,8 @@ async function computeCommissions(clinicId, startDate, endDate, { recommendation
     .populate({ path: 'referral', populate: { path: 'fromDoctor', select: 'name clinics' } });
   // Lo facturado de cada cita (valor de la cita desde la facturación electrónica).
   // Con el IVA del catálogo si alguna tarifa calcula su porcentaje sin IVA.
-  await anotarFacturado(appts, { ivaCatalogo: rules.some((r) => r.percentWithoutVat) });
+  await anotarFacturadoComisiones(appts, { ivaCatalogo: rules.some((r) => r.percentWithoutVat) });
+  await anotarBasesPrepagadas(appts);
 
   // Usuarios de la clínica (para targets por rol: admin / marketing).
   const clinicUsers = await User.find({ 'clinics.clinic': clinicId }).select('name clinics');
@@ -849,6 +880,30 @@ async function computeCommissions(clinicId, startDate, endDate, { recommendation
     }
   }
 
+  // Las tarifas gestionadas de doctores/enfermería usan el mismo cálculo que
+  // el resumen, el PDF y los pagos. Contabilizar no puede volver a aplicar la
+  // tarifa sobre toda la factura ni perder los servicios complementarios.
+  if (!recommendationsOnly && rules.some((r) => r.managedFromDoctorCommissions)) {
+    const managedIds = new Set(rules.filter((r) => r.managedFromDoctorCommissions).map((r) => String(r._id)));
+    for (let i = detail.length - 1; i >= 0; i -= 1) {
+      if (managedIds.has(String(detail[i].ruleId))) detail.splice(i, 1);
+    }
+    for (const area of [AREA_DOCTOR, AREA_ENFERMERIA]) {
+      const calc = await calcularComisionesDoctores(clinicId, { start: startDate, end: endDate, area });
+      const reglaDe = new Map(calc.reglas.map((r) => [String(r._id), r]));
+      for (const l of calc.lineas) {
+        const rule = reglaDe.get(l.ruleId);
+        const user = calc.doctores.get(l.doctorId);
+        detail.push({
+          userId: l.doctorId, userName: user?.name || '', userRole: roleFor(user) || (area === AREA_ENFERMERIA ? 'enfermeria' : 'doctor'),
+          ruleName: rule?.name || '', ruleId: l.ruleId, ruleAccount: rule?.account || null,
+          amount: l.amount, pendingBase: l.pendingBase, date: l.date, service: l.serviceName, patient: l.patient,
+          source: l.kind === 'derivacion' ? 'derivación realizada' : l.kind === 'paciente' ? 'paciente atendido' : 'cita atendida', apptId: l.apptId,
+        });
+      }
+    }
+  }
+
   // Nº de factura/venta de las comisiones por cita: se busca la venta ligada a la cita.
   const apptIds = [...new Set(detail.filter((d) => d.apptId && !d.invoiceNumber).map((d) => d.apptId))];
   if (apptIds.length) {
@@ -919,6 +974,7 @@ exports.report = async (req, res) => {
     res.json({
       rules: rules.length,
       byUser,
+      pendingBaseCount: new Set(filtered.filter((d) => d.pendingBase).map((d) => d.apptId)).size,
       detail: filtered.sort((a, b) => new Date(b.date) - new Date(a.date)),
       total,
     });
@@ -1213,6 +1269,14 @@ const basesPorServicio = (appt, servicios, catalogo, { sinIva = false, paraRosi 
     servicios.forEach((s, i) => {
       if (precios[i] != null && !out.has(s.key)) out.set(s.key, precios[i]);
     });
+  }
+  // Aun con un solo servicio, la factura puede incluir otros procedimientos o
+  // exámenes. Su porcentaje usa únicamente su línea, no el total de la factura.
+  if (servicios.length === 1 && appt._facturado?.ventas > 0) {
+    const s = servicios[0];
+    const producto = s.id && catalogo.productoPorId.get(s.id);
+    const linea = producto && appt._facturado.porProducto?.[producto];
+    if (linea && !out.has(s.key)) out.set(s.key, sinIva ? linea.sinIva : linea.importe);
   }
   if (servicios.length <= 1) {
     for (const s of servicios) if (!out.has(s.key)) out.set(s.key, paraRosi && precioDe(s) != null && tienePlan && /\bbio[\s-]*scan+er\b/.test(s.key) ? precioDe(s) : total);
@@ -1568,7 +1632,7 @@ async function calcularComisionesDoctores(clinicIdSesion, params = {}) {
       && (!doctoresFiltro.length || doctoresFiltro.includes(String(a.referral.fromDoctor._id))));
   // Valor de cada cita = lo facturado (o lo escrito en las anteriores a la facturación).
   // `ivaCatalogo`: las tarifas «sin IVA» necesitan el IVA de las citas sin factura.
-  await anotarFacturado([...appts, ...derivadas], { ivaCatalogo: true });
+  await anotarFacturadoComisiones([...appts, ...derivadas], { ivaCatalogo: true });
   await anotarBasesPrepagadas([...appts, ...derivadas]);
 
   const doctores = new Map();
@@ -1658,9 +1722,20 @@ async function calcularComisionesDoctores(clinicIdSesion, params = {}) {
     : () => true;
 
   const lineas = [];
+  const apptDe = new Map([...appts, ...derivadas].map((a) => [String(a._id), a]));
+  const ruleDe = new Map(reglas.map((r) => [String(r._id), r]));
   const agregar = (l) => {
     const pago = pagoQueCubre(l.doctorId, l.clinicId, l.date);
-    lineas.push({ ...l, amount: +num(l.amount).toFixed(2), pagada: !!pago, payoutId: pago ? String(pago._id) : null });
+    const apt = apptDe.get(l.apptId);
+    const cfg = cfgDeRegla(ruleDe.get(l.ruleId) || {}, apt);
+    const services = apt ? serviciosDeCita(apt, catalogo, { soloCobrables: true }) : [];
+    const gratuitas = services.length && services.every((s) => catalogo.precioPorId.get(s.id)?.salePrice === 0);
+    const corregida = l.kind === 'paciente' && baseCorregida.has(`${l.apptId}|${l.doctorId}`);
+    const pendingBase = !corregida && !gratuitas && cfg.amountType === 'percent' && cfg.percent > 0
+      && !l.repetida && !l.antesDeHora && apt
+      && !Object.keys(apt._basesPrepagadas || {}).length
+      && (valorDeCita(apt) == null || (!(apt._facturado?.ventas > 0) && apt.agreedValue == null && apt.advancePayment === 'abono'));
+    lineas.push({ ...l, pendingBase: !!pendingBase, amount: +num(l.amount).toFixed(2), pagada: !!pago, payoutId: pago ? String(pago._id) : null });
   };
 
   for (const appt of appts) {
@@ -1713,7 +1788,7 @@ async function calcularComisionesDoctores(clinicIdSesion, params = {}) {
           const bases = complementar ? basesPorServicio(appt, servicios, catalogo, { sinIva: !!rule.percentWithoutVat, paraRosi: rosi }) : null;
           let basePaciente = complementar
             ? sinTarifa.reduce((total, svc) => total + num(bases.get(svc.key)), 0)
-            : basePacienteConPrepago(rule, appt);
+            : basePacienteConPrepago(rule, appt, servicios, catalogo);
           const correccion = baseCorregida.get(`${idDe(appt)}|${doctorId}`);
           if (correccion != null) basePaciente = correccion;
           agregar({
@@ -1815,9 +1890,37 @@ const resumenTarifa = (configs, earned, totalClinics, extra = {}) => {
 
 const sumar = (lista) => +lista.reduce((t, l) => t + num(l.amount), 0).toFixed(2);
 
+async function pageProfessionals(req) {
+  if (String(req.query.paged) !== '1') return null;
+  const { listPage } = require('../utils/listPage');
+  const paging = listPage({ ...req.query, limit: Math.min(10, Number(req.query.limit) || 5) });
+  const { query } = await construirQueryResumen(req);
+  // Primero se leen solo las identidades de quienes tuvieron actividad. El
+  // cálculo de ventas, historias, tarifas y pagos se limita después a la página.
+  const appointments = await Appointment.find(query)
+    .select('doctor attendedByNurse turns.kind turns.user turns.status turns.order').lean();
+  const filter = parseList(req.query.doctor);
+  const ids = new Set(appointments.flatMap((a) => doctoresQueCuentan(a, filter, areaDe(req.query.area)).map(idDe)));
+  if (!esEnfermeria(req.query.area)) {
+    const { query: base } = await construirQueryResumen(req, { sinDoctor: true });
+    const referred = await Appointment.find({ ...base, status: { $in: ESTADOS_ATENDIDA }, referral: { $ne: null } })
+      .select('referral').populate('referral', 'fromDoctor').lean();
+    for (const a of referred) {
+      const id = idDe(a.referral?.fromDoctor);
+      if (id && (!filter.length || filter.includes(id))) ids.add(id);
+    }
+  }
+  const roster = await User.find({ _id: { $in: [...ids] } }).select('name').sort({ name: 1, _id: 1 }).lean();
+  return { ...paging, total: roster.length, pages: Math.ceil(roster.length / paging.limit), ids: roster.slice(paging.skip, paging.skip + paging.limit).map(idDe) };
+}
+
 exports.doctorSummary = async (req, res) => {
   try {
-    const calc = await calcularComisionesDoctores(req.clinicId, req.query);
+    const page = await pageProfessionals(req);
+    // Una página sin profesionales no debe activar el filtro vacío (= todos).
+    if (page && !page.ids.length) return res.json({ doctors: [], totals: { total: 0, byStatus: {}, generated: 0, commissions: 0, paid: 0, pending: 0 },
+      pagination: { page: page.page, limit: page.limit, total: page.total, pages: page.pages }, appointmentsTotals: [], totalsScope: 'page' });
+    const calc = await calcularComisionesDoctores(req.clinicId, page ? { ...req.query, doctor: page.ids.join(',') } : req.query);
     const { area, appts, derivadas, doctores, reglas, reglaDeServicio, lineas, ajustesPorDoctor, pagosPorDoctor, catalogo, estados, doctoresFiltro } = calc;
     const ESTADOS = ESTADOS_CITA;
 
@@ -2044,6 +2147,7 @@ exports.doctorSummary = async (req, res) => {
         adjustments,
         adjustmentTotal,
         commissionTotal,
+        pendingBaseCount: new Set(misLineas.filter((l) => l.pendingBase).map((l) => l.apptId)).size,
         commissionTotalWithAdjustments,
         paidTotal,
         pendingTotal: +(commissionTotalWithAdjustments - paidTotal).toFixed(2),
@@ -2061,6 +2165,11 @@ exports.doctorSummary = async (req, res) => {
       end: calc.endDate,
       statuses: estados.length ? estados : ESTADOS,
       doctors,
+      ...(page ? {
+        pagination: { page: page.page, limit: page.limit, total: page.total, pages: page.pages },
+        totalsScope: 'page',
+        appointmentsTotals: appts.map((a) => ({ id: String(a._id), status: a.status, generated: appointmentPaymentValue(a) })),
+      } : {}),
       totals: {
         total: appts.length,
         byStatus: totals,
@@ -2141,7 +2250,7 @@ exports.doctorAppointments = async (req, res) => {
       .sort(ORDEN)
       .lean();
     // El total de pagos cuenta lo facturado de cada cita (ver utils/valorFacturado).
-    await anotarFacturado(todas);
+    await anotarFacturadoComisiones(todas);
     const facturadoDe = new Map(todas.map((a) => [String(a._id), a._facturado]));
     /**
      * El doctor de cada FILA. Filtrando por un doctor es ÉL, aunque la cita la
@@ -3073,6 +3182,10 @@ exports.postCommissions = async (req, res) => {
 
     const { rules, detail } = await computeCommissions(req.clinicId, startDate, endDate);
     if (!rules.length) return res.status(400).json({ message: 'No hay reglas de comisión activas' });
+    if (detail.some((d) => d.pendingBase)) return res.status(409).json({
+      message: 'Hay citas sin una base completa para la comisión. Verifica sus cobros o corrige la base antes de contabilizar el período.',
+      code: 'COMMISSION_BASE_PENDING',
+    });
 
     const { byUser, total } = summarize(detail);
     if (total <= 0) {
@@ -3227,6 +3340,11 @@ exports.createPayouts = async (req, res) => {
 
     const calc = await calcularComisionesDoctores(req.clinicId, {
       start, end, clinic: porSucursal ? String(clinic) : 'all', doctor: doctors.join(','), area: areaDe(req.body?.area),
+    });
+    const unresolved = calc.lineas.filter((l) => l.pendingBase && !l.pagada);
+    if (unresolved.length) return res.status(409).json({
+      message: `Hay ${new Set(unresolved.map((l) => l.apptId)).size} citas sin una base completa para la comisión. Verifica sus cobros o registra una corrección de base antes de marcar el período como pagado.`,
+      code: 'COMMISSION_BASE_PENDING',
     });
 
     const creados = [];
@@ -3414,6 +3532,7 @@ exports.doctorReportPdf = async (req, res) => {
   </div>
 
   <div class="subtitulo">Detalle de comisiones</div>
+  ${lineasConComision.some((l) => l.pendingBase) ? '<p><b>CÁLCULO PARCIAL:</b> existen citas con base pendiente de verificar. Los importes todavía no representan una liquidación definitiva.</p>' : ''}
   <table>
     <thead>
       <tr>

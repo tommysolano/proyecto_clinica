@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../../api/axios';
+import useProgressiveList from '../../hooks/useProgressiveList';
+import useDebounce from '../../hooks/useDebounce';
+import LoadMore from '../../components/LoadMore';
 import toast from 'react-hot-toast';
 import Modal from '../../components/Modal';
 import Field from '../../components/Field';
@@ -36,7 +39,6 @@ const EMPTY_FORM = (t = 'PAGO') => ({
 
 export default function Payments() {
   const navigate = useNavigate();
-  const [list, setList] = useState([]);
   const [type, setType] = useState('PAGO');
   // «Los pagos del 1 al 30 de julio hechos a Juan»: rango de fechas + persona, que es como el
   // contador busca. El filtro va al servidor (no se filtra una página ya recortada).
@@ -65,25 +67,14 @@ export default function Payments() {
   const [bulkSearch, setBulkSearch] = useState('');
   const [bulkBusy, setBulkBusy] = useState(false);
 
-  const load = async () => {
-    try {
-      const params = { type, limit: 200 };
-      if (filtros.startDate) params.startDate = filtros.startDate;
-      if (filtros.endDate) params.endDate = filtros.endDate;
-      if (filtros.q.trim()) params.q = filtros.q.trim();
-      const r = await api.get('/payments', { params });
-      setList(r.data?.items || r.data || []);
-    } catch (e) { toast.error(e.response?.data?.message || 'Error'); }
-  };
+  const debouncedFilters = useDebounce(filtros, 300);
+  const { items: list, loading, reload: load, pagination, loadMore } = useProgressiveList('/payments', { type, ...debouncedFilters });
   useEffect(() => {
+    if (!show && !showBulk) return;
     // Sin `.catch` un 403 dejaba la lista vacía sin decir nada (contabilidad sí puede, cajero no).
     api.get('/suppliers').then((r) => setSuppliers(r.data?.items || r.data || [])).catch(() => setSuppliers([]));
     api.get('/banks/accounts').then((r) => setBanks(r.data || [])).catch(() => setBanks([]));
-  }, []);
-  useEffect(() => {
-    load();
-    // eslint-disable-next-line
-  }, [type, filtros]);
+  }, [show, showBulk]);
 
   const openNew = (t) => {
     setForm(EMPTY_FORM(t));
@@ -377,7 +368,7 @@ export default function Payments() {
           </tbody>
           {!!list.length && (
             <tfoot><tr className="border-t bg-slate-50 font-semibold">
-              <td colSpan={5} className="px-3 py-2 text-right text-xs">Total ({list.length} documento(s)):</td>
+              <td colSpan={5} className="px-3 py-2 text-right text-xs">Total de registros cargados ({list.length} documento(s)):</td>
               <td className="px-3 py-2 text-right font-mono">
                 ${fmt(list.filter((p) => p.status !== 'ANULADO').reduce((s, p) => s + (Number(p.total) || 0), 0))}
               </td>
@@ -387,6 +378,7 @@ export default function Payments() {
         </table>
       </div>
 
+      <LoadMore pagination={pagination} loading={loading} onLoadMore={loadMore} count={list.length} />
       <Modal isOpen={!!detail} onClose={() => setDetail(null)} title={`Detalle ${detail?.number || ''}`} size="lg">
         {detail && (
           <div className="space-y-3 text-sm">

@@ -1,0 +1,114 @@
+const Appointment = require('../models/Appointment');
+const Payment = require('../models/Payment');
+const Sale = require('../models/Sale');
+const Counter = require('../models/Counter');
+const Patient = require('../models/Patient');
+const { runInTransaction, createEntry, reverseEntry } = require('../utils/accounting');
+const { getAccount } = require('../utils/accountMap');
+const credit = require('../utils/saldoAFavor');
+const id = (v) => String(v?._id || v || '');
+const financial = ['advancePayment', 'advanceAmount', 'advanceMethod', 'agreedValue', 'isCanje', 'isCortesia'];
+const methodOf = (v) => ({ efectivo: 'EFECTIVO', transferencia: 'TRANSFERENCIA', tarjeta_credito: 'TARJETA', tarjeta_debito: 'TARJETA' })[v];
+const fail = (message, status = 400) => Object.assign(new Error(message), { status });
+
+async function sync(apt, req, session, { legacy = false } = {}) {
+  const amount = apt.advancePayment && !apt.isCanje && !apt.isCortesia ? credit.r2(apt.advanceAmount) : 0;
+  const method = methodOf(apt.advanceMethod);
+  const previous = await Payment.findOne({ appointment: apt._id, status: 'REGISTRADO' }).session(session);
+  let sameCompany = false;
+  if (previous && id(previous.clinic) !== id(apt.clinic)) {
+    const companies = require('../utils/companies');
+    await companies.ensureCompanyCache();
+    const originalCompany = companies.companyOfClinicSync(id(previous.clinic));
+    sameCompany = !!originalCompany && originalCompany === companies.companyOfClinicSync(id(apt.clinic));
+  }
+  if (previous && (id(previous.partyRef) !== id(apt.patient) || (id(previous.clinic) !== id(apt.clinic) && !sameCompany))) {
+    throw fail('Esta cita tiene un anticipo registrado. Reversa el anticipo antes de cambiar el paciente o la sucursal.');
+  }
+  if (previous && previous.total === amount && previous.method === method) {
+    apt.advancePaymentRef = previous._id;
+    return;
+  }
+  if (previous && amount > 0 && !method) throw fail('Selecciona la forma de pago para corregir el anticipo registrado.');
+  if (previous) {
+    // Nunca se elimina dinero ya consumido, conciliado o depositado mediante una edición de agenda.
+    if (previous.bankTransaction || previous.cashDeposit || previous.cardBatch) throw fail('El anticipo ya tiene movimientos posteriores. Corrígelo desde Cobros.');
+    await credit.revertirDe({ clinicId: previous.clinic, filtro: { payment: previous._id }, userId: req.user._id, session });
+    await reverseEntry({ clinicId: previous.clinic, entryId: previous.journalEntry, userId: req.user._id, reason: 'Corrección del anticipo de la cita', session });
+    previous.status = 'ANULADO';
+    await previous.save({ session });
+  }
+  apt.advancePaymentRef = null;
+  // Sin forma de pago, queda visible como pendiente de verificar; nunca se supone efectivo.
+  if (!(amount > 0) || !method) return;
+  // No se transforma retrospectivamente una marca ya facturada en otro saldo disponible.
+  if (!previous && legacy && await Sale.exists({ appointment: apt._id, status: 'completada' }).session(session)) {
+    throw fail('La cita ya tiene una venta. Revisa sus cobros antes de incorporar un anticipo para evitar duplicarlo.', 409);
+  }
+  const patient = await Patient.findById(apt.patient).session(session);
+  if (!patient) throw fail('Paciente no encontrado');
+  await require('./puntoEmision').assertCajaAbiertaParaFacturar(apt.clinic, req.user._id);
+  const date = new Date();
+  const counter = await Counter.findOneAndUpdate({ clinic: apt.clinic, key: `appointment-advance-${date.getFullYear()}` }, { $inc: { seq: 1 } }, { upsert: true, new: true, session });
+  const number = `AC-${date.getFullYear()}-${String(counter.seq).padStart(6, '0')}`;
+  const [payment] = await Payment.create([{
+    clinic: apt.clinic, appointment: apt._id, type: 'COBRO', number, date,
+    partyModel: 'Patient', partyRef: patient._id, partyName: `${patient.firstName || ''} ${patient.lastName || ''}`.trim(), partyId: patient.cedula || '',
+    method, total: amount, advanceAmount: amount, description: `Anticipo de cita ${id(apt)}`, createdBy: req.user._id,
+  }], { session });
+  const debit = await getAccount(apt.clinic, method === 'EFECTIVO' ? 'caja' : method === 'TARJETA' ? 'tarjetasPorLiquidar' : 'bancos', { session });
+  const liability = await getAccount(apt.clinic, 'anticipoClientes', { session });
+  const entry = await createEntry({ clinicId: apt.clinic, date, source: 'COBRO', sourceModel: 'Payment', sourceRef: payment._id, sourceAction: 'REGISTER',
+    description: payment.description, userId: req.user._id, session,
+    lines: [{ account: debit._id, debit: amount, credit: 0 }, { account: liability._id, debit: 0, credit: amount }],
+  });
+  payment.journalEntry = entry._id;
+  await payment.save({ session });
+  await credit.registrar({ clinic: apt.clinic, patient: apt.patient, type: 'ANTICIPO', amount, date, payment: payment._id, description: `${number}: pago adelantado de cita`, createdBy: req.user._id }, { session });
+  apt.advancePaymentRef = payment._id;
+}
+
+async function saveAppointment(apt, req, { confirmLegacy = false } = {}) {
+  const paths = [...new Set(apt.modifiedPaths().map((p) => p.split('.')[0]))].filter((p) => p !== 'advancePaymentRef');
+  const isNew = apt.isNew;
+  if (isNew && (!(Number(apt.advanceAmount) > 0) || !methodOf(apt.advanceMethod))) return apt.save();
+  if (!isNew && !confirmLegacy && !paths.some((p) => financial.includes(p) || (apt.advancePaymentRef && ['patient', 'clinic'].includes(p)))) return apt.save();
+  const snapshot = apt.toObject({ depopulate: true });
+  const saved = await runInTransaction(async (session) => {
+    const fresh = isNew ? new Appointment(snapshot) : await Appointment.findById(apt._id).session(session);
+    if (!fresh) throw fail('Cita no encontrada', 404);
+    if (!isNew) for (const p of paths) fresh.set(p, snapshot[p]);
+    await sync(fresh, req, session, { legacy: !isNew });
+    await fresh.save({ session });
+    return fresh;
+  });
+  saved.$session(null);
+  apt.advancePaymentRef = saved.advancePaymentRef;
+  return saved;
+}
+
+async function createAppointment(data, req) {
+  return saveAppointment(new Appointment(data), req);
+}
+
+async function updateAppointment(filter, update, req) {
+  const financialChange = financial.some((p) => Object.prototype.hasOwnProperty.call(update, p)) || ['patient', 'clinic'].some((p) => Object.prototype.hasOwnProperty.call(update, p));
+  if (!financialChange) return Appointment.findOneAndUpdate(filter, update, { new: true, runValidators: true });
+  const saved = await runInTransaction(async (session) => {
+    const doc = await Appointment.findOneAndUpdate(filter, update, { new: true, runValidators: true, session });
+    if (doc) { await sync(doc, req, session, { legacy: true }); await doc.save({ session }); }
+    return doc;
+  });
+  if (saved) saved.$session(null);
+  return saved;
+}
+
+async function pending(clinicId, patientId) {
+  const clinics = await credit.sucursalesDelSaldo(clinicId);
+  const appointments = await Appointment.find({ clinic: { $in: clinics }, patient: patientId, advanceAmount: { $gt: 0 }, advancePayment: { $in: ['abono', 'total', 'prepagado'] }, advancePaymentRef: null })
+    .select('date serviceName advanceAmount advanceMethod chargeRegisteredByName clinic').lean();
+  const billed = new Set((await Sale.find({ appointment: { $in: appointments.map((a) => a._id) }, status: 'completada' }).select('appointment').lean()).map((v) => id(v.appointment)));
+  return appointments.filter((a) => !billed.has(id(a))).map((a) => ({ ...a, verificationRequired: true }));
+}
+
+module.exports = { createAppointment, saveAppointment, updateAppointment, pending };

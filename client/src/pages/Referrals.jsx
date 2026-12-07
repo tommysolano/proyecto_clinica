@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react';
 import api from '../api/axios';
+import useProgressiveList from '../hooks/useProgressiveList';
+import useDebounce from '../hooks/useDebounce';
+import LoadMore from '../components/LoadMore';
 import toast from 'react-hot-toast';
 import Modal from '../components/Modal';
 import { useAuth } from '../context/AuthContext';
@@ -25,10 +28,9 @@ const EMPTY = {
 };
 
 export default function Referrals() {
-  const { hasRole, user } = useAuth();
+  const { hasRole } = useAuth();
   const canCreate = hasRole('admin', 'doctor');
-  const [list, setList] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const canViewStats = hasRole('admin', 'doctor', 'marketing');
   const [statusFilter, setStatusFilter] = useState('');
   const [toDoctorFilter, setToDoctorFilter] = useState('');
   const [specialtyFilter, setSpecialtyFilter] = useState('');
@@ -38,42 +40,24 @@ export default function Referrals() {
   const [patients, setPatients] = useState([]);
   const [doctors, setDoctors] = useState([]);
   const [stats, setStats] = useState(null);
+  const debouncedQ = useDebounce(qFilter, 300);
+  const debouncedSpecialty = useDebounce(specialtyFilter, 300);
+  const { items: list, loading, reload: reloadList, pagination, loadMore } = useProgressiveList('/referrals', {
+    status: statusFilter || undefined, toDoctor: toDoctorFilter || undefined, specialty: debouncedSpecialty || undefined, q: debouncedQ || undefined,
+  });
 
-  const load = async () => {
-    setLoading(true);
-    try {
-      const params = {};
-      if (statusFilter) params.status = statusFilter;
-      if (toDoctorFilter) params.toDoctor = toDoctorFilter;
-      if (specialtyFilter) params.specialty = specialtyFilter;
-      if (qFilter.trim()) params.q = qFilter.trim();
-      const [r, s] = await Promise.all([
-        api.get('/referrals', { params }),
-        hasRole('admin', 'doctor', 'marketing')
-          ? api.get('/referrals/stats').catch(() => ({ data: null }))
-          : Promise.resolve({ data: null }),
-      ]);
-      setList(r.data || []);
-      setStats(s.data);
-    } catch (err) {
-      toast.error(err.response?.data?.message || 'Error');
-    } finally {
-      setLoading(false);
-    }
+  useEffect(() => {
+    api.get('/users/doctors').then((r) => setDoctors(r.data || [])).catch(() => {});
+    if (canViewStats) api.get('/referrals/stats').then((r) => setStats(r.data)).catch(() => {});
+  }, [canViewStats]);
+  useEffect(() => {
+    if (showModal) api.get('/patients').then((r) => setPatients(r.data.patients || [])).catch(() => {});
+  }, [showModal]);
+
+  const load = () => {
+    reloadList();
+    if (canViewStats) api.get('/referrals/stats').then((r) => setStats(r.data)).catch(() => {});
   };
-
-  useEffect(() => {
-    Promise.all([
-      api.get('/patients').then((r) => setPatients(r.data.patients || r.data || [])),
-      api.get('/users').then((r) => setDoctors(r.data || [])),
-    ]).catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [statusFilter, toDoctorFilter, specialtyFilter, qFilter]);
-
   const submit = async (e) => {
     e.preventDefault();
     try {
@@ -244,6 +228,7 @@ export default function Referrals() {
         </table>
       </div>
 
+      <LoadMore pagination={pagination} loading={loading} onLoadMore={loadMore} count={list.length} />
       <Modal isOpen={showModal} onClose={() => setShowModal(false)} title="Nueva derivación">
         <form onSubmit={submit} className="space-y-3">
           <label className="block">

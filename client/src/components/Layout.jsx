@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import api from '../api/axios';
 import { roleSatisfies, ROLE_LABELS, isRestrictedAssistantPage, isRestrictedAdministratorPage } from '../utils/roles';
 import NotificationBell from './NotificationBell';
+import CashSessionWarning from './CashSessionWarning';
 import AccountingScopeSwitch from './AccountingScopeSwitch';
 import { companiesOf } from '../utils/companies';
 import { isAccountingPath, subscribeAccountingScope } from '../utils/accountingScope';
@@ -749,6 +750,7 @@ export default function Layout({ children }) {
               : 'flex-1 overflow-y-auto p-3 sm:p-6 lg:p-8'
           }
         >
+          <CashSessionWarning />
           <div
             key={`${location.pathname}|${scopeVersion}`}
             className={`page-enter mx-auto w-full ${

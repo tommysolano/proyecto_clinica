@@ -17,13 +17,17 @@ exports.list = async (req, res) => {
     const filter = scopeFilter(req);
     if (req.query.status) filter.status = req.query.status;
     if (req.query.conversation) filter.conversation = req.query.conversation;
-    const list = await AgentTask.find(filter)
+    const paging = require('../utils/listPage').listPage(req.query);
+    const query = AgentTask.find(filter)
       .populate('assignedTo', 'name')
       .populate('patient', 'firstName lastName phone')
       .populate('conversation', 'phone contactName')
-      .sort({ status: 1, dueAt: 1, createdAt: -1 })
-      .limit(300);
-    res.json(list);
+      .sort({ status: 1, dueAt: 1, createdAt: -1, _id: -1 });
+    if (paging) {
+      const [items, total] = await Promise.all([query.skip(paging.skip).limit(paging.limit).lean(), AgentTask.countDocuments(filter)]);
+      return res.json(require('../utils/listPage').pageResult(items, total, paging));
+    }
+    res.json(await query.limit(300));
   } catch (err) {
     res.status(500).json({ message: 'Error al listar tareas', error: err.message });
   }

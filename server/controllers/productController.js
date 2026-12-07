@@ -225,13 +225,17 @@ exports.getProducts = async (req, res) => {
 
     // `lean`: el modelo no tiene virtuales ni toJSON propio, así que el JSON es el
     // mismo y nos ahorramos hidratar cientos de documentos de mongoose.
-    const products = await Product.find(query)
+    const { listPage, pageResult } = require('../utils/listPage');
+    const paging = listPage(req.query);
+    const request = Product.find(query)
       .populate(INVENTORY_CATEGORY_POPULATE)
-      .sort({ name: 1 })
-      .lean();
+      .sort({ name: 1, _id: 1 });
+    if (paging) request.skip(paging.skip).limit(paging.limit);
+    const [products, total] = await Promise.all([request
+      .lean(), paging ? Product.countDocuments(query) : null]);
     // Compuestos con composición: cuánto alcanzan sus componentes (`compositeAvailable`).
     await require('../utils/composicion').anotarDisponibles(products);
-    res.json(products);
+    res.json(paging ? pageResult(products, total, paging) : products);
   } catch (error) {
     res.status(500).json({ message: 'Error al obtener productos' });
   }
@@ -572,14 +576,17 @@ exports.getMovements = async (req, res) => {
       query.createdAt = { $gte: new Date(startDate), $lte: new Date(endDate) };
     }
 
-    const movements = await InventoryMovement.find(query)
+    const { listPage, pageResult } = require('../utils/listPage');
+    const paging = listPage(req.query);
+    const request = InventoryMovement.find(query)
       .populate('product', 'name code')
       .populate('warehouse toWarehouse', 'code name')
       .populate('createdBy', 'name')
-      .sort({ createdAt: -1 })
-      .limit(200);
-
-    res.json(movements);
+      .sort({ createdAt: -1, _id: -1 });
+    if (paging) request.skip(paging.skip).limit(paging.limit);
+    else request.limit(200);
+    const [movements, total] = await Promise.all([request, paging ? InventoryMovement.countDocuments(query) : null]);
+    res.json(paging ? pageResult(movements, total, paging) : movements);
   } catch (error) {
     res.status(500).json({ message: 'Error al obtener movimientos' });
   }

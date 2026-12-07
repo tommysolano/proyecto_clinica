@@ -686,7 +686,7 @@ test('E3) un centro de costo INACTIVO se rechaza', async () => {
   assert.ok(/inactivo/i.test(r.payload.message));
 });
 
-test('D9) toma por EXCEL: se descarga lo del sistema, se sube lo contado y la toma queda con los dos inventarios', async () => {
+test('D9) toma por EXCEL: conserva las existencias de referencia y lo contado para ajustar el inventario', async () => {
   const ExcelJS = require('exceljs');
   const { Writable } = require('node:stream');
   const { clinicId, userId, A, prod, otro } = await tomaSetup();

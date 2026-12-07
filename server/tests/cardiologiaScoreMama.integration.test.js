@@ -171,6 +171,22 @@ test('el servidor RECALCULA el score: no se fía del total que llega', async () 
   assert.equal(cp.bebePosicion, 'Cefálico');
 });
 
+test('una paciente sin embarazo confirmado no guarda un Score MAMÁ automático', async () => {
+  const { clinicId, userId } = await H.seedClinic();
+  const p = await seedPaciente(clinicId, userId);
+  for (const embarazoActual of [false, null, undefined]) {
+    const r = await post(clinicId, userId, p._id, {
+      descripcion: 'Consulta ginecológica sin embarazo',
+      ginecologia: { embarazoActual, controlPrenatal: { scoreMama: { fc: 125, total: 3 }, signosVitalesScore: '3' } },
+    }, 'ginecologia');
+    assert.equal(r.statusCode < 400, true, JSON.stringify(r.payload));
+    const cp = r.payload.followUps.at(-1).ginecologia.controlPrenatal;
+    assert.equal(cp.scoreMama?.total ?? null, null);
+    assert.equal(cp.scoreMama?.fc ?? null, null);
+    assert.equal(cp.signosVitalesScore, '');
+  }
+});
+
 test('una opción de conciencia inventada no puntúa', async () => {
   const { clinicId, userId } = await H.seedClinic();
   const p = await seedPaciente(clinicId, userId);
@@ -178,6 +194,7 @@ test('una opción de conciencia inventada no puntúa', async () => {
   const r = await post(clinicId, userId, p._id, {
     descripcion: 'Control',
     ginecologia: {
+      embarazoActual: true,
       controlPrenatal: { scoreMama: { fc: 80, conciencia: 'flotando', proteinuria: 'quizas' } },
     },
   }, 'ginecologia');

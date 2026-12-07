@@ -13,7 +13,16 @@ exports.list = async (req, res) => {
   try {
     const filter = { clinic: req.clinicId };
     if (req.query.entityType) filter.entityType = req.query.entityType;
-    const items = await Trash.find(filter).sort({ createdAt: -1 }).lean();
+    const paging = require('../utils/listPage').listPage(req.query);
+    const query = Trash.find(filter).select('-snapshot').sort({ createdAt: -1, _id: -1 }).lean();
+    if (paging) {
+      const cast = Trash.find(filter).cast(Trash);
+      const [items, total, counts] = await Promise.all([query.skip(paging.skip).limit(paging.limit), Trash.countDocuments(filter),
+        Trash.aggregate([{ $match: cast }, { $group: { _id: '$entityType', count: { $sum: 1 } } }])]);
+      return res.json({ ...require('../utils/listPage').pageResult(items.map((it) => ({ ...it, entityLabel: ENTITY_LABELS[it.entityType] || it.entityType })), total, paging),
+        stats: { retentionDays: RETENTION_DAYS, counts: Object.fromEntries(counts.map((r) => [r._id, r.count])) } });
+    }
+    const items = await query;
     res.json({
       retentionDays: RETENTION_DAYS,
       items: items.map((it) => ({ ...it, entityLabel: ENTITY_LABELS[it.entityType] || it.entityType })),

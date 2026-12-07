@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import useProgressiveList from '../../hooks/useProgressiveList';
+import LoadMore from '../../components/LoadMore';
 import api from '../../api/axios';
 import toast from 'react-hot-toast';
 import Modal from '../../components/Modal';
@@ -12,16 +14,11 @@ import DateInput from '../../components/DateInput';
 const EMPTY = { kind: 'NC', direction: 'RECIBIDA', date: today(), serie: '', serieAfecta: '', motivo: '', items: [{ description: '', quantity: 1, unitPrice: 0, ivaRate: 15 }] };
 
 export default function CreditDebitNotes() {
-  const [list, setList] = useState([]);
+  const { items: list, loading, reload: load, pagination, loadMore } = useProgressiveList('/credit-debit-notes');
   const [show, setShow] = useState(false);
   const [form, setForm] = useState(EMPTY);
   const [viewEntry, setViewEntry] = useState(null);
 
-  const load = async () => {
-    try { const r = await api.get('/credit-debit-notes'); setList(r.data?.items || r.data || []); }
-    catch (e) { toast.error(e.response?.data?.message || 'Error'); }
-  };
-  useEffect(() => { load(); }, []);
 
   const setItem = (i, patch) => {
     const items = [...form.items]; items[i] = { ...items[i], ...patch }; setForm({ ...form, items });
@@ -83,6 +80,7 @@ export default function CreditDebitNotes() {
         </table>
       </div>
 
+      <LoadMore pagination={pagination} loading={loading} onLoadMore={loadMore} count={list.length} />
       <Modal isOpen={show} onClose={() => setShow(false)} title="Nueva nota" size="xl">
         <form onSubmit={submit} className="space-y-3">
           <div className="grid grid-cols-4 gap-3">

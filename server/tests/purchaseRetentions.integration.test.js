@@ -17,6 +17,8 @@ const RetentionRule = require('../models/RetentionRule');
 const PurchaseInvoice = require('../models/PurchaseInvoice');
 const Payable = require('../models/Payable');
 const JournalEntry = require('../models/JournalEntry');
+const Warehouse = require('../models/Warehouse');
+const WAREHOUSE_ID = new H.mongoose.Types.ObjectId();
 
 test.before(async () => { await H.startDb(); });
 test.after(async () => { await H.stopDb(); });
@@ -28,6 +30,7 @@ const M = new Date().getMonth() + 1;
 
 async function setup() {
   const { clinicId, userId } = await H.seedClinic({ date: H.docDate() });
+  await Warehouse.create({ _id: WAREHOUSE_ID, clinic: clinicId, code: 'COMPRAS', name: 'Bodega de compras' });
   const gasto = await ChartOfAccount.findOne({ clinic: clinicId, code: '6.1.99' });
   const invAcc = await ChartOfAccount.findOne({ clinic: clinicId, code: '1.1.04.01' });
   const costAcc = await ChartOfAccount.findOne({ clinic: clinicId, code: '5.1.01' });
@@ -42,7 +45,7 @@ async function setup() {
   return { clinicId, userId, gasto, invAcc, invCat, retRentaAcc, retIvaAcc, ruleBienes, ruleTransp, ruleIva };
 }
 
-const invLine = (product, ret, qty = 10, price = 5, ivaRate = 0) => ({ description: 'Insumo', lineType: 'INVENTARIO', product, quantity: qty, unitPrice: price, ivaRate, subtotal: qty * price, retention: ret });
+const invLine = (product, ret, qty = 10, price = 5, ivaRate = 0) => ({ description: 'Insumo', lineType: 'INVENTARIO', product, warehouse: WAREHOUSE_ID, quantity: qty, unitPrice: price, ivaRate, subtotal: qty * price, retention: ret });
 const gastoLine = (acc, ret, val = 100, ivaRate = 0) => ({ description: 'Transporte', lineType: 'GASTO', quantity: 1, unitPrice: val, ivaRate, subtotal: val, account: acc, retention: ret });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -165,7 +168,7 @@ test('7) asiento cuadra: inventario + IVA al debe; CxP neto + retenciones al hab
   // Inventario 100 + IVA 15 = 115. Retención renta 2% de 100 = 2 (código 312).
   const r = await H.runController(purchase.create, H.mockReq(clinicId, userId, {
     supplier: sup._id, fechaEmision: H.docDate(),
-    items: [{ description: 'Insumo', lineType: 'INVENTARIO', product: prod._id, quantity: 10, unitPrice: 10, ivaRate: 15, subtotal: 100, retention: { rule: String(ruleBienes._id) } }],
+    items: [{ description: 'Insumo', lineType: 'INVENTARIO', product: prod._id, warehouse: WAREHOUSE_ID, quantity: 10, unitPrice: 10, ivaRate: 15, subtotal: 100, retention: { rule: String(ruleBienes._id) } }],
   }));
   assert.equal(r.statusCode, 201, JSON.stringify(r.payload));
   const inv = await PurchaseInvoice.findById(r.payload._id);
@@ -221,6 +224,7 @@ test('10) el Formulario 103 toma las retenciones por línea', async () => {
   await H.runController(purchase.create, H.mockReq(clinicId, userId, {
     supplier: sup._id, fechaEmision: H.docDate(),
     items: [invLine(prod._id, { rule: String(ruleBienes._id) }, 10, 5, 0), gastoLine(gasto._id, { rule: String(ruleTransp._id) }, 100, 0)],
+    serie: '001-001-000000103',
   }));
   const res = await H.runController(reports.form103, H.mockReq(clinicId, userId, {}, { query: { year: String(Y), month: String(M) } }));
   assert.equal(res.statusCode, 200, JSON.stringify(res.payload));
@@ -286,7 +290,7 @@ test('13) una línea con RENTA + IVA: calcula ambas, CxP neto y asiento cuadran'
   // Inventario 100 + IVA 15. Renta 2% de 100 = 2; IVA 30% de 15 = 4.5. CxP = 108.5.
   const r = await H.runController(purchase.create, H.mockReq(clinicId, userId, {
     supplier: sup._id, fechaEmision: H.docDate(),
-    items: [{ description: 'Insumo', lineType: 'INVENTARIO', product: prod._id, quantity: 10, unitPrice: 10, ivaRate: 15, subtotal: 100,
+    items: [{ description: 'Insumo', lineType: 'INVENTARIO', product: prod._id, warehouse: WAREHOUSE_ID, quantity: 10, unitPrice: 10, ivaRate: 15, subtotal: 100,
       retentions: [{ rule: String(ruleBienes._id) }, { rule: String(ruleIva._id) }] }],
   }));
   assert.equal(r.statusCode, 201, JSON.stringify(r.payload));
@@ -309,7 +313,7 @@ test('14) resumen agrupa retenciones de varias líneas por type/code', async () 
   const r = await H.runController(purchase.create, H.mockReq(clinicId, userId, {
     supplier: sup._id, fechaEmision: H.docDate(),
     items: [
-      { description: 'Insumo', lineType: 'INVENTARIO', product: prod._id, quantity: 10, unitPrice: 10, ivaRate: 15, subtotal: 100, retentions: [{ rule: String(ruleBienes._id) }, { rule: String(ruleIva._id) }] }, // 312:2, 721:4.5
+      { description: 'Insumo', lineType: 'INVENTARIO', product: prod._id, warehouse: WAREHOUSE_ID, quantity: 10, unitPrice: 10, ivaRate: 15, subtotal: 100, retentions: [{ rule: String(ruleBienes._id) }, { rule: String(ruleIva._id) }] }, // 312:2, 721:4.5
       { description: 'Transporte', lineType: 'GASTO', account: gasto._id, quantity: 1, unitPrice: 100, ivaRate: 0, subtotal: 100, retentions: [{ rule: String(ruleBienes._id) }, { rule: String(ruleTransp._id) }] }, // 312:2, 310:1
     ],
   }));
@@ -333,7 +337,7 @@ test('15) backend ignora base/monto/rate falsos en AMBAS retenciones de la líne
   const prod = await H.makeProduct(clinicId, { category: 'insumo', stock: 0, inventoryCategory: invCat._id });
   const r = await H.runController(purchase.create, H.mockReq(clinicId, userId, {
     supplier: sup._id, fechaEmision: H.docDate(),
-    items: [{ description: 'Insumo', lineType: 'INVENTARIO', product: prod._id, quantity: 10, unitPrice: 10, ivaRate: 15, subtotal: 100,
+    items: [{ description: 'Insumo', lineType: 'INVENTARIO', product: prod._id, warehouse: WAREHOUSE_ID, quantity: 10, unitPrice: 10, ivaRate: 15, subtotal: 100,
       retentions: [
         { rule: String(ruleBienes._id), base: 9999, amount: 9999, rate: 99 },
         { rule: String(ruleIva._id), base: 8888, amount: 8888, rate: 88 },
@@ -403,8 +407,9 @@ test('19) el Formulario 103 toma AMBAS retenciones RENTA (dos códigos) por lín
   const prod = await H.makeProduct(clinicId, { category: 'insumo', stock: 0, inventoryCategory: invCat._id });
   await H.runController(purchase.create, H.mockReq(clinicId, userId, {
     supplier: sup._id, fechaEmision: H.docDate(),
-    items: [{ description: 'Insumo', lineType: 'INVENTARIO', product: prod._id, quantity: 10, unitPrice: 10, ivaRate: 0, subtotal: 100,
+    items: [{ description: 'Insumo', lineType: 'INVENTARIO', product: prod._id, warehouse: WAREHOUSE_ID, quantity: 10, unitPrice: 10, ivaRate: 0, subtotal: 100,
       retentions: [{ rule: String(ruleBienes._id) }, { rule: String(ruleTransp._id) }] }], // 312 + 310 (ambas RENTA)
+    serie: '001-001-000000103',
   }));
   const res = await H.runController(reports.form103, H.mockReq(clinicId, userId, {}, { query: { year: String(Y), month: String(M) } }));
   assert.equal(res.statusCode, 200, JSON.stringify(res.payload));

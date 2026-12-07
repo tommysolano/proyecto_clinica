@@ -119,7 +119,7 @@ async function datosDeContrapartes(docs) {
   for (const [modelo, ids] of porModelo) {
     let Model;
     try { Model = require(`../models/${modelo}`); } catch { continue; }
-    const filas = await Model.find({ _id: { $in: [...ids] } }).lean();
+    const filas = await Model.find({ _id: { $in: [...ids] } }).select('cedula ruc identification idNumber phone telefono email address direccion').lean();
     for (const p of filas) {
       datos.set(String(p._id), {
         identificacion: p.cedula || p.ruc || p.identification || p.idNumber || '',
@@ -138,7 +138,7 @@ async function datosDeContrapartes(docs) {
  * @param opts     { side: 'AR'|'AP', asOf: Date, q, partyRef, docId }
  * @returns { asOf, side, kpis, partes: [...] }
  */
-async function carteraPorContraparte(req, { side = 'AR', asOf = new Date(), q = '', partyRef = null, docId = null } = {}) {
+async function carteraPorContraparte(req, { side = 'AR', asOf = new Date(), q = '', partyRef = null, docId = null, paging = null, filter = 'todos' } = {}) {
   const Model = side === 'AP' ? Payable : Receivable;
   const filtro = { ...scopedDocuments(req), status: { $in: ['ABIERTO', 'PARCIAL'] } };
   if (partyRef) filtro['party.ref'] = partyRef;
@@ -148,8 +148,6 @@ async function carteraPorContraparte(req, { side = 'AR', asOf = new Date(), q = 
     filtro.$and = [...(filtro.$and || []), { $or: [{ 'party.name': rx }, { number: rx }] }];
   }
   const docs = (await Model.find(filtro).sort({ issueDate: 1 }).lean()).filter((d) => r2(d.balance) > 0.005);
-  const ver = await enriquecer(docs, side);
-  const contrapartes = await datosDeContrapartes(docs);
 
   const partes = new Map();
   for (const d of docs) {
@@ -164,7 +162,7 @@ async function carteraPorContraparte(req, { side = 'AR', asOf = new Date(), q = 
         partyName: d.party?.name || '—',
         anonimo,
         docId: anonimo ? d._id : null,
-        ...(contrapartes.get(String(d.party?.ref)) || { identificacion: '', telefono: '', email: '', direccion: '' }),
+        identificacion: '', telefono: '', email: '', direccion: '',
         total: 0,
         vencido: 0,
         porVencer: 0,
@@ -176,7 +174,7 @@ async function carteraPorContraparte(req, { side = 'AR', asOf = new Date(), q = 
     }
     const p = partes.get(clave);
     const dias = diasDeAtraso(d, asOf);
-    const { numero, responsable } = ver(d);
+    const numero = d.number || '', responsable = '';
     const saldo = r2(d.balance);
     p.documentos.push({
       id: d._id,
@@ -228,7 +226,25 @@ async function carteraPorContraparte(req, { side = 'AR', asOf = new Date(), q = 
     contrapartesMas30: lista.filter((p) => (p.maxAtraso || 0) > 30).length,
     porVencer: r2(total - vencido),
   };
-  return { asOf, side, kpis, partes: lista };
+  let selected = lista;
+  if (filter === 'vencidos') selected = selected.filter((p) => p.vencido > 0.005);
+  if (filter === 'mas30') selected = selected.filter((p) => (p.maxAtraso || 0) > 30);
+  if (filter === 'porVencer') selected = selected.filter((p) => p.vencido <= 0.005);
+  const totalRows = selected.length;
+  if (paging) selected = selected.slice(paging.skip, paging.skip + paging.limit);
+  // Contactos, facturas y responsables solo se resuelven para las tarjetas solicitadas.
+  const selectedDocs = selected.flatMap((p) => partes.get(p.clave)._raw);
+  const ver = await enriquecer(selectedDocs, side);
+  const contacts = await datosDeContrapartes(selectedDocs);
+  const rawById = new Map(selectedDocs.map((d) => [String(d._id), d]));
+  for (const p of selected) {
+    Object.assign(p, contacts.get(String(p.partyRef)) || {});
+    for (const d of p.documentos) Object.assign(d, ver(rawById.get(String(d.id))));
+    p.responsables = [...new Set(p.documentos.map((d) => d.responsable).filter(Boolean))];
+  }
+  return { asOf, side, kpis, partes: selected,
+    ...(paging ? { pagination: { page: paging.page, limit: paging.limit, total: totalRows, pages: Math.ceil(totalRows / paging.limit) } } : {}) };
+
 }
 
 module.exports = { carteraPorContraparte, diasDeAtraso, tramoDe, condicionDe, TRAMOS };

@@ -873,6 +873,10 @@ exports.void = async (req, res) => {
 
         p.status = 'ANULADO';
         await p.save({ session });
+        if (p.appointment) await require('../models/Appointment').updateOne({ _id: p.appointment, advancePaymentRef: p._id }, { $set: {
+          advancePaymentRef: null, advancePayment: '', paidInAdvance: false, advanceAmount: 0, advanceMethod: '',
+          chargeRegisteredBy: null, chargeRegisteredByName: '', chargeRegisteredAt: null,
+        } }, { session });
 
         for (const a of p.applications || []) {
           if (!a.docRef || !a.amount) continue;

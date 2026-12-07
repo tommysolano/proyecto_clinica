@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
+import useProgressiveList from '../../hooks/useProgressiveList';
+import LoadMore from '../../components/LoadMore';
 import { Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { HiOutlineArrowDownTray, HiOutlineDocumentArrowDown, HiOutlineArrowPath } from 'react-icons/hi2';
@@ -17,7 +19,6 @@ import { fmt, fmtDate } from './_utils';
  */
 
 const hoyLocal = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Guayaquil' }).format(new Date());
-const POR_PAGINA = 40;
 
 const FILTROS = [
   { k: 'todos', t: 'Todos' },
@@ -51,9 +52,6 @@ export default function CarteraContraparte({ side = 'AR' }) {
   const [q, setQ] = useState('');
   const [busqueda, setBusqueda] = useState('');
   const [filtro, setFiltro] = useState('todos');
-  const [data, setData] = useState(null);
-  const [cargando, setCargando] = useState(false);
-  const [visibles, setVisibles] = useState(POR_PAGINA);
   const [bajando, setBajando] = useState('');
 
   // El buscador espera a que se deje de escribir.
@@ -62,27 +60,9 @@ export default function CarteraContraparte({ side = 'AR' }) {
     return () => clearTimeout(t);
   }, [q]);
 
-  const cargar = useCallback(async () => {
-    setCargando(true);
-    try {
-      const r = await api.get('/subledger/cartera', { params: { side, asOf, q: busqueda || undefined } });
-      setData(r.data);
-      setVisibles(POR_PAGINA);
-    } catch (e) {
-      toast.error(e.response?.data?.message || 'No se pudo cargar la cartera');
-    } finally {
-      setCargando(false);
-    }
-  }, [side, asOf, busqueda]);
-  useEffect(() => { cargar(); }, [cargar]);
-
-  const partes = useMemo(() => {
-    const todas = data?.partes || [];
-    if (filtro === 'vencidos') return todas.filter((p) => p.vencido > 0.005);
-    if (filtro === 'mas30') return todas.filter((p) => (p.maxAtraso || 0) > 30);
-    if (filtro === 'porVencer') return todas.filter((p) => p.vencido <= 0.005);
-    return todas;
-  }, [data, filtro]);
+  const { items: partes, stats: k, pagination, loading: cargando, loadMore, reload: cargar } = useProgressiveList('/subledger/cartera', {
+    side, asOf, q: busqueda || undefined, filter: filtro,
+  });
 
   const descargarEstado = async (p) => {
     setBajando(p.clave);
@@ -122,7 +102,6 @@ export default function CarteraContraparte({ side = 'AR' }) {
     return null;
   };
 
-  const k = data?.kpis;
   return (
     <div className="space-y-4">
       <div className="flex items-start justify-between flex-wrap gap-3">
@@ -151,7 +130,7 @@ export default function CarteraContraparte({ side = 'AR' }) {
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex flex-wrap gap-1.5">
           {FILTROS.map((f) => (
-            <button key={f.k} onClick={() => { setFiltro(f.k); setVisibles(POR_PAGINA); }}
+            <button key={f.k} onClick={() => { setFiltro(f.k); }}
               className={`px-3.5 py-1.5 rounded-full text-sm border ${filtro === f.k ? 'bg-slate-800 text-white border-slate-800' : 'bg-white text-slate-600 border-slate-200'}`}>
               {f.t}
             </button>
@@ -172,15 +151,15 @@ export default function CarteraContraparte({ side = 'AR' }) {
         </button>
       </div>
 
-      {cargando && !data && <p className="text-center text-slate-400 py-10">Cargando…</p>}
-      {data && !partes.length && (
+      {cargando && !pagination && <p className="text-center text-slate-400 py-10">Cargando…</p>}
+      {!cargando && !partes.length && (
         <p className="text-center text-slate-400 py-10 bg-white rounded-2xl border border-slate-200">
           {filtro === 'todos' ? `No hay facturas pendientes de ${esProveedor ? 'pago' : 'cobro'}.` : 'Nadie en este filtro.'}
         </p>
       )}
 
       <div className="space-y-3">
-        {partes.slice(0, visibles).map((p) => {
+        {partes.map((p) => {
           const ficha = fichaDe(p);
           const atraso = p.maxAtraso > 0 ? diasTexto(p.maxAtraso) : null;
           return (
@@ -242,13 +221,7 @@ export default function CarteraContraparte({ side = 'AR' }) {
           );
         })}
       </div>
-      {partes.length > visibles && (
-        <div className="text-center">
-          <button onClick={() => setVisibles((v) => v + POR_PAGINA)} className="px-4 py-2 bg-white border border-slate-200 rounded-xl text-sm">
-            Ver más ({partes.length - visibles} {quienes} más)
-          </button>
-        </div>
-      )}
+      <LoadMore pagination={pagination} loading={cargando} onLoadMore={loadMore} count={partes.length} />
     </div>
   );
 }

@@ -7,6 +7,7 @@ import { useAuth } from '../context/AuthContext';
 import { useSocketEvent } from '../context/SocketContext';
 import { fmtDate, fmtDateTime, nowEcHHMM, todayEc } from '../utils/date';
 import TagEditor from '../components/TagEditor';
+import PendingAppointmentAdvances from '../components/PendingAppointmentAdvances';
 import NumericInput from '../components/NumericInput';
 import Cie10Select from '../components/Cie10Select';
 import Odontograma from '../components/Odontograma';
@@ -765,7 +766,7 @@ export default function PatientDetail() {
                 .filter(Boolean)
                 .join(' · ')}
             </p>
-            {hasRole('admin', 'cajero', 'contabilidad') && <SaldoAFavorChip patientId={id} />}
+            {hasRole('admin', 'cajero', 'contabilidad', 'call_center', 'marketing') && <SaldoAFavorChip patientId={id} />}
             {/* AGENDAR DESDE EL PERFIL (oct-2026): lleva a la agenda con el
                 formulario de cita nueva abierto y este paciente ya escogido.
                 Mismos roles que pueden agendar allí (`canWrite` de Appointments). */}
@@ -3299,7 +3300,7 @@ function SeguimientosTab({ patientId, appointmentId, comoTerapeuta = false, cita
         ...form.ginecologia,
         controlPrenatal: {
           ...(form.ginecologia?.controlPrenatal || {}),
-          scoreMama: scoreMamaTieneDatos(smEfectivo) ? smEfectivo : null,
+          scoreMama: form.ginecologia?.embarazoActual === true && scoreMamaTieneDatos(smEfectivo) ? smEfectivo : null,
         },
       };
 
@@ -5359,7 +5360,7 @@ function SaldoAFavorChip({ patientId }) {
       .catch(() => { if (vivo) setDatos(null); });
     return () => { vivo = false; };
   }, [patientId]);
-  if (!datos || (!(datos.saldo > 0.005) && !(datos.movimientos || []).length)) return null;
+  if (!datos || (!(datos.saldo > 0.005) && !(datos.movimientos || []).length && !datos.pendingAdvances?.length)) return null;
   return (
     <>
       <button
@@ -5370,8 +5371,10 @@ function SaldoAFavorChip({ patientId }) {
         }`}
       >
         Saldo a favor: ${Number(datos.saldo || 0).toFixed(2)}
+        {datos.pendingAdvances?.length > 0 && <span> · {datos.pendingAdvances.length} anticipos por verificar</span>}
       </button>
       <Modal isOpen={abierto} onClose={() => setAbierto(false)} title="Saldo a favor del paciente" size="md">
+        <PendingAppointmentAdvances items={datos.pendingAdvances} patientId={patientId} onRegistered={async () => setDatos((await api.get(`/patients/${patientId}/saldo-a-favor`)).data)} />
         <p className="m-0 mb-3 text-sm text-slate-700">
           Disponible: <b>${Number(datos.saldo || 0).toFixed(2)}</b>. Se usa al cobrar con la forma de pago «Saldo a favor».
         </p>
@@ -6462,8 +6465,8 @@ function GinecologiaSection({ value, onChange, vitalSigns, fecha, followUps = []
             </div>
           </div>
 
-          {/* Control prenatal */}
-          <div>
+          {/* Control prenatal: solo con embarazo actual confirmado. */}
+          {g.embarazoActual === true && <div>
             <label className="block text-xs font-semibold text-slate-600 mb-1">Control prenatal</label>
             <ScoreMamaTabla
               value={cp.scoreMama}
@@ -6496,7 +6499,7 @@ function GinecologiaSection({ value, onChange, vitalSigns, fecha, followUps = []
                 />
               </Field>
             </div>
-          </div>
+          </div>}
         </div>
       </Collapsible>
 
@@ -6548,12 +6551,12 @@ function GinecologiaSummary({ g, fecha }) {
       {metodos.length > 0 && <span>Anticoncepción: {metodos.join(', ')}</span>}
       {papTipo && <span>{papTipo}</span>}
       {tomas.length > 0 && <span>Toma PAP: {tomas.join(', ')}</span>}
-      {cp.scoreMama?.total != null && (
+      {g.embarazoActual === true && cp.scoreMama?.total != null && (
         <span className={'font-semibold ' + (cp.scoreMama.total >= 6 ? 'text-red-700' : cp.scoreMama.total >= 1 ? 'text-amber-700' : 'text-emerald-700')}>
           Score MAMÁ: {cp.scoreMama.total}
         </span>
       )}
-      {cp.signosVitalesScore && <span>SV/score: {cp.signosVitalesScore}</span>}
+      {g.embarazoActual === true && cp.signosVitalesScore && <span>SV/score: {cp.signosVitalesScore}</span>}
       {cp.bebePosicion && <span>Posición: {cp.bebePosicion}</span>}
       {cp.actividadCardiaca && <span>Act. cardíaca: {cp.actividadCardiaca}</span>}
     </div>

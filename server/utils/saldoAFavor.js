@@ -54,6 +54,9 @@ async function saldosPorPaciente(clinicId) {
 }
 
 async function registrar(datos, { session = null } = {}) {
+  // Serializa aplicaciones y correcciones concurrentes del mismo saldo.
+  // Una transacción con una lectura anterior debe reintentarse, no sobregirarlo.
+  await require('../models/Patient').updateOne({ _id: datos.patient }, { $inc: { creditRevision: 1 } }, { session });
   const [mov] = await PatientCredit.create([{ ...datos, amount: r2(datos.amount) }], { session });
   return mov;
 }

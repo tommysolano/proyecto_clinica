@@ -210,11 +210,15 @@ exports.getUsers = async (req, res) => {
     // excepciones al bloqueo de acceso global.
     const allGlobal = req.query.all === '1' && req.user?.isSuperAdmin;
     const filter = !allGlobal && req.clinicId ? { 'clinics.clinic': req.clinicId } : {};
-    const users = await User.find(filter)
+    const { listPage, pageResult } = require('../utils/listPage');
+    const paging = listPage(req.query);
+    const request = User.find(filter)
       .populate('clinics.clinic', 'name')
       .select('-password')
-      .sort({ createdAt: -1 });
-    res.json(users);
+      .sort({ createdAt: -1, _id: -1 });
+    if (paging) request.skip(paging.skip).limit(paging.limit);
+    const [users, total] = await Promise.all([request.lean(), paging ? User.countDocuments(filter) : null]);
+    res.json(paging ? pageResult(users, total, paging) : users);
   } catch (error) {
     res.status(500).json({ message: 'Error al obtener usuarios', error: error.message });
   }

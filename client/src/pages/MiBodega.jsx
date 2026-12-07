@@ -6,8 +6,8 @@ import api from '../api/axios';
 
 /**
  * MI BODEGA (nov-2026). Para el usuario cuyo punto de emisión tiene bodega: su stock en tiempo
- * real (se refresca solo cada minuto) comparando lo que dice el SISTEMA con lo último contado en
- * la TOMA FÍSICA de esa bodega. Solo cantidades.
+ * real (se refresca solo cada minuto). La toma física es una referencia de verificación,
+ * no una segunda existencia disponible. Solo cantidades.
  */
 const fmt = (n) => Number(n || 0).toLocaleString('es-EC', { minimumFractionDigits: 0, maximumFractionDigits: 4 });
 const fechaCorta = (d) => (d ? new Date(d).toLocaleDateString('es-EC', { timeZone: 'America/Guayaquil', day: '2-digit', month: '2-digit', year: 'numeric' }) : '');
@@ -19,7 +19,6 @@ const FILTROS = [
   ['todos', 'Todos'],
   ['con_stock', 'Con stock'],
   ['sin_stock', 'Sin stock'],
-  ['diferencia', 'Con diferencia'],
   ['sin_contar', 'Sin toma física'],
 ];
 
@@ -60,7 +59,6 @@ export default function MiBodega() {
       if (nq && !norm(`${it.code} ${it.name} ${it.category}`).includes(nq)) return false;
       if (filtro === 'con_stock') return it.sistema > 0;
       if (filtro === 'sin_stock') return it.sistema <= 0;
-      if (filtro === 'diferencia') return it.diferencia != null && it.diferencia !== 0;
       if (filtro === 'sin_contar') return !it.fisico;
       return true;
     });
@@ -69,7 +67,6 @@ export default function MiBodega() {
   const totales = useMemo(() => ({
     productos: items.filter((i) => i.sistema > 0).length,
     unidades: items.reduce((s, i) => s + (i.sistema > 0 ? i.sistema : 0), 0),
-    conDif: items.filter((i) => i.diferencia != null && i.diferencia !== 0).length,
     sinContar: items.filter((i) => !i.fisico).length,
   }), [items]);
 
@@ -115,10 +112,9 @@ export default function MiBodega() {
         </div>
       </div>
 
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
         {tarjeta('Productos con stock', fmt(totales.productos))}
-        {tarjeta('Unidades en el sistema', fmt(totales.unidades))}
-        {tarjeta('Con diferencia', fmt(totales.conDif), 'sistema ≠ última toma física', totales.conDif ? 'text-rose-600' : 'text-slate-800')}
+        {tarjeta('Existencias actuales', fmt(totales.unidades))}
         {tarjeta('Sin toma física', fmt(totales.sinContar), 'nunca contados en esta bodega')}
       </div>
 
@@ -147,16 +143,14 @@ export default function MiBodega() {
             <thead className="bg-emerald-50 text-xs uppercase sticky top-0"><tr>
               <th className="px-3 py-2 text-left">Código</th>
               <th className="px-3 py-2 text-left">Producto</th>
-              <th className="px-3 py-2 text-right">Sistema</th>
-              <th className="px-3 py-2 text-right">Toma física</th>
-              <th className="px-3 py-2 text-right">Diferencia</th>
+              <th className="px-3 py-2 text-right">Existencias</th>
               <th className="px-3 py-2 text-left">Última toma</th>
             </tr></thead>
             <tbody>
               {loading && !data ? (
-                <tr><td colSpan={6} className="px-3 py-6 text-center text-slate-400">Cargando…</td></tr>
+                <tr><td colSpan={4} className="px-3 py-6 text-center text-slate-400">Cargando…</td></tr>
               ) : visibles.length === 0 ? (
-                <tr><td colSpan={6} className="px-3 py-6 text-center text-slate-400">No hay productos para mostrar</td></tr>
+                <tr><td colSpan={4} className="px-3 py-6 text-center text-slate-400">No hay productos para mostrar</td></tr>
               ) : visibles.map((it) => (
                 <tr key={it.product} className="border-t">
                   <td data-cell="hora" className="px-3 py-1.5 font-mono text-xs text-slate-500">{it.code}</td>
@@ -165,14 +159,7 @@ export default function MiBodega() {
                     {it.category && <span className="block text-[11px] text-slate-400">{it.category}</span>}
                   </td>
                   <td data-cell="estado" className={`px-3 py-1.5 text-right font-mono font-semibold ${it.sistema > 0 ? 'text-slate-800' : 'text-rose-600'}`}>
-                    <span className="md:hidden text-[11px] font-sans font-normal text-slate-400">Sistema </span>{fmt(it.sistema)}
-                  </td>
-                  <td data-cell="detalle" className="px-3 py-1.5 text-right font-mono">
-                    <span className="md:hidden text-[11px] font-sans text-slate-400">Toma física </span>{it.fisico ? fmt(it.fisico.qty) : '—'}
-                  </td>
-                  <td data-cell="detalle" className={`px-3 py-1.5 text-right font-mono ${it.diferencia > 0 ? 'text-emerald-700' : it.diferencia < 0 ? 'text-rose-600' : 'text-slate-500'}`}>
-                    <span className="md:hidden text-[11px] font-sans text-slate-400">Diferencia </span>
-                    {it.diferencia == null ? '—' : `${it.diferencia > 0 ? '+' : ''}${fmt(it.diferencia)}`}
+                    <span className="md:hidden text-[11px] font-sans font-normal text-slate-400">Existencias </span>{fmt(it.sistema)}
                   </td>
                   <td data-cell="detalle" className="px-3 py-1.5 text-xs text-slate-500">
                     {it.fisico
@@ -185,7 +172,7 @@ export default function MiBodega() {
           </table>
         </div>
         <p className="text-[11px] text-slate-400 px-3 py-2 border-t border-slate-100">
-          Sistema = lo que hay hoy según el kardex. Toma física = lo último contado en esta bodega (la diferencia es contado − sistema; desde esa toma pudo haber ventas o traslados).
+          Existencias actualizadas con compras, ventas, ajustes y traslados. La última toma es una referencia de verificación; no representa otra existencia disponible.
         </p>
       </div>
     </div>

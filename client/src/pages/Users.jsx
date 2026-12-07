@@ -1,5 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import api from '../api/axios';
+import useProgressiveList from '../hooks/useProgressiveList';
+import LoadMore from '../components/LoadMore';
 import toast from 'react-hot-toast';
 import Modal from '../components/Modal';
 import PageHeader, { EmptyState } from '../components/PageHeader';
@@ -43,8 +45,7 @@ const EMPTY = {
 export default function Users() {
   const { activeClinic, user, role } = useAuth();
   const soySuperAdmin = !!user?.isSuperAdmin;
-  const [users, setUsers] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const { items: users, loading, reload: load, pagination, loadMore } = useProgressiveList('/users');
   const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(EMPTY);
@@ -70,21 +71,6 @@ export default function Users() {
   });
   const emailCheck = useEmailValidation(form.email, { enabled: showModal, informativo: true });
 
-  const load = async () => {
-    setLoading(true);
-    try {
-      const res = await api.get('/users');
-      setUsers(res.data);
-    } catch (err) {
-      toast.error(err.response?.data?.message || 'Error al cargar usuarios');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    load();
-  }, []);
 
   const openNew = () => {
     setEditing(null);
@@ -280,6 +266,7 @@ export default function Users() {
         </table>
       </div>
 
+      <LoadMore pagination={pagination} loading={loading} onLoadMore={loadMore} count={users.length} />
       <Modal
         isOpen={showModal}
         onClose={() => setShowModal(false)}

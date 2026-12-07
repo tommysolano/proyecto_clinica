@@ -21,6 +21,7 @@ const patientSchema = new mongoose.Schema(
      * continúa sirviendo para encontrar al paciente en el buscador.
      */
     identificationAliases: { type: [String], default: [] },
+    creditRevision: { type: Number, default: 0, select: false },
     /**
      * NOMBRE Y APELLIDO NO SON OBLIGATORIOS. Al paciente se le registra con lo
      * que se tiene en el momento —a veces solo el teléfono de quien llamó, o la

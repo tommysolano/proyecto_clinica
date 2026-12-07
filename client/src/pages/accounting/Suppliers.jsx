@@ -1,6 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import api from '../../api/axios';
+import useProgressiveList from '../../hooks/useProgressiveList';
+import useDebounce from '../../hooks/useDebounce';
+import LoadMore from '../../components/LoadMore';
 import toast from 'react-hot-toast';
 import Modal from '../../components/Modal';
 import Field from '../../components/Field';
@@ -16,7 +19,6 @@ const ROLE_COLOR = { CLIENTE: 'bg-blue-100 text-blue-700', PROVEEDOR: 'bg-amber-
 const EMPTY = { ruc: '', tipoIdentificacion: 'RUC', razonSocial: '', nombreComercial: '', email: '', phone: '', address: '', roles: ['CLIENTE'], isSpecialContributor: false, isWithholdingAgent: false, rimpe: '', active: true };
 
 export default function Suppliers() {
-  const [list, setList] = useState([]);
   const [show, setShow] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(EMPTY);
@@ -24,6 +26,8 @@ export default function Suppliers() {
   const [searchParams] = useSearchParams();
   const [q, setQ] = useState(() => searchParams.get('q') || '');
   const [roleFilter, setRoleFilter] = useState('');
+  const debouncedQ = useDebounce(q, 300);
+  const { items: list, loading, reload: load, pagination, loadMore } = useProgressiveList('/suppliers', { q: debouncedQ, role: roleFilter || undefined });
 
   // Autocompletado por cédula/RUC desde el SRI (razón social, nombre comercial,
   // dirección y clasificación tributaria).
@@ -42,11 +46,6 @@ export default function Suppliers() {
   });
   const emailCheck = useEmailValidation(form.email, { enabled: show });
 
-  const load = async () => {
-    try { const r = await api.get('/suppliers', { params: { q, role: roleFilter || undefined } }); setList(r.data || []); }
-    catch (e) { toast.error(e.response?.data?.message || 'Error'); }
-  };
-  useEffect(() => { load(); /* eslint-disable-next-line */ }, [roleFilter]);
 
   const toggleRole = (role) => {
     setForm((f) => ({ ...f, roles: f.roles.includes(role)
@@ -108,10 +107,11 @@ export default function Suppliers() {
                 </td>
               </tr>
             ))}
-            {list.length === 0 && <tr><td colSpan={6} className="px-3 py-8 text-center text-slate-400">Sin registros</td></tr>}
+            {list.length === 0 && <tr><td colSpan={6} className="px-3 py-8 text-center text-slate-400">{loading ? 'Cargando…' : 'Sin registros'}</td></tr>}
           </tbody>
         </table>
       </div>
+      <LoadMore pagination={pagination} loading={loading} onLoadMore={loadMore} count={list.length} />
       <Modal isOpen={show} onClose={() => setShow(false)} title={editing ? 'Editar persona' : 'Nueva persona'} size="lg">
         <form onSubmit={submit} className="space-y-3">
           <div>

@@ -6298,7 +6298,7 @@ async function crearCitasDesdeChat(req, res) {
         a.serviceItem,
         ...(Array.isArray(a.additionalServices) ? a.additionalServices : []),
       ]);
-      const appointment = await Appointment.create({
+      const appointment = await require('../services/appointmentAdvances').createAppointment({
         clinic: targetClinic,
         patient: patientId,
         date: localDate,
@@ -6329,7 +6329,7 @@ async function crearCitasDesdeChat(req, res) {
         // Deja rastro del chat de origen: el panel de Supervisión cuenta por aquí
         // las citas que produjo el call center.
         conversation: conv._id,
-      });
+      }, req);
       // Solo la primera de cada persona puede ser "primera visita".
       primerasVisitas.set(String(patientId), false);
       created.push(appointment);
@@ -6375,7 +6375,7 @@ async function crearCitasDesdeChat(req, res) {
       conversation: await conversationPayload(conv),
     });
   } catch (err) {
-    res.status(500).json({ message: 'Error al crear cita desde chat', error: err.message });
+    res.status(err.status || 500).json({ message: err.status ? err.message : 'Error al crear cita desde chat', error: err.message });
   }
 }
 

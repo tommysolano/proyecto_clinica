@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import useProgressiveList from '../../hooks/useProgressiveList';
+import LoadMore from '../../components/LoadMore';
 import api from '../../api/axios';
 import toast from 'react-hot-toast';
 import Modal from '../../components/Modal';
@@ -17,15 +19,10 @@ const ESTADO_CLS = {
 };
 
 export default function RetentionVouchers() {
-  const [list, setList] = useState([]);
+  const { items: list, loading, reload: load, pagination, loadMore } = useProgressiveList('/retention-vouchers');
   const [sel, setSel] = useState(null);
   const [viewEntry, setViewEntry] = useState(null);
 
-  const load = async () => {
-    try { const r = await api.get('/retention-vouchers'); setList(r.data || []); }
-    catch (e) { toast.error(e.response?.data?.message || 'Error'); }
-  };
-  useEffect(() => { load(); }, []);
 
   const retry = async (v) => {
     try { await api.post(`/retention-vouchers/${v._id}/retry`); toast.success('Reintentado'); load(); }
@@ -67,6 +64,7 @@ export default function RetentionVouchers() {
         </table>
       </div>
 
+      <LoadMore pagination={pagination} loading={loading} onLoadMore={loadMore} count={list.length} />
       <Modal isOpen={!!sel} onClose={() => setSel(null)} title={`Retención ${sel?.serie || ''}`}>
         {sel && (
           <div className="space-y-3 text-sm">

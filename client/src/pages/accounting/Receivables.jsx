@@ -1,4 +1,7 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useState, useCallback } from 'react';
+import useProgressiveList from '../../hooks/useProgressiveList';
+import useDebounce from '../../hooks/useDebounce';
+import LoadMore from '../../components/LoadMore';
 import api from '../../api/axios';
 import toast from 'react-hot-toast';
 import Modal from '../../components/Modal';
@@ -26,8 +29,12 @@ export default function Receivables() {
   const [docStatus, setDocStatus] = useState('PENDING');
   const [asOf, setAsOf] = useState(hoyLocal()); // fecha de corte del aging / días vencidos
   const [q, setQ] = useState(''); // filtro por nombre de cliente/proveedor
-  const [aging, setAging] = useState({ rows: [], totals: {} });
-  const [docs, setDocs] = useState([]);
+  const search = useDebounce(q, 300);
+  const { items, stats, pagination, loading, loadMore } = useProgressiveList(view === 'aging' ? '/subledger/aging' : '/subledger', {
+    side, asOf: asOf || undefined, q: search.trim() || undefined, ...(view === 'docs' ? { status: docStatus } : {}),
+  });
+  const aging = { rows: view === 'aging' ? items : [], totals: stats || {} };
+  const docs = view === 'docs' ? items : [];
   const [statement, setStatement] = useState(null);
   const [stmtParty, setStmtParty] = useState('');
 
@@ -39,19 +46,6 @@ export default function Receivables() {
     if (view === 'docs') p.status = docStatus;
     return p;
   }, [side, asOf, q, view, docStatus]);
-
-  const load = useCallback(async () => {
-    try {
-      if (view === 'aging') {
-        const r = await api.get('/subledger/aging', { params: queryParams() });
-        setAging(r.data || { rows: [], totals: {} });
-      } else {
-        const r = await api.get('/subledger', { params: queryParams() });
-        setDocs(r.data || []);
-      }
-    } catch (e) { toast.error(e.response?.data?.message || 'Error'); }
-  }, [view, queryParams]);
-  useEffect(() => { load(); }, [load]);
 
   /** Descarga el Excel de la vista actual respetando side, vista y filtros (mismo patrón que el flujo de caja). */
   const exportar = async () => {
@@ -150,7 +144,7 @@ export default function Receivables() {
 
       {view === 'docs' && (
         <div className="bg-white rounded-2xl shadow-md shadow-slate-200/60 border border-emerald-100 overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-2 p-3 border-b text-sm"><label>Mostrar <select value={docStatus} onChange={(e) => setDocStatus(e.target.value)} className="ml-2 border border-slate-200 rounded-lg px-2 py-1"><option value="PENDING">Pendientes de {side === 'AR' ? 'cobro' : 'pago'}</option><option value="PAGADO">Historial {side === 'AR' ? 'cobrado' : 'pagado'}</option><option value="">Todos los documentos</option></select></label><strong>Saldo de esta vista: ${fmt(docs.reduce((n, d) => n + Number(d.balance || 0), 0))}</strong></div>
+          <div className="flex flex-wrap items-center justify-between gap-2 p-3 border-b text-sm"><label>Mostrar <select value={docStatus} onChange={(e) => setDocStatus(e.target.value)} className="ml-2 border border-slate-200 rounded-lg px-2 py-1"><option value="PENDING">Pendientes de {side === 'AR' ? 'cobro' : 'pago'}</option><option value="PAGADO">Historial {side === 'AR' ? 'cobrado' : 'pagado'}</option><option value="">Todos los documentos</option></select></label><strong>Saldo de esta vista: ${fmt(stats?.balance || 0)}</strong></div>
           <table className="tbl">
             <thead className="bg-emerald-50 text-xs uppercase"><tr>
               <th className="px-3 py-2 text-left">Fecha</th><th className="px-3 py-2 text-left">Tipo</th>
@@ -182,6 +176,7 @@ export default function Receivables() {
         </div>
       )}
 
+      <LoadMore pagination={pagination} loading={loading} onLoadMore={loadMore} count={items.length} />
       <Modal isOpen={!!statement} onClose={() => setStatement(null)} title={`Estado de cuenta — ${stmtParty}`}>
         {statement && (
           <div className="space-y-3 text-sm">
