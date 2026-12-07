@@ -1285,6 +1285,7 @@ async function crearCita(req, res) {
     // Normalizar ObjectId opcionales: convertir "" a undefined para evitar CastError
     const cleanBody = { ...req.body };
     delete cleanBody.advancePaymentRef;
+    for (const key of ['advanceReportedAt', 'advanceNeedsReview', 'advanceVerifiedAt', 'advanceVerifiedBy', 'advanceVerifiedConversation', 'conversation', 'createdAt']) delete cleanBody[key];
     /**
      * EL VALOR NO ENTRA POR EL CUERPO A PELO.
      *
@@ -1616,6 +1617,7 @@ exports.updateAppointment = async (req, res) => {
 
     const update = { ...req.body };
     delete update.advancePaymentRef;
+    for (const key of ['advanceReportedAt', 'advanceNeedsReview', 'advanceVerifiedAt', 'advanceVerifiedBy', 'advanceVerifiedConversation', 'conversation', 'createdAt']) delete update[key];
     // La API recibe campos de formulario; los operadores los construye el
     // controlador después de validar y nunca pueden modificar el recibo.
     for (const key of Object.keys(update)) if (key.startsWith('$') || key.includes('.')) delete update[key];

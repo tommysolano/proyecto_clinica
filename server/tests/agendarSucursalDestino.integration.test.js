@@ -178,7 +178,7 @@ test('marketing conserva el permiso de registrar valor; sin forma de pago el ant
   assert.equal((await require('../services/appointmentAdvances').pending(matriz, cita.patient)).length, 1);
 });
 
-test('call center agenda desde el chat con pago verificado y el valor aparece en el saldo del paciente', async () => {
+test('call center declara el pago desde el chat y queda pendiente de confirmar aunque indique su forma de pago', async () => {
   const { matriz, userId, conv, servicio, patient } = await seed();
   const req = H.mockReq(matriz, userId, {
     appointments: [{ date: manana(), startTime: '09:00', serviceItem: String(servicio._id), agreedValue: 90, advancePayment: 'prepagado', advanceMethod: 'efectivo' }],
@@ -186,7 +186,9 @@ test('call center agenda desde el chat con pago verificado y el valor aparece en
   req.user.clinics = [{ clinic: matriz, role: 'call_center' }];
   ok(await H.runController(chats.createAppointmentFromChat, req));
   const appointment = await Appointment.findOne();
-  assert.ok(appointment.advancePaymentRef);
-  assert.equal(await require('../utils/saldoAFavor').saldoDisponible(matriz, patient._id), 90);
-  assert.equal(await require('../models/Payment').countDocuments(), 1);
+  assert.equal(appointment.advancePaymentRef, null);
+  assert.ok(appointment.advanceReportedAt);
+  assert.equal(appointment.advanceNeedsReview, true);
+  assert.equal(await require('../utils/saldoAFavor').saldoDisponible(matriz, patient._id), 0);
+  assert.equal(await require('../models/Payment').countDocuments(), 0);
 });

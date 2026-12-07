@@ -364,6 +364,11 @@ const appointmentSchema = new mongoose.Schema(
     paidInAdvance: { type: Boolean, default: false },
     advanceAmount: { type: Number, default: 0, min: 0 },
     advancePaymentRef: { type: mongoose.Schema.Types.ObjectId, ref: 'Payment', default: null },
+    advanceReportedAt: { type: Date, default: null },
+    advanceNeedsReview: { type: Boolean, default: false },
+    advanceVerifiedAt: { type: Date, default: null },
+    advanceVerifiedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    advanceVerifiedConversation: { type: mongoose.Schema.Types.ObjectId, ref: 'Conversation', default: null },
     /**
      * CÓMO pagó ese adelanto. '' = no se dijo (o no hubo adelanto).
      *

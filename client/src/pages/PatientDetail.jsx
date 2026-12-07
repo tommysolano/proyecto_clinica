@@ -5364,10 +5364,12 @@ function SaldoAFavorChip({ patientId }) {
   const [abierto, setAbierto] = useState(false);
   useEffect(() => {
     let vivo = true;
-    api.get(`/patients/${patientId}/saldo-a-favor`)
+    const refresh = () => api.get(`/patients/${patientId}/saldo-a-favor`)
       .then((r) => { if (vivo) setDatos(r.data); })
       .catch(() => { if (vivo) setDatos(null); });
-    return () => { vivo = false; };
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => { vivo = false; window.removeEventListener('focus', refresh); };
   }, [patientId]);
   if (!datos || (!(datos.saldo > 0.005) && !(datos.movimientos || []).length && !datos.pendingAdvances?.length)) return null;
   return (
@@ -5383,7 +5385,7 @@ function SaldoAFavorChip({ patientId }) {
         {datos.pendingAdvances?.length > 0 && <span> · {datos.pendingAdvances.length} anticipos por verificar</span>}
       </button>
       <Modal isOpen={abierto} onClose={() => setAbierto(false)} title="Saldo a favor del paciente" size="md">
-        <PendingAppointmentAdvances items={datos.pendingAdvances} patientId={patientId} onRegistered={async () => setDatos((await api.get(`/patients/${patientId}/saldo-a-favor`)).data)} />
+        <PendingAppointmentAdvances items={datos.pendingAdvances} patientId={patientId} />
         <p className="m-0 mb-3 text-sm text-slate-700">
           Disponible: <b>${Number(datos.saldo || 0).toFixed(2)}</b>. Se usa al cobrar con la forma de pago «Saldo a favor».
         </p>

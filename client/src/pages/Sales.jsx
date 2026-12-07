@@ -2584,7 +2584,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 {/* SALDO A FAVOR OBLIGATORIO (nov-2026): se aplica solo, primero, hasta donde
                     alcance. Los métodos de abajo cubren únicamente lo que falta. */}
-                {pendingAdvances.length > 0 && <div className="sm:col-span-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">Este paciente tiene {pendingAdvances.length} pagos adelantados pendientes de verificar. Revisa su <Link to={'/patients/' + pacienteVenta} target="_blank" className="underline font-semibold">saldo a favor en el perfil</Link> antes de cobrar.</div>}
+                {pendingAdvances.length > 0 && <div className="sm:col-span-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900"><p>Este paciente tiene pagos adelantados pendientes de verificar. Revisa el comprobante en su chat y confirma el saldo antes de cobrar.</p>{pendingAdvances.map((a) => <Link key={a._id} to={`/chats/payment-review/${pacienteVenta}/${a._id}`} target="_blank" rel="noopener noreferrer" className="inline-block mt-2 mr-2 rounded-lg bg-sky-700 text-white px-3 py-2 font-semibold">Revisar chat · ${Number(a.advanceAmount).toFixed(2)} · {a.serviceName}</Link>)}</div>}
                 {saldoAplicado > 0 && (
                   <div className="sm:col-span-3 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900 space-y-0.5">
                     <p>

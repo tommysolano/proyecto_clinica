@@ -10,8 +10,14 @@ const id = (v) => String(v?._id || v || '');
 const financial = ['advancePayment', 'advanceAmount', 'advanceMethod', 'agreedValue', 'isCanje', 'isCortesia'];
 const methodOf = (v) => ({ efectivo: 'EFECTIVO', transferencia: 'TRANSFERENCIA', tarjeta_credito: 'TARJETA', tarjeta_debito: 'TARJETA' })[v];
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
+// Fecha de activación, fija: no se mueve al día siguiente ni usa la fecha de la cita.
+const REVIEW_START = new Date('2026-12-07T00:00:00-05:00');
+const reviewDate = (apt) => apt.advanceReportedAt || apt.createdAt;
+const requiresReview = (apt) => !!reviewDate(apt) && new Date(reviewDate(apt)) >= REVIEW_START;
+const fromCrm = (apt, req) => apt.advanceNeedsReview || apt.conversation
+  || ['call_center', 'marketing'].includes(apt.createdByRole) || ['call_center', 'marketing'].includes(req.role);
 
-async function sync(apt, req, session, { legacy = false } = {}) {
+async function sync(apt, req, session, { legacy = false, confirmed = false } = {}) {
   const amount = apt.advancePayment && !apt.isCanje && !apt.isCortesia ? credit.r2(apt.advanceAmount) : 0;
   const method = methodOf(apt.advanceMethod);
   const previous = await Payment.findOne({ appointment: apt._id, status: 'REGISTRADO' }).session(session);
@@ -29,6 +35,7 @@ async function sync(apt, req, session, { legacy = false } = {}) {
     apt.advancePaymentRef = previous._id;
     return;
   }
+  if (previous && !confirmed && ['call_center', 'marketing'].includes(req.role)) throw fail('El pago ya fue confirmado. Solicita a caja o contabilidad corregirlo desde Cobros.', 409);
   if (previous && amount > 0 && !method) throw fail('Selecciona la forma de pago para corregir el anticipo registrado.');
   if (previous) {
     // Nunca se elimina dinero ya consumido, conciliado o depositado mediante una edición de agenda.
@@ -39,6 +46,9 @@ async function sync(apt, req, session, { legacy = false } = {}) {
     await previous.save({ session });
   }
   apt.advancePaymentRef = null;
+  if (!previous && !confirmed && !requiresReview(apt)) return;
+  // La declaración del CRM no acredita dinero hasta la revisión de caja/contabilidad.
+  if (!previous && !confirmed && fromCrm(apt, req)) return;
   // Sin forma de pago, queda visible como pendiente de verificar; nunca se supone efectivo.
   if (!(amount > 0) || !method) return;
   // No se transforma retrospectivamente una marca ya facturada en otro saldo disponible.
@@ -68,17 +78,34 @@ async function sync(apt, req, session, { legacy = false } = {}) {
   apt.advancePaymentRef = payment._id;
 }
 
-async function saveAppointment(apt, req, { confirmLegacy = false } = {}) {
+async function saveAppointment(apt, req, { confirmLegacy = false, verification = null } = {}) {
   const paths = [...new Set(apt.modifiedPaths().map((p) => p.split('.')[0]))].filter((p) => p !== 'advancePaymentRef');
   const isNew = apt.isNew;
+  if (!confirmLegacy && Number(apt.advanceAmount) > 0 && (isNew || apt.isModified('advanceAmount') || apt.isModified('advancePayment'))) {
+    apt.advanceReportedAt = new Date();
+    if (!paths.includes('advanceReportedAt')) paths.push('advanceReportedAt');
+    if (fromCrm(apt, req)) {
+      apt.advanceNeedsReview = true;
+      if (!paths.includes('advanceNeedsReview')) paths.push('advanceNeedsReview');
+    }
+  }
   if (isNew && (!(Number(apt.advanceAmount) > 0) || !methodOf(apt.advanceMethod))) return apt.save();
   if (!isNew && !confirmLegacy && !paths.some((p) => financial.includes(p) || (apt.advancePaymentRef && ['patient', 'clinic'].includes(p)))) return apt.save();
   const snapshot = apt.toObject({ depopulate: true });
   const saved = await runInTransaction(async (session) => {
     const fresh = isNew ? new Appointment(snapshot) : await Appointment.findById(apt._id).session(session);
     if (!fresh) throw fail('Cita no encontrada', 404);
+    if (verification && (credit.r2(fresh.advanceAmount) !== credit.r2(verification.amount)
+      || id(fresh.patient) !== id(verification.patient) || id(fresh.clinic) !== id(verification.clinic)
+      || id(fresh.conversation) !== id(verification.appointmentConversation))) throw fail('El pago cambió. Actualiza el chat y vuelve a verificarlo.', 409);
+    const alreadyConfirmed = !!fresh.advancePaymentRef;
     if (!isNew) for (const p of paths) fresh.set(p, snapshot[p]);
-    await sync(fresh, req, session, { legacy: !isNew });
+    await sync(fresh, req, session, { legacy: !isNew, confirmed: confirmLegacy });
+    if (verification && fresh.advancePaymentRef && !alreadyConfirmed) {
+      fresh.advanceVerifiedAt = new Date();
+      fresh.advanceVerifiedBy = req.user._id;
+      fresh.advanceVerifiedConversation = verification.conversation || null;
+    }
     await fresh.save({ session });
     return fresh;
   });
@@ -95,6 +122,9 @@ async function updateAppointment(filter, update, req) {
   const financialChange = financial.some((p) => Object.prototype.hasOwnProperty.call(update, p)) || ['patient', 'clinic'].some((p) => Object.prototype.hasOwnProperty.call(update, p));
   if (!financialChange) return Appointment.findOneAndUpdate(filter, update, { new: true, runValidators: true });
   const saved = await runInTransaction(async (session) => {
+    const before = await Appointment.findOne(filter).session(session);
+    if (before && financial.some((p) => ['advanceAmount', 'advancePayment'].includes(p) && Object.prototype.hasOwnProperty.call(update, p) && String(update[p]) !== String(before[p]))) update.advanceReportedAt = new Date();
+    if (before && update.advanceReportedAt && fromCrm(before, req)) update.advanceNeedsReview = true;
     const doc = await Appointment.findOneAndUpdate(filter, update, { new: true, runValidators: true, session });
     if (doc) { await sync(doc, req, session, { legacy: true }); await doc.save({ session }); }
     return doc;
@@ -105,10 +135,11 @@ async function updateAppointment(filter, update, req) {
 
 async function pending(clinicId, patientId) {
   const clinics = await credit.sucursalesDelSaldo(clinicId);
-  const appointments = await Appointment.find({ clinic: { $in: clinics }, patient: patientId, advanceAmount: { $gt: 0 }, advancePayment: { $in: ['abono', 'total', 'prepagado'] }, advancePaymentRef: null })
-    .select('date serviceName advanceAmount advanceMethod chargeRegisteredByName clinic').lean();
+  const appointments = await Appointment.find({ clinic: { $in: clinics }, patient: patientId, advanceAmount: { $gt: 0 }, advancePayment: { $in: ['abono', 'total', 'prepagado'] }, advancePaymentRef: null,
+    $or: [{ advanceReportedAt: { $gte: REVIEW_START } }, { advanceReportedAt: null, createdAt: { $gte: REVIEW_START } }],
+  }).select('date createdAt advanceReportedAt serviceName advanceAmount advanceMethod chargeRegisteredByName clinic conversation').lean();
   const billed = new Set((await Sale.find({ appointment: { $in: appointments.map((a) => a._id) }, status: 'completada' }).select('appointment').lean()).map((v) => id(v.appointment)));
   return appointments.filter((a) => !billed.has(id(a))).map((a) => ({ ...a, verificationRequired: true }));
 }
 
-module.exports = { createAppointment, saveAppointment, updateAppointment, pending };
+module.exports = { createAppointment, saveAppointment, updateAppointment, pending, requiresReview, REVIEW_START };

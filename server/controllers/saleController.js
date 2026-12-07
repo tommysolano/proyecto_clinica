@@ -406,9 +406,9 @@ exports.createSale = async (req, res) => {
           const previous = await Sale.find({ appointment: appointmentToCharge._id, status: 'completada' })
             .select('_id saleNumber total createdAt').session(session).lean();
           previousAppointmentSales = previous.map((s) => s._id);
-          const prepaid = await require('../models/Appointment').findById(appointmentToCharge._id).select('advancePayment advanceAmount advancePaymentRef').session(session).lean();
-          if (!previous.length && prepaid?.advancePayment && prepaid.advanceAmount > 0 && !prepaid.advancePaymentRef) {
-            throw Object.assign(new Error('Esta cita tiene un pago adelantado pendiente de verificar. Incorpóralo al saldo a favor desde el perfil del paciente antes de cobrar.'), { status: 409, code: 'ANTICIPO_PENDIENTE_VERIFICACION' });
+          const prepaid = await require('../models/Appointment').findById(appointmentToCharge._id).select('advancePayment advanceAmount advancePaymentRef advanceReportedAt createdAt').session(session).lean();
+          if (!previous.length && prepaid?.advancePayment && prepaid.advanceAmount > 0 && !prepaid.advancePaymentRef && require('../services/appointmentAdvances').requiresReview(prepaid)) {
+            throw Object.assign(new Error('Esta cita tiene un pago adelantado pendiente de verificar. Abre el chat del pago y confirma el saldo antes de cobrar.'), { status: 409, code: 'ANTICIPO_PENDIENTE_VERIFICACION' });
           }
           if (previous.length && req.body.additionalChargeConfirmed !== true) {
             throw Object.assign(new Error('Esta cita ya tiene cobros registrados. Confirma que deseas registrar un cobro adicional.'), {
