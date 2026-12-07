@@ -23,17 +23,17 @@ const hace30Dias = () => {
 };
 
 export default function CashClosing() {
-  const { role, user } = useAuth();
+  const { role, user, activeClinic } = useAuth();
+  const viewer = `${user?._id || ''}|${activeClinic?._id || ''}|${role || ''}|${!!user?.isSuperAdmin}`;
+  const [branches, setBranches] = useState({ clinics: [], canSeeAll: false });
   // Marketing revisa todas las cajas sin operar ninguna: no tiene caja propia.
   const soloLectura = role === 'marketing' && !user?.isSuperAdmin;
-  const canCloseOthers = !!user?.isSuperAdmin || ['admin', 'contabilidad', 'asistente_contable'].includes(role);
-  const [otherOpen, setOtherOpen] = useState([]);
+  const canCloseOthers = branches.canCloseOthers ?? (!!user?.isSuperAdmin || ['admin', 'contabilidad', 'asistente_contable'].includes(role));
   const [closeTarget, setCloseTarget] = useState(null);
   const [closeLive, setCloseLive] = useState(null);
 
   const [session, setSession] = useState({ open: null, live: null });
   // Filtros del historial. Admin y super admin pueden ver las cajas de todas las sucursales.
-  const [branches, setBranches] = useState({ clinics: [], canSeeAll: false });
   const [filters, setFilters] = useState({ clinic: 'all', startDate: hace30Dias(), endDate: ymdLocal(new Date()) });
   const [openModal, setOpenModal] = useState(false);
   const [closeModal, setCloseModal] = useState(false);
@@ -46,42 +46,49 @@ export default function CashClosing() {
   const [movForm, setMovForm] = useState(MOV_EMPTY);
   const [accounts, setAccounts] = useState([]);
 
-  const { items: list, pagination, loading, loadMore, reload: reloadHistory } = useProgressiveList('/cash-closings', filters);
-  const loadSession = async () => {
+  const { items: list, pagination, loading, loadMore, reload: reloadHistory } = useProgressiveList('/cash-closings', filters, { refreshKey: viewer });
+  const { items: otherOpen, pagination: openPagination, loading: loadingOpen, loadMore: loadMoreOpen, reload: reloadOpen } = useProgressiveList('/cash-closings', { clinic: 'all', status: 'ABIERTA' }, { enabled: canCloseOthers, refreshKey: viewer });
+  const loadSession = async (signal) => {
     try {
-      const [s, others] = await Promise.all([
-        soloLectura ? { data: null } : api.get('/cash-closings/current'),
-        canCloseOthers ? api.get('/cash-closings', { params: { clinic: 'all', status: 'ABIERTA' } }) : { data: [] },
-      ]);
-      setOtherOpen(others.data || []);
+      const s = soloLectura ? { data: null } : await api.get('/cash-closings/current', { signal });
+      if (signal?.aborted) return;
       setSession(s.data || { open: null, live: null });
       if (s.data?.open) {
         // Movimientos y las ventas/facturas que este usuario hizo en esta apertura de caja.
         const [m, d] = await Promise.all([
-          api.get('/cash-closings/movements'),
-          api.get(`/cash-closings/${s.data.open._id}/detail`).catch(() => null),
+          api.get('/cash-closings/movements', { signal }),
+          api.get(`/cash-closings/${s.data.open._id}/detail`, { signal }).catch(() => null),
         ]);
+        if (signal?.aborted) return;
         setMovements(m.data || []);
         setSesionVentas(d?.data?.sales || []);
       } else {
         setMovements([]);
         setSesionVentas([]);
       }
-    } catch (e) { toast.error(e.response?.data?.message || 'Error'); }
+    } catch (e) { if (!signal?.aborted) toast.error(e.response?.data?.message || 'Error'); }
   };
-  const load = () => { reloadHistory(); loadSession(); };
+  const load = () => { reloadHistory(); reloadOpen(); loadSession(); };
   // Session balances do not depend on the history's date filters.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { loadSession(); }, [soloLectura, canCloseOthers]);
   useEffect(() => {
-    api.get('/cash-closings/branches')
-      .then((r) => setBranches(r.data || { clinics: [], canSeeAll: false }))
+    const controller = new AbortController();
+    setSession({ open: null, live: null }); setMovements([]); setSesionVentas([]);
+    loadSession(controller.signal);
+    return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [soloLectura, viewer]);
+  useEffect(() => {
+    const controller = new AbortController();
+    setBranches({ clinics: [], canSeeAll: false });
+    api.get('/cash-closings/branches', { signal: controller.signal })
+      .then((r) => { if (!controller.signal.aborted) setBranches(r.data || { clinics: [], canSeeAll: false }); })
       .catch(() => {});
-    if (soloLectura) return;
-    api.get('/chart-of-accounts')
-      .then((r) => setAccounts(r.data || []))
+    setAccounts([]);
+    if (!soloLectura) api.get('/chart-of-accounts', { signal: controller.signal })
+      .then((r) => { if (!controller.signal.aborted) setAccounts(r.data || []); })
       .catch(() => {});
-  }, [soloLectura]);
+    return () => controller.abort();
+  }, [soloLectura, viewer]);
 
   const addMovement = async (e) => {
     e.preventDefault();
@@ -108,7 +115,8 @@ export default function CashClosing() {
   const sinPuntoHabilitado = !!session.sinPuntoHabilitado;
   const sinPunto = (!!session.usaPuntos && !miPunto) || sinPuntoHabilitado;
   const serie = (p) => (p ? `${p.establecimiento}-${p.codigo}${p.nombre ? ` · ${p.nombre}` : ''}` : '');
-  const historial = list.filter((c) => !(open && c._id === open._id) && (c.status !== 'ABIERTA' || c.puntoEmision));
+  const historial = list.filter((c) => c._id !== open?._id);
+  const otrasAbiertas = otherOpen.filter((c) => c._id !== open?._id);
   const conSucursal = branches.canSeeAll && branches.clinics.length > 1;
   const closeExpected = closeLive?.expectedCash || 0;
   const closeDiff = (+closeForm.countedCash || 0) - closeExpected;
@@ -184,10 +192,11 @@ export default function CashClosing() {
         )
       )}
 
-      {canCloseOthers && otherOpen.filter((c) => c.puntoEmision && c._id !== open?._id).length > 0 && <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2">
+      {canCloseOthers && otrasAbiertas.length > 0 && <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2">
         <h2 className="font-semibold text-slate-800">Cajas abiertas de otros usuarios</h2>
         <p className="text-xs text-slate-500">Se muestran todas las cajas abiertas de la empresa, independientemente del filtro de fechas. El cierre quedará registrado a tu nombre.</p>
-        {otherOpen.filter((c) => c.puntoEmision && c._id !== open?._id).map((c) => <div key={c._id} className="flex justify-between items-center gap-3 border-t border-slate-100 py-2 text-sm"><div><b>{c.openedBy?.name}</b> · {serie(c.puntoEmision)}<p className="text-xs text-slate-500">{c.clinic?.name} · Abierta desde {fmtDate(c.openedAt)}</p></div><button type="button" disabled={busy} onClick={() => prepareClose(c)} className="px-3 py-2 rounded-lg bg-rose-600 text-white cursor-pointer disabled:opacity-50">Revisar y cerrar</button></div>)}
+        {otrasAbiertas.map((c) => <div key={c._id} className="flex justify-between items-center gap-3 border-t border-slate-100 py-2 text-sm"><div><b>{c.openedBy?.name}</b> · {serie(c.puntoEmision) || 'Sin punto de emisión'}<p className="text-xs text-slate-500">{c.clinic?.name} · Abierta desde {fmtDate(c.openedAt)}</p></div><button type="button" disabled={busy} onClick={() => prepareClose(c)} className="px-3 py-2 rounded-lg bg-rose-600 text-white cursor-pointer disabled:opacity-50">Revisar y cerrar</button></div>)}
+        <LoadMore pagination={openPagination} loading={loadingOpen} onLoadMore={loadMoreOpen} count={otherOpen.length} />
       </div>}
       {/* Estado de la caja actual */}
       {open ? (
@@ -273,7 +282,9 @@ export default function CashClosing() {
         </div>
       ) : !soloLectura && (
         <div className="bg-white rounded-2xl shadow-md shadow-slate-200/60 border border-slate-200 p-6 text-center text-slate-400 text-sm">
-          No hay una caja abierta. Abre la caja para empezar a registrar ventas del turno.
+          {canCloseOthers
+            ? 'No tienes una caja propia abierta. Puedes revisar y cerrar las cajas de otros usuarios desde la lista de cajas abiertas.'
+            : 'No hay una caja abierta. Abre la caja para empezar a registrar ventas del turno.'}
         </div>
       )}
 
@@ -293,6 +304,7 @@ export default function CashClosing() {
         <label className="text-xs text-slate-500 block">Hasta
           <DateInput value={filters.endDate} onChange={(e) => setFilters({ ...filters, endDate: e.target.value })} className="mt-1" />
         </label>
+        <button type="button" onClick={() => setFilters({ ...filters, startDate: '', endDate: '' })} disabled={!filters.startDate && !filters.endDate} className="text-sm text-emerald-700 bg-transparent border-none cursor-pointer disabled:text-slate-400 disabled:cursor-default">Ver todo el historial</button>
         <span className="text-xs text-slate-400 ml-auto">{historial.length} caja{historial.length === 1 ? '' : 's'}</span>
       </div>
       <div className="bg-white rounded-2xl shadow-md shadow-slate-200/60 overflow-x-auto">
@@ -316,7 +328,7 @@ export default function CashClosing() {
                 <td className="px-3 py-2 text-xs font-mono">{c.puntoEmision ? `${c.puntoEmision.establecimiento}-${c.puntoEmision.codigo}` : '—'}</td>
                 <td className="px-3 py-2 text-xs">{c.openedBy?.name || c.closedBy?.name || '—'}</td>
                 <td className="px-3 py-2 text-center"><span className={`px-2 py-0.5 rounded-full text-[11px] ${c.status === 'CERRADO' ? 'bg-emerald-100 text-emerald-700' : c.status === 'ABIERTA' ? 'bg-sky-100 text-sky-700' : 'bg-rose-100 text-rose-700'}`}>{c.status}</span></td>
-                <td className="px-3 py-2 text-right"><button onClick={() => window.open(`/cash-register/${c._id}`, '_blank')} title="Ver detalle en una pestaña nueva" className="text-slate-500 bg-transparent border-none cursor-pointer hover:text-emerald-700"><HiOutlineEye className="w-5 h-5" /></button></td>
+                <td className="px-3 py-2 text-right"><div className="flex items-center justify-end gap-2"><button onClick={() => window.open(`/cash-register/${c._id}`, '_blank')} title="Ver detalle en una pestaña nueva" className="text-slate-500 bg-transparent border-none cursor-pointer hover:text-emerald-700"><HiOutlineEye className="w-5 h-5" /></button>{c.status === 'ABIERTA' && (canCloseOthers || c.openedBy?._id === user?._id) && <button type="button" disabled={busy} onClick={() => prepareClose(c)} className="text-xs text-rose-700 bg-transparent border-none cursor-pointer disabled:opacity-50 whitespace-nowrap">Revisar y cerrar</button>}</div></td>
               </tr>
             ))}
             {!historial.length && <tr><td colSpan={conSucursal ? 11 : 10} className="px-3 py-8 text-center text-slate-400">Sin cierres en el período</td></tr>}

@@ -4,7 +4,7 @@ import api from '../api/axios';
 
 // Solo guarda datos de la pantalla actual. Cambiar filtros cancela la consulta
 // anterior y comienza por el primer bloque; no mezcla resultados de búsquedas.
-export default function useProgressiveList(url, params = {}, { enabled = true, limit = 40 } = {}) {
+export default function useProgressiveList(url, params = {}, { enabled = true, limit = 40, refreshKey = '' } = {}) {
   const [items, setItems] = useState([]);
   const [pagination, setPagination] = useState(null);
   const [stats, setStats] = useState(null);
@@ -32,7 +32,7 @@ export default function useProgressiveList(url, params = {}, { enabled = true, l
       if (!controller.signal.aborted) setLoading(false);
     }
   }, [url, key, enabled, limit]);
-  useEffect(() => { request(); return () => current.current?.abort(); }, [request]);
+  useEffect(() => { request(); return () => current.current?.abort(); }, [request, refreshKey]);
   const reload = useCallback(() => request(1), [request]);
   const loadMore = () => { if (!loading && pagination?.page < pagination?.pages) request(pagination.page + 1); };
   return { items, setItems, pagination, stats, loading, reload, loadMore };

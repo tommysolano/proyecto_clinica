@@ -61,7 +61,7 @@ exports.sessionStatus = async (req, res) => {
 exports.closingSummary = async (req, res) => {
   try {
     const closing = await CashClosing.findOne({ _id: req.params.id, clinic: { $in: await sucursalesEmpresa(req.clinicId) }, status: 'ABIERTA' }).populate('openedBy', 'name').populate('puntoEmision', PUNTO_FIELDS);
-    if (!closing || (!closing.puntoEmision && String(closing.clinic) !== String(req.clinicId))) return res.status(404).json({ message: 'Caja abierta no encontrada' });
+    if (!closing || (!puedeCerrarOtra(req) && !closing.puntoEmision && String(closing.clinic) !== String(req.clinicId))) return res.status(404).json({ message: 'Caja abierta no encontrada' });
     if (String(closing.openedBy?._id) !== String(req.user._id) && !puedeCerrarOtra(req)) return res.status(403).json({ message: 'Solo puedes cerrar tu propia caja' });
     res.json({ open: closing, live: await resumenSesion(closing, new Date()) });
   } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
@@ -295,7 +295,7 @@ exports.branches = async (req, res) => {
     const Clinic = require('../models/Clinic');
     const ids = await clinicasVisibles(req);
     const clinics = await Clinic.find({ _id: { $in: ids } }).select('name').sort({ name: 1 }).lean();
-    res.json({ clinics, current: String(req.clinicId), canSeeAll: veTodo(req) });
+    res.json({ clinics, current: String(req.clinicId), canSeeAll: veTodo(req), canCloseOthers: puedeCerrarOtra(req) });
   } catch (e) { res.status(500).json({ message: e.message }); }
 };
 
@@ -303,7 +303,7 @@ exports.list = async (req, res) => {
   try {
     // ?clinic=all → todas las sucursales visibles; ?clinic=<id> → esa (si es visible).
     const visibles = await clinicasVisibles(req);
-    let clinics = [String(req.clinicId)];
+    let clinics = veTodo(req) ? visibles : [String(req.clinicId)];
     if (req.query.clinic === 'all') clinics = visibles;
     else if (req.query.clinic && visibles.includes(String(req.query.clinic))) clinics = [String(req.query.clinic)];
     const filter = { clinic: { $in: clinics } };
@@ -654,9 +654,9 @@ exports.close = async (req, res) => {
   try {
     {
       const closingId = await runInTransaction(async (session) => {
-        // La caja de un punto se cierra desde cualquier sucursal de la empresa.
+        // El cierre delegado abarca todas las sucursales de la empresa.
         const closing = await CashClosing.findOne({ _id: req.params.id, clinic: { $in: await sucursalesEmpresa(req.clinicId) }, status: 'ABIERTA' }).session(session);
-        if (closing && !closing.puntoEmision && String(closing.clinic) !== String(req.clinicId)) {
+        if (closing && !puedeCerrarOtra(req) && !closing.puntoEmision && String(closing.clinic) !== String(req.clinicId)) {
           throw Object.assign(new Error('Caja abierta no encontrada'), { status: 404 });
         }
         if (!closing) throw Object.assign(new Error('Caja abierta no encontrada'), { status: 404 });

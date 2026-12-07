@@ -57,3 +57,15 @@ Validación local de esta revisión:
 - Compilación correcta, sin advertencias de selectores CSS ni incompatibilidad
   del minificador. Quedan avisos informativos del tiempo que tarda Terser.
 - Se comprobaron en un navegador los colores al pasar el cursor en los tres temas.
+
+Caja (Apertura/Cierre):
+- Director general, super admin, contabilidad y asistente contable consultan el
+  mismo historial de cajas de la empresa y pueden cerrar cajas ajenas.
+- Se muestran también las cajas abiertas antiguas sin punto de emisión. Se pueden
+  revisar y cerrar desde otra sucursal de la misma empresa, conservando al dueño
+  original y registrando al usuario que efectúa el cierre.
+- Las cajas abiertas cargan por páginas, sin recortarse a un máximo silencioso.
+- Se añadió Revisar y cerrar al historial y Ver todo el historial para quitar fechas.
+- La pantalla actualiza permisos, cajas y saldos al cambiar de usuario o sucursal.
+- Validación: 47 pruebas aprobadas, revisión de código y compilación correctas;
+  flujo comprobado en navegador con los cuatro perfiles y datos simulados.
