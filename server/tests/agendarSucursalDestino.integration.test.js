@@ -161,7 +161,7 @@ test('«pagó todo» desde el chat deja pagado el valor de la cita', async () =>
   assert.equal(cita.advanceAmount, 60, 'al llegar no hay que cobrarle nada');
 });
 
-test('marketing conserva el permiso de registrar valor; sin forma de pago el anticipo queda por verificar', async () => {
+test('marketing conserva el valor informativo sin generar anticipos para caja', async () => {
   const { matriz, userId, conv, servicio } = await seed();
 
   const req = H.mockReq(matriz, userId, {
@@ -175,10 +175,10 @@ test('marketing conserva el permiso de registrar valor; sin forma de pago el ant
   assert.equal(cita.advancePayment, 'total');
   assert.equal(cita.advanceAmount, 90);
   assert.equal(await require('../models/Payment').countDocuments(), 0);
-  assert.equal((await require('../services/appointmentAdvances').pending(matriz, cita.patient)).length, 1);
+  assert.deepEqual(await require('../services/appointmentAdvances').pending(matriz, cita.patient), []);
 });
 
-test('call center declara el pago desde el chat y queda pendiente de confirmar aunque indique su forma de pago', async () => {
+test('call center declara el pago desde el chat sin saldo a favor ni cola de verificación', async () => {
   const { matriz, userId, conv, servicio, patient } = await seed();
   const req = H.mockReq(matriz, userId, {
     appointments: [{ date: manana(), startTime: '09:00', serviceItem: String(servicio._id), agreedValue: 90, advancePayment: 'prepagado', advanceMethod: 'efectivo' }],
@@ -188,7 +188,7 @@ test('call center declara el pago desde el chat y queda pendiente de confirmar a
   const appointment = await Appointment.findOne();
   assert.equal(appointment.advancePaymentRef, null);
   assert.ok(appointment.advanceReportedAt);
-  assert.equal(appointment.advanceNeedsReview, true);
+  assert.equal(appointment.advanceNeedsReview, false);
   assert.equal(await require('../utils/saldoAFavor').saldoDisponible(matriz, patient._id), 0);
   assert.equal(await require('../models/Payment').countDocuments(), 0);
 });

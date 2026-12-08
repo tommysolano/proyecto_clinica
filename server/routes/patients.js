@@ -63,9 +63,6 @@ router.get('/:id', requireRole('admin', 'cajero', 'doctor', 'call_center', 'enfe
 router.get('/:id/purchases', requireRole('admin', 'contabilidad'), getPatientPurchases);
 // Saldo a favor del paciente (anticipos): lo ve quien cobra y contabilidad.
 router.get('/:id/saldo-a-favor', requireRole('admin', 'cajero', 'contabilidad', 'call_center', 'marketing'), getSaldoAFavor);
-const advanceReview = require('../controllers/appointmentAdvanceReviewController');
-router.get('/:id/appointment-advances/:appointmentId/chat', requireRole('admin', 'cajero', 'contabilidad', 'call_center', 'marketing'), advanceReview.chat);
-router.post('/:id/appointment-advances/:appointmentId/confirm', requireRole('admin', 'cajero', 'contabilidad'), advanceReview.confirm);
 // Facturas y sesiones prepagadas del paciente en toda la empresa (pestaña Facturas).
 router.get('/:id/facturas', requireRole('admin', 'cajero', 'contabilidad'), getPatientInvoices);
 router.get('/:id/prepaid', requireRole('admin', 'cajero', 'contabilidad'), getPatientPrepaid);

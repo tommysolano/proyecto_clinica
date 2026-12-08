@@ -8,7 +8,6 @@ import { useAuth } from '../context/AuthContext';
 import { useSocketEvent } from '../context/SocketContext';
 import { fmtDate, fmtDateTime, nowEcHHMM, todayEc } from '../utils/date';
 import TagEditor from '../components/TagEditor';
-import PendingAppointmentAdvances from '../components/PendingAppointmentAdvances';
 import NumericInput from '../components/NumericInput';
 import CareApplicationEditor from '../components/CareApplicationEditor';
 import CareApplicationHistory from '../components/CareApplicationHistory';
@@ -5388,7 +5387,7 @@ function SaldoAFavorChip({ patientId }) {
     window.addEventListener('focus', refresh);
     return () => { vivo = false; window.removeEventListener('focus', refresh); };
   }, [patientId]);
-  if (!datos || (!(datos.saldo > 0.005) && !(datos.movimientos || []).length && !datos.pendingAdvances?.length)) return null;
+  if (!datos || (!(datos.saldo > 0.005) && !(datos.movimientos || []).length)) return null;
   return (
     <>
       <button
@@ -5399,10 +5398,8 @@ function SaldoAFavorChip({ patientId }) {
         }`}
       >
         Saldo a favor: ${Number(datos.saldo || 0).toFixed(2)}
-        {datos.pendingAdvances?.length > 0 && <span> · {datos.pendingAdvances.length} anticipos por verificar</span>}
       </button>
       <Modal isOpen={abierto} onClose={() => setAbierto(false)} title="Saldo a favor del paciente" size="md">
-        <PendingAppointmentAdvances items={datos.pendingAdvances} patientId={patientId} />
         <p className="m-0 mb-3 text-sm text-slate-700">
           Disponible: <b>${Number(datos.saldo || 0).toFixed(2)}</b>. Se usa al cobrar con la forma de pago «Saldo a favor».
         </p>

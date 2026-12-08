@@ -18,6 +18,12 @@ const fromCrm = (apt, req) => apt.advanceNeedsReview || apt.conversation
   || ['call_center', 'marketing'].includes(apt.createdByRole) || ['call_center', 'marketing'].includes(req.role);
 
 async function sync(apt, req, session, { legacy = false, confirmed = false } = {}) {
+  // Lo declarado por el CRM es información de agenda, no una entrada de caja.
+  // Los cobros ya aplicados se conservan, pero no se crean ni corrigen desde aquí.
+  if (fromCrm(apt, req)) {
+    apt.advanceNeedsReview = false;
+    return;
+  }
   const amount = apt.advancePayment && !apt.isCanje && !apt.isCortesia ? credit.r2(apt.advanceAmount) : 0;
   const method = methodOf(apt.advanceMethod);
   const previous = await Payment.findOne({ appointment: apt._id, status: 'REGISTRADO' }).session(session);
@@ -133,13 +139,9 @@ async function updateAppointment(filter, update, req) {
   return saved;
 }
 
-async function pending(clinicId, patientId) {
-  const clinics = await credit.sucursalesDelSaldo(clinicId);
-  const appointments = await Appointment.find({ clinic: { $in: clinics }, patient: patientId, advanceAmount: { $gt: 0 }, advancePayment: { $in: ['abono', 'total', 'prepagado'] }, advancePaymentRef: null,
-    $or: [{ advanceReportedAt: { $gte: REVIEW_START } }, { advanceReportedAt: null, createdAt: { $gte: REVIEW_START } }],
-  }).select('date createdAt advanceReportedAt serviceName advanceAmount advanceMethod chargeRegisteredByName clinic conversation').lean();
-  const billed = new Set((await Sale.find({ appointment: { $in: appointments.map((a) => a._id) }, status: 'completada' }).select('appointment').lean()).map((v) => id(v.appointment)));
-  return appointments.filter((a) => !billed.has(id(a))).map((a) => ({ ...a, verificationRequired: true }));
+async function pending() {
+  // Compatibilidad para clientes anteriores: la cola de revisión fue retirada.
+  return [];
 }
 
 module.exports = { createAppointment, saveAppointment, updateAppointment, pending, requiresReview, REVIEW_START };
