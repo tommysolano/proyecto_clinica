@@ -41,9 +41,10 @@ const puntoEmisionSchema = new mongoose.Schema(
     ambiente: { type: String, enum: ['1', '2'], default: undefined },
     /**
      * BODEGA DEL PUNTO (nov-2026): la bodega que atiende esta caja (p. ej. la de Laboratorio).
-     * El usuario del punto puede SOLICITAR traslados de ítems hacia ella; un administrador
+     * Las ventas de esta caja usan automáticamente esta bodega. El usuario del punto
+     * puede SOLICITAR traslados de ítems hacia ella; un administrador
      * decide desde qué bodega salen y lo ejecuta (models/TransferRequest). Varios puntos pueden
-     * compartir bodega. Vacío = el punto no pide traslados.
+     * compartir bodega. Sin bodega se pueden cobrar servicios, pero no vender productos.
      */
     bodega: { type: mongoose.Schema.Types.ObjectId, ref: 'Warehouse', default: null },
   },

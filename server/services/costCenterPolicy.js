@@ -37,13 +37,21 @@ const etiqueta = (cc) => (cc ? `${cc.code} - ${cc.name}` : '(sin centro)');
  * Resolutor con caché: una compra de 20 líneas no consulta la misma bodega 20 veces.
  * Se crea uno por operación (create/update/authorize/venta) y se descarta.
  */
-function createResolver({ clinicId, activeClinicId = clinicId, session = null, allowCompanyCenters = false } = {}) {
+function createResolver({ clinicId, activeClinicId = clinicId, session = null, allowCompanyCenters = false, assignedWarehouse = null } = {}) {
   const bodegas = new Map();
   const centros = new Map();
   let sharedCenterPromise;
   let activeClinicPromise;
   let companyClinicIdsPromise;
   const importedOwnerCache = new Map();
+
+  // Solo una bodega resuelta por el servidor desde el punto de emisión puede
+  // usarse desde otra sucursal de la misma empresa. El body no concede acceso.
+  async function pointWarehouse() {
+    if (!assignedWarehouse) return null;
+    const ids = await require('./companyCostCenters').companyClinicIds(clinicId, session);
+    return withSession(Warehouse.findOne({ _id: idOf(assignedWarehouse), clinic: { $in: ids } }), session);
+  }
 
   async function activeClinic() {
     if (!activeClinicPromise) activeClinicPromise = Promise.resolve(withSession(Clinic.findById(activeClinicId)
@@ -90,6 +98,7 @@ function createResolver({ clinicId, activeClinicId = clinicId, session = null, a
     if (!key) return null;
     if (bodegas.has(key)) return bodegas.get(key);
     let wh = await withSession(Warehouse.findOne({ _id: key, clinic: clinicId }), session);
+    if (!wh && key === idOf(assignedWarehouse)) wh = await pointWarehouse();
     if (!wh) {
       const shared = await sharedCenter();
       if (shared) wh = await withSession(Warehouse.findOne({ _id: key, clinic: shared.clinic,
@@ -129,6 +138,13 @@ function createResolver({ clinicId, activeClinicId = clinicId, session = null, a
       return cc;
     }
     let cc = await withSession(CostCenter.findOne({ _id: key, clinic: clinicId }), session);
+    if (!cc && assignedWarehouse) {
+      const wh = await pointWarehouse();
+      if (wh && idOf(wh.costCenter) === key) {
+        const ids = await require('./companyCostCenters').companyClinicIds(clinicId, session);
+        cc = await withSession(CostCenter.findOne({ _id: key, clinic: { $in: ids } }), session);
+      }
+    }
     if (!cc && idOf((await sharedCenter())?._id) === key) cc = await sharedCenter();
     if (!cc) {
       const candidate = await withSession(CostCenter.findById(key), session);

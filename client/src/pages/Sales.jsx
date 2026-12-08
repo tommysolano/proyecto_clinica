@@ -441,7 +441,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
   const [staff, setStaff] = useState([]);
 
   useEffect(() => {
-    if (!modalOpen || !canCreate) return undefined;
+    if (!modalOpen || !canCreate || miPunto.punto) return undefined;
     const controller = new AbortController();
     api.get('/patients/balances/warehouses', { signal: controller.signal }).then(({ data }) => {
       if (controller.signal.aborted) return;
@@ -449,7 +449,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
       if (data.length === 1) setForm((f) => ({ ...f, warehouse: f.warehouse || data[0]._id }));
     }).catch(() => { if (!controller.signal.aborted) setWarehouseError('No se pudieron consultar las bodegas. Vuelve a abrir el formulario para reintentar.'); });
     return () => controller.abort();
-  }, [modalOpen, canCreate, activeClinic?._id]);
+  }, [modalOpen, canCreate, activeClinic?._id, miPunto.punto]);
 
   // Autocompletado del cliente por cédula/RUC desde el SRI (nombre + dirección).
   const cedulaLookup = useSriLookup(form.clientCedula, {
@@ -1605,7 +1605,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
         ...paymentPayload,
         recommendedBy: form.recommendedBy && form.recommendedBy !== RECOMENDADO_NO_APLICA ? form.recommendedBy : null,
         recommendedByNoAplica: form.recommendedBy === RECOMENDADO_NO_APLICA,
-        warehouse: form.warehouse || null,
+        warehouse: miPunto.punto ? null : (form.warehouse || null),
         costCenter: form.costCenter || null,
         discountPreview: discountPreview.items.map((item) => item.discount),
         items: form.items.map((i) => ({
@@ -2196,7 +2196,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
                 )}
               </div>
               <div>
-                <div>
+                {!miPunto.punto && <div>
                   <label className="lbl">Bodega de salida</label>
                   <select className="input" value={form.warehouse || ''} onChange={(e) => setForm((f) => ({ ...f, warehouse: e.target.value, costCenter: '' }))}
                     required={!miPunto.punto?.bodega && form.items.some((it) => (!it.applicationMaterialIds?.length && !esServicioLinea(it) && !['en_clinica', 'aplicado'].includes(it.delivery))
@@ -2207,7 +2207,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
                   </select>
                   <p className="text-xs text-slate-500">Los productos entregados o utilizados salen de esta bodega. Los precancelados quedan a nombre del paciente sin apartar stock.</p>
                   {warehouseError && <p role="alert" className="text-xs text-red-700">{warehouseError}</p>}
-                </div>
+                </div>}
                 {/* OBLIGATORIO (nov-2026): se escoge quién recomendó o «No aplica». Nada viene
                     marcado: así queda registro explícito de cada venta para las comisiones. */}
                 <label className="lbl">{embebido ? 'Compra recomendada por *' : 'Recomendado por (comisión) *'}</label>

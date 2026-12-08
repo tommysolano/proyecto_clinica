@@ -22,6 +22,79 @@ const Invoice = require('../models/Invoice');
 const Sale = require('../models/Sale');
 const User = require('../models/User');
 const svc = require('../services/puntoEmision');
+const Warehouse = require('../models/Warehouse');
+const Clinic = require('../models/Clinic');
+const Company = require('../models/Company');
+const CostCenter = require('../models/CostCenter');
+const InventoryMovement = require('../models/InventoryMovement');
+
+test('la venta usa la bodega del punto en otra sucursal e ignora la selección del cliente', async () => {
+  const { clinicId, cajeroA } = await seed();
+  const company = await Company.create({ name: 'Empresa de prueba' });
+  await Clinic.create({ _id: clinicId, name: 'Central', company: company._id });
+  const branch = await Clinic.create({ name: 'Laboratorio', company: company._id });
+  const center = await CostCenter.create({ clinic: branch._id, code: 'LAB', name: 'Laboratorio' });
+  const warehouse = await Warehouse.create({ clinic: branch._id, code: 'LAB', name: 'Bodega laboratorio', costCenter: center._id });
+  const other = await Warehouse.create({ clinic: clinicId, code: 'OTRA', name: 'Bodega que no corresponde' });
+  require('../utils/companies').invalidateCompanyCache();
+  const point = await crear(clinicId, { codigo: '001', usuario: String(cajeroA._id), bodega: String(warehouse._id) });
+  assert.equal(point.statusCode, 201, JSON.stringify(point.payload));
+  const opened = await H.runController(cashClosing.open, H.mockReq(clinicId, cajeroA._id, { openingBalance: 0 }, { role: 'cajero' }));
+  assert.equal(opened.statusCode, 201, JSON.stringify(opened.payload));
+  const product = await H.makeProduct(clinicId, { stock: 0, salePrice: 10, taxCategory: 'IVA_0', taxRate: 0 });
+  const kardex = require('../utils/kardex');
+  for (const wh of [warehouse, other]) {
+    await kardex.receiveStock({ clinicId: wh.clinic, product: product._id, warehouse: wh._id,
+      quantity: 5, unitCost: 2, userId: cajeroA._id });
+  }
+  for (const manualWarehouse of [undefined, String(other._id), String(new mongoose.Types.ObjectId())]) {
+    const result = await H.runController(sale.createSale, H.mockReq(clinicId, cajeroA._id, {
+      warehouse: manualWarehouse,
+      items: [{ product: product._id, quantity: 1 }], payments: [{ method: 'efectivo', amount: 10 }],
+    }, { role: 'cajero' }));
+    assert.equal(result.statusCode, 201, JSON.stringify(result.payload));
+    const saved = await Sale.findById(result.payload._id);
+    assert.equal(String(saved.warehouse), String(warehouse._id));
+    assert.equal(String(saved.items[0].warehouse), String(warehouse._id));
+    assert.equal(String(saved.costCenter), String(center._id));
+    const movements = await InventoryMovement.find({ sourceRef: saved._id });
+    assert.ok(movements.length > 0);
+    assert.ok(movements.every(m => String(m.warehouse) === String(warehouse._id)));
+  }
+  assert.equal((await kardex.currentStock({ clinicId, product: product._id, warehouse: warehouse._id })).qty, 2);
+  assert.equal((await kardex.currentStock({ clinicId, product: product._id, warehouse: other._id })).qty, 5);
+});
+
+test('el punto sin bodega permite servicios y pide corregir configuración para productos', async () => {
+  const { clinicId, cajeroA } = await seed();
+  await crear(clinicId, { codigo: '001', usuario: String(cajeroA._id) });
+  await H.runController(cashClosing.open, H.mockReq(clinicId, cajeroA._id, { openingBalance: 0 }, { role: 'cajero' }));
+  const product = await H.makeProduct(clinicId, { salePrice: 10, taxCategory: 'IVA_0', taxRate: 0 });
+  const service = await H.makeProduct(clinicId, { category: 'servicio', unlimited: true, salePrice: 10, taxCategory: 'IVA_0', taxRate: 0 });
+  const sell = p => H.runController(sale.createSale, H.mockReq(clinicId, cajeroA._id, {
+    warehouse: String(new mongoose.Types.ObjectId()),
+    items: [{ product: p._id, quantity: 1 }], payments: [{ method: 'efectivo', amount: 10 }],
+  }, { role: 'cajero' }));
+  const blocked = await sell(product);
+  assert.equal(blocked.statusCode, 400);
+  assert.match(blocked.payload.message, /punto de emisión no tiene una bodega/);
+  const allowed = await sell(service);
+  assert.equal(allowed.statusCode, 201, JSON.stringify(allowed.payload));
+  assert.equal((await Sale.findById(allowed.payload._id)).warehouse, null);
+});
+
+test('la bodega asignada no permite acceder a otra empresa ni a bodegas inactivas', async () => {
+  const { clinicId } = await H.seedClinic();
+  const company = await Company.create({ name: 'Empresa A' });
+  const foreignCompany = await Company.create({ name: 'Empresa B' });
+  await Clinic.create({ _id: clinicId, name: 'Central', company: company._id });
+  const foreign = await Clinic.create({ name: 'Ajena', company: foreignCompany._id });
+  const foreignWh = await Warehouse.create({ clinic: foreign._id, code: 'B', name: 'Ajena' });
+  const inactive = await Warehouse.create({ clinic: clinicId, code: 'OFF', name: 'Inactiva', active: false });
+  const { createResolver } = require('../services/costCenterPolicy');
+  await assert.rejects(createResolver({ clinicId, assignedWarehouse: foreignWh._id }).resolve({ warehouse: foreignWh._id }), /no existe/);
+  await assert.rejects(createResolver({ clinicId, assignedWarehouse: inactive._id }).resolve({ warehouse: inactive._id }), /inactiva/);
+});
 
 test.before(async () => { await H.startDb(); });
 test.after(async () => { await H.stopDb(); });

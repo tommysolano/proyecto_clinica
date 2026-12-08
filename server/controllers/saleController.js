@@ -612,11 +612,18 @@ exports.createSale = async (req, res) => {
         // (misma regla que en compras: `services/costCenterPolicy`). Una venta de puro
         // servicio no lleva bodega: entonces no hay centro de bodega que proponer, y el que
         // el usuario elija a mano se respeta tal cual.
-        const resolver = createResolver({ clinicId: req.clinicId, session });
+        const resolver = createResolver({ clinicId: req.clinicId, session, assignedWarehouse: puntoVenta?.bodega });
         const branch = await Clinic.findById(req.clinicId).select('accountingCostCenter').session(session);
         const movesInventory = items.some((it, i) => !it.applicationMaterialIds?.length && !txIsUnlimited(txProductMap.get(String(it.product))) && lineDelivery[i] !== 'en_clinica')
           || linkedReq.some((lines) => lines.some((line) => line.source !== 'trajo'));
-        const saleWarehouse = req.body.warehouse || (movesInventory ? puntoVenta?.bodega : null) || null;
+        // Con punto de emisión, su bodega manda incluso si un cliente antiguo
+        // envía una selección manual. Sin punto se conserva el flujo anterior.
+        if (movesInventory && puntoVenta && !puntoVenta.bodega) {
+          throw Object.assign(new Error('El punto de emisión no tiene una bodega configurada. Asígnala en Configuración SRI → Puntos de emisión antes de vender productos.'), { status: 400 });
+        }
+        const saleWarehouse = puntoVenta
+          ? (movesInventory ? puntoVenta.bodega : null)
+          : (req.body.warehouse || null);
         const cc = await resolver.resolve({
           warehouse: saleWarehouse,
           costCenter: req.body.costCenter || (!saleWarehouse && branch?.accountingCostCenter) || null,

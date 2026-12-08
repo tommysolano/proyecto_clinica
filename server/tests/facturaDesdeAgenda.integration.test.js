@@ -32,7 +32,8 @@ async function seed() {
   });
   // Habilitado para facturar (canBill) = tiene punto de emisión y caja abierta (nov-2026:
   // sin punto no cobra). Así opera en producción quien cobra desde la agenda.
-  const puntoCajero = await PuntoEmision.create({ clinic: clinicId, establecimiento: '001', codigo: '009', usuario: cajero._id });
+  const puntoCajero = await PuntoEmision.create({ clinic: clinicId, establecimiento: '001', codigo: '009', usuario: cajero._id,
+    bodega: (await H.defaultWarehouse(clinicId))._id });
   await CashClosing.create({ clinic: clinicId, date: new Date(), openedAt: new Date(), openedBy: cajero._id, puntoEmision: puntoCajero._id, status: 'ABIERTA' });
   const patient = await Patient.create({
     clinic: clinicId, firstName: 'Ana', lastName: 'Pérez', cedula: '0102030405', email: 'ana@t.com', phone: '0991112233',
