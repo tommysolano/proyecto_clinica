@@ -1,3 +1,4 @@
+import { PodologiaExploracion, PodologiaExploracionSummary } from '../components/PodologiaExploracion';
 import { useEffect, useState, useMemo, memo, Fragment, useRef, lazy, Suspense } from 'react';
 import { useParams, useSearchParams, Link, useNavigate } from 'react-router-dom';
 import api from '../api/axios';
@@ -30,6 +31,7 @@ import {
 } from '../utils/roles';
 import {
   ANTECEDENTES_CATEGORIAS,
+  ANTECEDENTES_PERSONALES_CATEGORIAS,
   HABITOS_CATEGORIAS,
   REVISION_SISTEMAS,
   EXAMEN_REGIONAL,
@@ -1112,7 +1114,7 @@ function FichaTerapiaTab({ patientId }) {
           <p className="text-xs text-slate-400">Marque los que tenga y anote el detalle.</p>
         </div>
         <MspChecklist
-          catalog={ANTECEDENTES_CATEGORIAS}
+          catalog={ANTECEDENTES_PERSONALES_CATEGORIAS}
           value={ficha.patologicosPersonales}
           onChange={(v) => setFicha({ patologicosPersonales: v })}
           cols="md:grid-cols-3"
@@ -1851,10 +1853,10 @@ function FichaTab({ patientId }) {
           <p className="text-xs text-slate-400">Marque las presentes y descríbalas en el campo de abajo. Datos clínico-quirúrgicos, obstétricos y alérgicos relevantes.</p>
         </div>
         <MspChecklist
-          catalog={ANTECEDENTES_CATEGORIAS}
+          catalog={ANTECEDENTES_PERSONALES_CATEGORIAS}
           value={record.patologicosPersonales}
           onChange={(v) => update('patologicosPersonales', v)}
-          showDetail={false}
+          showDetail={true}
         />
         <Field label="Datos relevantes (clínico-quirúrgicos, obstétricos, alérgicos)">
           <textarea
@@ -2569,16 +2571,18 @@ function SueroResumen({ item, className = '' }) {
 function SeguimientosTab({ patientId, appointmentId, comoTerapeuta = false, cita = null, onCitaCambio }) {
   const navigate = useNavigate();
   const { hasRole, user } = useAuth();
-  const isOptica = hasRole('optica');
+  const [especialidadVista, setEspecialidadVista] = useState('');
+  const esEspecialidad = (rol) => user?.isSuperAdmin ? especialidadVista === rol : hasRole(rol);
+  const isOptica = esEspecialidad('optica');
   // Cada especialidad ve SOLO su sección. `hasRole` expande hacia 'doctor', no
   // entre especialidades, así que un podólogo no ve la ficha de ginecología.
-  const isGineco = hasRole('ginecologia');
-  const isPodo = hasRole('podologia');
-  const isOdonto = hasRole('odontologia');
+  const isGineco = esEspecialidad('ginecologia');
+  const isPodo = esEspecialidad('podologia');
+  const isOdonto = esEspecialidad('odontologia');
   // ODONTOLOGÍA NEUROFOCAL: ficha PROPIA, no comparte secciones con el odontólogo.
-  const isOdontoNeuro = hasRole('odontologia_neurofocal');
-  const isCosme = hasRole('cosmetologia');
-  const isCardio = hasRole('cardiologia');
+  const isOdontoNeuro = esEspecialidad('odontologia_neurofocal');
+  const isCosme = esEspecialidad('cosmetologia');
+  const isCardio = esEspecialidad('cardiologia');
   /**
    * TERAPEUTA: su hoja no es la MSP.
    *
@@ -2592,7 +2596,7 @@ function SeguimientosTab({ patientId, appointmentId, comoTerapeuta = false, cita
    * guardar, `comoTerapeuta` viaja al servidor para que el seguimiento quede
    * sellado y reservado (sep-2026).
    */
-  const isTerapeuta = hasRole('terapeuta') || comoTerapeuta;
+  const isTerapeuta = esEspecialidad('terapeuta') || (!user?.isSuperAdmin && comoTerapeuta);
   // Cómo se llaman la receta y las recomendaciones en ESTA consulta.
   const etiquetasReceta = recetaEtiquetas(isTerapeuta);
   const isAdmin = hasRole('admin') || user?.isSuperAdmin;
@@ -2641,7 +2645,7 @@ function SeguimientosTab({ patientId, appointmentId, comoTerapeuta = false, cita
    * consultas, recetas, diagnósticos— y no tiene formulario ninguno.
    */
   const soloLectura = useSoloLeeHistoria();
-  const puedeEscribir = !esEnfermero && !soloLectura;
+  const puedeEscribir = !esEnfermero && !soloLectura && (!user?.isSuperAdmin || !!especialidadVista);
   /**
    * ENFERMERÍA VE LA RECETA, NO LA CONSULTA ENTERA (sep-2026, a petición suya).
    *
@@ -2744,6 +2748,7 @@ function SeguimientosTab({ patientId, appointmentId, comoTerapeuta = false, cita
     controlPrenatal: { scoreMama: null, bebePosicion: '', actividadCardiaca: '' },
   });
   const emptyPodologia = () => ({
+    exploracion: [], complementarios: [], lesiones: [], tratamientoEvolucion: '',
     hallazgosGenerales: {
       piel: '', unas: '', hidratacion: '', temperatura: '', coloracion: '',
       edema: null, // null = sin dato, true = sí, false = no
@@ -2868,10 +2873,10 @@ function SeguimientosTab({ patientId, appointmentId, comoTerapeuta = false, cita
    * Lo único que NO cabe son los archivos todavía sin subir: un File del
    * navegador no se puede guardar. Se vuelven a escoger, y el aviso lo dice.
    */
-  const draftKey = `seguimiento-borrador:${patientId}:${appointmentId || 'sin-cita'}`;
-  const leerBorrador = () => {
+  const draftKey = `seguimiento-borrador:${patientId}:${appointmentId || 'sin-cita'}${user?.isSuperAdmin ? ':' + especialidadVista : ''}`;
+  const leerBorrador = (key = draftKey) => {
     try {
-      const crudo = localStorage.getItem(draftKey);
+      const crudo = localStorage.getItem(key);
       if (!crudo) return null;
       const { at, form: guardado, editandoId: corrigiendo } = JSON.parse(crudo) || {};
       if (!guardado || !at || Date.now() - at > BORRADOR_TTL_MS) {
@@ -3290,6 +3295,7 @@ function SeguimientosTab({ patientId, appointmentId, comoTerapeuta = false, cita
         .map((item) => { const clean = { ...item }; delete clean._entryMode; return clean; });
       const payload = {
         ...form,
+        ...(user?.isSuperAdmin ? { especialidadVista } : {}),
         recetaItems: conNombre(form.recetaItems),
         derivacionItems: conNombre(form.derivacionItems),
         vitalSigns,
@@ -3619,6 +3625,17 @@ function SeguimientosTab({ patientId, appointmentId, comoTerapeuta = false, cita
 
   return (
     <div className="space-y-4 sm:space-y-6">
+      {user?.isSuperAdmin && <label className="block rounded-xl border border-slate-200 bg-white p-4 text-sm font-medium">Revisar seguimientos como
+        <select className="input mt-2" value={especialidadVista} onChange={e => {
+          if ((formTieneAlgo(form, emptyForm()) || pendingFiles.length > 0) && !confirm('¿Descartar el formulario actual y cambiar de especialidad?')) return;
+          borrarBorrador();
+          const next = leerBorrador(`seguimiento-borrador:${patientId}:${appointmentId || 'sin-cita'}:${e.target.value}`);
+          setEspecialidadVista(e.target.value); setForm(next?.form || emptyForm()); setEditandoId(next?.editandoId || null); setPendingFiles([]); setBorradorRecuperado(!!next);
+        }}>
+          <option value="">Solo historial de seguimientos</option>
+          {Object.entries({ doctor: 'Medicina general', optica: 'Óptica', terapeuta: 'Terapeuta', podologia: 'Podología', cardiologia: 'Cardiología', ginecologia: 'Ginecología', odontologia: 'Odontología', odontologia_neurofocal: 'Odontología neurofocal', cosmetologia: 'Cosmetología' }).map(([key,label]) => <option key={key} value={key}>{label}</option>)}
+        </select>
+      </label>}
       {/* HISTORIA CLÍNICA COMPLETA en el formulario oficial del MSP. La hoja 002
           es UNA consulta; la 005 es el registro secuencial de todas, que es lo
           que se pide cuando alguien dice «imprímeme la historia del paciente».
@@ -6984,6 +7001,9 @@ function PodologiaSection({ value, onChange }) {
   return (
     <div className="md:col-span-3 space-y-3">
       <label className="text-sm font-medium text-slate-700 block">Ficha podológica</label>
+      <Collapsible title="Exploración física por pie, estudios y mapa de lesiones" hint="historia clínica podológica">
+        <PodologiaExploracion value={p} onChange={onChange} />
+      </Collapsible>
 
       <Collapsible title="Hallazgos generales" hint="piel, uñas, hidratación, temperatura…">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
@@ -7054,10 +7074,12 @@ function PodologiaSection({ value, onChange }) {
         </div>
       </Collapsible>
 
-      <Collapsible title="Hallazgos podológicos" hint="marque los que presente">
+      <Collapsible title="Hallazgos adicionales y registros anteriores" hint="las casillas por pie están en exploración física">
         <div className="space-y-4">
           <MspChecklist
-            catalog={PODOLOGIA_HALLAZGOS}
+            catalog={PODOLOGIA_HALLAZGOS.filter(o =>
+              !['onicocriptosis', 'onicomicosis', 'onicogrifosis', 'verrugaPlantar', 'fisuras', 'bromhidrosis', 'hiperhidrosis', 'hiperqueratosis'].includes(o.key)
+              || (p.hallazgos || []).some(r => r.key === o.key && (r.marked || r.detail)))}
             value={p.hallazgos}
             onChange={(v) => onChange({ ...p, hallazgos: v })}
             showDetail={false}
@@ -7085,6 +7107,7 @@ function PodologiaSummary({ p }) {
   const hallazgos = markedItems(PODOLOGIA_HALLAZGOS, p.hallazgos);
   return (
     <SpecialtySummary title="Podología" tone="sky">
+      <PodologiaExploracionSummary p={p} />
       {PODOLOGIA_HALLAZGOS_GENERALES.filter((f) => hg[f.key]).map((f) => (
         <span key={f.key}>{f.label}: {hg[f.key]}</span>
       ))}

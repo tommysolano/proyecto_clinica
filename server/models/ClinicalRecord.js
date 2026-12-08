@@ -637,6 +637,10 @@ const followUpSchema = new mongoose.Schema(
     },
     // Datos podológicos (rol 'podologia'). Hoja «Historia clínica podológica».
     podologia: {
+      exploracion: { type: [new mongoose.Schema({ key: String, derecho: Boolean, izquierdo: Boolean, detalle: String }, { _id: false })], default: [] },
+      complementarios: { type: [new mongoose.Schema({ key: String, resultado: String }, { _id: false })], default: [] },
+      lesiones: { type: [new mongoose.Schema({ pie: { type: String, enum: ['derecho', 'izquierdo'] }, vista: { type: String, enum: ['dorso', 'planta'] }, x: { type: Number, min: 0, max: 100 }, y: { type: Number, min: 0, max: 100 }, descripcion: String }, { _id: false })], default: [] },
+      tratamientoEvolucion: { type: String, trim: true, default: '' },
       // Hallazgos generales: descripciones libres del pie.
       hallazgosGenerales: {
         piel: { type: String, trim: true, default: '' },

@@ -1,3 +1,501 @@
+const PODOLOGIA_EXAMEN_GRUPOS = [
+  {
+    "key": "formulaDigital",
+    "label": "Fórmula digital",
+    "options": [
+      {
+        "key": "formulaDigital_0",
+        "label": "Cuadrado"
+      },
+      {
+        "key": "formulaDigital_1",
+        "label": "Egipcio"
+      },
+      {
+        "key": "formulaDigital_2",
+        "label": "Romano"
+      }
+    ]
+  },
+  {
+    "key": "tipoMarcha",
+    "label": "Tipo de marcha",
+    "options": [
+      {
+        "key": "tipoMarcha_0",
+        "label": "Normal"
+      },
+      {
+        "key": "tipoMarcha_1",
+        "label": "Patológica"
+      },
+      {
+        "key": "tipoMarcha_2",
+        "label": "Otras"
+      }
+    ]
+  },
+  {
+    "key": "tipoCalzado",
+    "label": "Tipo de calzado",
+    "options": [
+      {
+        "key": "tipoCalzado_0",
+        "label": "Deportivo"
+      },
+      {
+        "key": "tipoCalzado_1",
+        "label": "Alto"
+      },
+      {
+        "key": "tipoCalzado_2",
+        "label": "Estrecho"
+      },
+      {
+        "key": "tipoCalzado_3",
+        "label": "Punta fina"
+      },
+      {
+        "key": "tipoCalzado_4",
+        "label": "Otros"
+      }
+    ]
+  },
+  {
+    "key": "deformidad",
+    "label": "Deformidad",
+    "options": [
+      {
+        "key": "deformidad_0",
+        "label": "Varo del antepié"
+      },
+      {
+        "key": "deformidad_1",
+        "label": "Varo del talón"
+      },
+      {
+        "key": "deformidad_2",
+        "label": "Valgo del antepié"
+      },
+      {
+        "key": "deformidad_3",
+        "label": "Valgo del talón"
+      },
+      {
+        "key": "deformidad_4",
+        "label": "Equino"
+      },
+      {
+        "key": "deformidad_5",
+        "label": "Mecedora"
+      }
+    ]
+  },
+  {
+    "key": "ortopedico",
+    "label": "Examen ortopédico",
+    "options": [
+      {
+        "key": "ortopedico_0",
+        "label": "Pie plano"
+      },
+      {
+        "key": "ortopedico_1",
+        "label": "Pie cavo"
+      },
+      {
+        "key": "ortopedico_2",
+        "label": "Pie valgo"
+      },
+      {
+        "key": "ortopedico_3",
+        "label": "Pie equino"
+      },
+      {
+        "key": "ortopedico_4",
+        "label": "Pie talus"
+      }
+    ]
+  },
+  {
+    "key": "dactilopatias",
+    "label": "Dactilopatías",
+    "options": [
+      {
+        "key": "dactilopatias_0",
+        "label": "Sindactilia"
+      },
+      {
+        "key": "dactilopatias_1",
+        "label": "Polidactilia"
+      },
+      {
+        "key": "dactilopatias_2",
+        "label": "Dedo en garra"
+      },
+      {
+        "key": "dactilopatias_3",
+        "label": "Dedo en martillo"
+      },
+      {
+        "key": "dactilopatias_4",
+        "label": "Dedo en mazo"
+      },
+      {
+        "key": "dactilopatias_5",
+        "label": "Espolón calcáneo"
+      },
+      {
+        "key": "dactilopatias_6",
+        "label": "Exostosis posterior superior"
+      },
+      {
+        "key": "dactilopatias_7",
+        "label": "Exostosis posterior inferior"
+      },
+      {
+        "key": "dactilopatias_8",
+        "label": "Quinto dedo varo"
+      },
+      {
+        "key": "dactilopatias_9",
+        "label": "Dedo supraducto"
+      },
+      {
+        "key": "dactilopatias_10",
+        "label": "Dedo infraducto"
+      }
+    ]
+  },
+  {
+    "key": "hallux",
+    "label": "Hallux",
+    "options": [
+      {
+        "key": "hallux_0",
+        "label": "Hallux valgus"
+      },
+      {
+        "key": "hallux_1",
+        "label": "Hallux varus"
+      },
+      {
+        "key": "hallux_2",
+        "label": "Hallux separatus"
+      },
+      {
+        "key": "hallux_3",
+        "label": "Hallux rígido"
+      },
+      {
+        "key": "hallux_4",
+        "label": "Hallux flexus"
+      },
+      {
+        "key": "hallux_5",
+        "label": "Otras"
+      }
+    ]
+  },
+  {
+    "key": "neurologico",
+    "label": "Examen neurológico",
+    "options": [
+      {
+        "key": "neurologico_0",
+        "label": "Neuritis"
+      },
+      {
+        "key": "neurologico_1",
+        "label": "Neuralgia"
+      },
+      {
+        "key": "neurologico_2",
+        "label": "Reflejo aquíleo"
+      },
+      {
+        "key": "neurologico_3",
+        "label": "Reflejo rotuliano"
+      },
+      {
+        "key": "neurologico_4",
+        "label": "Anestesia"
+      },
+      {
+        "key": "neurologico_5",
+        "label": "Parestesia"
+      },
+      {
+        "key": "neurologico_6",
+        "label": "Hipoestesia"
+      },
+      {
+        "key": "neurologico_7",
+        "label": "Otras"
+      }
+    ]
+  },
+  {
+    "key": "angiologico",
+    "label": "Examen angiológico",
+    "options": [
+      {
+        "key": "angiologico_0",
+        "label": "Insuficiencia arterial crónica"
+      },
+      {
+        "key": "angiologico_1",
+        "label": "Insuficiencia arterial aguda"
+      },
+      {
+        "key": "angiologico_2",
+        "label": "Várices"
+      },
+      {
+        "key": "angiologico_3",
+        "label": "Microvárices"
+      },
+      {
+        "key": "angiologico_4",
+        "label": "Linfangitis"
+      },
+      {
+        "key": "angiologico_5",
+        "label": "Linfedema"
+      },
+      {
+        "key": "angiologico_6",
+        "label": "Mal perforante plantar"
+      },
+      {
+        "key": "angiologico_7",
+        "label": "Flebitis"
+      }
+    ]
+  },
+  {
+    "key": "pulsos",
+    "label": "Pulsos",
+    "options": [
+      {
+        "key": "pulsos_0",
+        "label": "Pedio"
+      },
+      {
+        "key": "pulsos_1",
+        "label": "Tibial posterior"
+      },
+      {
+        "key": "pulsos_2",
+        "label": "Poplíteo"
+      },
+      {
+        "key": "pulsos_3",
+        "label": "Femoral"
+      }
+    ]
+  },
+  {
+    "key": "tipoPulso",
+    "label": "Tipo de pulso",
+    "options": [
+      {
+        "key": "tipoPulso_0",
+        "label": "Fuerte lento"
+      },
+      {
+        "key": "tipoPulso_1",
+        "label": "Fuerte rápido"
+      },
+      {
+        "key": "tipoPulso_2",
+        "label": "Débil lento"
+      },
+      {
+        "key": "tipoPulso_3",
+        "label": "Débil rápido"
+      }
+    ]
+  },
+  {
+    "key": "velocidad",
+    "label": "Velocidad",
+    "options": [
+      {
+        "key": "velocidad_0",
+        "label": "Normal"
+      },
+      {
+        "key": "velocidad_1",
+        "label": "Disminuida"
+      },
+      {
+        "key": "velocidad_2",
+        "label": "Nula"
+      },
+      {
+        "key": "velocidad_3",
+        "label": "Otras"
+      }
+    ]
+  },
+  {
+    "key": "dermatologico",
+    "label": "Examen dermatológico",
+    "options": [
+      {
+        "key": "dermatologico_0",
+        "label": "Anhidrosis"
+      },
+      {
+        "key": "dermatologico_1",
+        "label": "Hiperhidrosis"
+      },
+      {
+        "key": "dermatologico_2",
+        "label": "Bromhidrosis"
+      },
+      {
+        "key": "dermatologico_3",
+        "label": "Epidermofitosis"
+      },
+      {
+        "key": "dermatologico_4",
+        "label": "Úlceras"
+      },
+      {
+        "key": "dermatologico_5",
+        "label": "Fisuras / grietas"
+      }
+    ]
+  },
+  {
+    "key": "onicopatias",
+    "label": "Onicopatías",
+    "options": [
+      {
+        "key": "onicopatias_0",
+        "label": "Onicomicosis"
+      },
+      {
+        "key": "onicopatias_1",
+        "label": "Onicogrifosis"
+      },
+      {
+        "key": "onicopatias_2",
+        "label": "Onicocriptosis"
+      },
+      {
+        "key": "onicopatias_3",
+        "label": "Verruga plantar"
+      },
+      {
+        "key": "onicopatias_4",
+        "label": "Nevos"
+      },
+      {
+        "key": "onicopatias_5",
+        "label": "LEPS"
+      },
+      {
+        "key": "onicopatias_6",
+        "label": "Otras"
+      }
+    ]
+  },
+  {
+    "key": "podologico",
+    "label": "Examen podológico",
+    "options": [
+      {
+        "key": "podologico_0",
+        "label": "Hiperqueratosis sin núcleo"
+      },
+      {
+        "key": "podologico_1",
+        "label": "Hiperqueratosis sin núcleo complicada"
+      },
+      {
+        "key": "podologico_2",
+        "label": "Hiperqueratosis con núcleo"
+      },
+      {
+        "key": "podologico_3",
+        "label": "Hiperqueratosis con núcleo complicada"
+      },
+      {
+        "key": "podologico_4",
+        "label": "Queratodermia"
+      },
+      {
+        "key": "podologico_5",
+        "label": "Otras"
+      }
+    ]
+  }
+];
+const PODOLOGIA_COMPLEMENTARIOS = [
+  {
+    "key": "estudio_0",
+    "label": "Pedigrafía"
+  },
+  {
+    "key": "estudio_1",
+    "label": "Podoscopía"
+  },
+  {
+    "key": "estudio_2",
+    "label": "Oscilometría"
+  },
+  {
+    "key": "estudio_3",
+    "label": "Pletismografía"
+  },
+  {
+    "key": "estudio_4",
+    "label": "Micológico"
+  },
+  {
+    "key": "estudio_5",
+    "label": "Bacteriológico"
+  },
+  {
+    "key": "estudio_6",
+    "label": "Antibiograma"
+  },
+  {
+    "key": "estudio_7",
+    "label": "Radiológico"
+  },
+  {
+    "key": "estudio_8",
+    "label": "Roentgenograma"
+  },
+  {
+    "key": "estudio_9",
+    "label": "Glucemia"
+  },
+  {
+    "key": "estudio_10",
+    "label": "Hemograma"
+  },
+  {
+    "key": "estudio_11",
+    "label": "Coagulación"
+  },
+  {
+    "key": "estudio_12",
+    "label": "Anestesia"
+  },
+  {
+    "key": "estudio_13",
+    "label": "Examen de marcha"
+  },
+  {
+    "key": "estudio_14",
+    "label": "Otros"
+  }
+];
 /**
  * Catálogos de las fichas por ESPECIALIDAD (podología, odontología, cosmetología).
  * Igual que mspCatalogs.js, estas listas son la fuente de verdad de las `key`
@@ -669,6 +1167,7 @@ const recetaEtiquetas = (esTerapeuta) =>
   esTerapeuta ? RECETA_ETIQUETAS.terapeuta : RECETA_ETIQUETAS.general;
 
 module.exports = {
+  PODOLOGIA_EXAMEN_GRUPOS, PODOLOGIA_COMPLEMENTARIOS,
   CARDIOLOGIA_ANTECEDENTES,
   CARDIOLOGIA_ANTECEDENTES_KEYS,
   CARDIOLOGIA_ESTUDIOS,

@@ -16,7 +16,15 @@ test('receta, formulario 002 e historial 005 producen PDF con Chromium real', as
     password: 'secreto123', clinics: [{ clinic: clinic._id, role: 'doctor' }] });
   const patient = await Patient.create({ clinic: clinic._id, firstName: 'Paciente', lastName: 'Prueba' });
   const record = await ClinicalRecord.create({ clinic: clinic._id, patient: patient._id, createdBy: doctor._id,
-    followUps: [{ descripcion: 'Control de prueba', createdBy: doctor._id }] });
+    patologicosPersonales: [{ key: 'diabetes', marked: true, detail: 'Tipo 2' }],
+    followUps: [{ descripcion: 'Control de prueba', createdBy: doctor._id,
+      podologia: {
+        exploracion: [{ key: 'hallux_0', derecho: true, detalle: 'Hallazgo bilateral por evaluar' }],
+        complementarios: [{ key: 'estudio_0', resultado: 'Sin alteraciones' }],
+        lesiones: [{ pie: 'derecho', vista: 'planta', x: 35, y: 60, descripcion: 'Heloma' }],
+        tratamientoEvolucion: 'Control podológico',
+      },
+    }] });
   const params = { patientId: String(patient._id), followUpId: String(record.followUps[0]._id) };
   for (const handler of [ctrl.printFollowUp, ctrl.printMspForm, ctrl.printHcu005]) {
     const state = { statusCode: 200, headers: {} };

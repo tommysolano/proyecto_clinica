@@ -4,6 +4,7 @@ const Product = require('../models/Product');
 const Treatment = require('../models/Treatment');
 const {
   ANTECEDENTES_CATEGORIAS,
+  ANTECEDENTES_PERSONALES_CATEGORIAS,
   HABITOS_CATEGORIAS,
   HABITOS_KEYS,
   REVISION_SISTEMAS,
@@ -18,6 +19,7 @@ const {
   CARDIOLOGIA_ANTECEDENTES_KEYS,
   CARDIOLOGIA_ESTUDIOS_KEYS,
   PODOLOGIA_HALLAZGOS_KEYS,
+  PODOLOGIA_EXAMEN_GRUPOS, PODOLOGIA_COMPLEMENTARIOS,
   PODOLOGIA_PULSO_OPCIONES,
   PODOLOGIA_SENSIBILIDAD_OPCIONES,
   PODOLOGIA_REFLEJOS_OPCIONES,
@@ -229,6 +231,7 @@ const hideContactData = (record, req) => {
 
 /** El rol cuya consulta es privada. */
 const THERAPIST_ROLE = 'terapeuta';
+const rolSeguimiento = (req) => req.user?.isSuperAdmin && ['doctor','optica','ginecologia','podologia','odontologia','odontologia_neurofocal','cosmetologia','cardiologia','terapeuta'].includes(req.body?.especialidadVista) ? req.body.especialidadVista : (req.role || '');
 
 /**
  * ¿Esta petición actúa con la GORRA DE TERAPEUTA?
@@ -240,7 +243,7 @@ const THERAPIST_ROLE = 'terapeuta';
  * guardado —y con él, quién lo ve después—.
  */
 const actuaComoTerapeuta = (req) =>
-  req?.role === THERAPIST_ROLE
+  rolSeguimiento(req) === THERAPIST_ROLE
   || (!!req?.user?.alsoTherapist && req?.body?.comoTerapeuta === true);
 
 /**
@@ -722,7 +725,7 @@ exports.updateByPatient = async (req, res) => {
           // Con qué sombrero se escribió: el censor de lectura (`hideTherapyNotes`)
           // se apoya en esto para reservar la entrada. Un doctor «también
           // terapeuta» que guarda desde el modal como terapeuta firma igual.
-          createdByRole: actuaComoTerapeuta(req) ? THERAPIST_ROLE : (req.role || ''),
+          createdByRole: actuaComoTerapeuta(req) ? THERAPIST_ROLE : rolSeguimiento(req),
         },
       };
     }
@@ -901,6 +904,18 @@ const sanitizePodologia = (p) => {
   const vn = p.vascularNeurologica || {};
   const ev = p.evaluacion || {};
   return {
+    exploracion: (Array.isArray(p.exploracion) ? p.exploracion : [])
+      .filter(r => r && PODOLOGIA_EXAMEN_GRUPOS.some(g => g.options.some(o => o.key === r.key)))
+      .map(r => ({ key: r.key, derecho: r.derecho === true, izquierdo: r.izquierdo === true, detalle: txt(r.detalle) })),
+    complementarios: (Array.isArray(p.complementarios) ? p.complementarios : [])
+      .filter(r => r && PODOLOGIA_COMPLEMENTARIOS.some(o => o.key === r.key))
+      .map(r => ({ key: r.key, resultado: txt(r.resultado) })),
+    lesiones: (Array.isArray(p.lesiones) ? p.lesiones : [])
+      .filter(r => r && ['derecho', 'izquierdo'].includes(r.pie) && ['dorso', 'planta'].includes(r.vista)
+        && typeof r.x === 'number' && typeof r.y === 'number' && Number.isFinite(r.x) && Number.isFinite(r.y)
+        && r.x >= 0 && r.x <= 100 && r.y >= 0 && r.y <= 100)
+      .map(r => ({ pie: r.pie, vista: r.vista, x: r.x, y: r.y, descripcion: txt(r.descripcion) })),
+    tratamientoEvolucion: txt(p.tratamientoEvolucion),
     hallazgosGenerales: {
       piel: txt(hg.piel),
       unas: txt(hg.unas),
@@ -1896,7 +1911,7 @@ exports.addFollowUp = async (req, res) => {
             // reetiquetaría consultas viejas. El doctor «también terapeuta» que
             // atendió con la gorra de terapeuta firma como terapeuta — y con eso
             // su consulta se vuelve reservada para los demás (ver hideTherapyNotes).
-            createdByRole: actuaComoTerapeuta(req) ? THERAPIST_ROLE : (req.role || ''),
+            createdByRole: actuaComoTerapeuta(req) ? THERAPIST_ROLE : rolSeguimiento(req),
           },
         },
         $setOnInsert: { createdBy: req.user._id },
@@ -3416,7 +3431,7 @@ exports.printMspForm = async (req, res) => {
 
   <!-- C. ANTECEDENTES PATOLÓGICOS PERSONALES -->
   <div class="bar">C. ANTECEDENTES PATOLÓGICOS PERSONALES <span class="note">Datos clínico-quirúrgicos, obstétricos, alérgicos relevantes</span></div>
-  ${renderChecks(ANTECEDENTES_CATEGORIAS, record.patologicosPersonales)}
+  ${renderChecks(ANTECEDENTES_PERSONALES_CATEGORIAS, record.patologicosPersonales)}
   ${record.datosRelevantes ? `<div class="det"><b>Relevantes:</b> ${esc(record.datosRelevantes)}</div>` : ''}
   ${
     // Quirúrgicos, medicación habitual y alergias. La hoja oficial los mete en el

@@ -21,6 +21,85 @@ const ANTECEDENTES_CATEGORIAS = [
   { key: 'otro', label: 'Otro' },
 ];
 
+const ANTECEDENTES_PERSONALES_CATEGORIAS = [...ANTECEDENTES_CATEGORIAS, ...[
+  {
+    "key": "diabetes",
+    "label": "Diabetes (especificar tipo)"
+  },
+  {
+    "key": "hipotension",
+    "label": "Hipotensión"
+  },
+  {
+    "key": "epilepsia",
+    "label": "Epilepsia"
+  },
+  {
+    "key": "asma",
+    "label": "Asma bronquial"
+  },
+  {
+    "key": "artritis",
+    "label": "Artritis"
+  },
+  {
+    "key": "artrosis",
+    "label": "Artrosis"
+  },
+  {
+    "key": "hemofilia",
+    "label": "Hemofilia"
+  },
+  {
+    "key": "hepatitis",
+    "label": "Hepatitis"
+  },
+  {
+    "key": "sifilis",
+    "label": "Sífilis"
+  },
+  {
+    "key": "vihSida",
+    "label": "VIH / SIDA"
+  },
+  {
+    "key": "lepra",
+    "label": "Lepra"
+  },
+  {
+    "key": "pieDiabetico",
+    "label": "Pie diabético"
+  },
+  {
+    "key": "pieSifilitico",
+    "label": "Pie sifilítico"
+  },
+  {
+    "key": "pieLeproso",
+    "label": "Pie leproso"
+  },
+  {
+    "key": "pieSidoso",
+    "label": "Pie asociado a VIH / SIDA"
+  },
+  {
+    "key": "piePsoriasico",
+    "label": "Pie psoriásico"
+  },
+  {
+    "key": "pieArtrosico",
+    "label": "Pie artrósico"
+  },
+  {
+    "key": "pieGeriatrico",
+    "label": "Pie geriátrico"
+  },
+  {
+    "key": "pieAtleta",
+    "label": "Pie de atleta"
+  }
+]];
+
 // G. Revisión actual de órganos y sistemas (10).
 const REVISION_SISTEMAS = [
   { key: 'pielAnexos', label: 'Piel - anexos' },
@@ -93,6 +172,7 @@ const EXAMEN_REGIONAL_KEYS = EXAMEN_REGIONAL.map((c) => c.key);
 const EXAMEN_SISTEMICO_KEYS = EXAMEN_SISTEMICO.map((c) => c.key);
 
 module.exports = {
+  ANTECEDENTES_PERSONALES_CATEGORIAS,
   ANTECEDENTES_CATEGORIAS,
   HABITOS_CATEGORIAS,
   REVISION_SISTEMAS,

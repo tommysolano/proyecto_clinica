@@ -12,6 +12,7 @@ const {
   CARDIOLOGIA_ANTECEDENTES,
   CARDIOLOGIA_ESTUDIOS,
   PODOLOGIA_HALLAZGOS,
+  PODOLOGIA_EXAMEN_GRUPOS, PODOLOGIA_COMPLEMENTARIOS,
   PODOLOGIA_EVALUACION,
   PODOLOGIA_HALLAZGOS_GENERALES,
   labelOdonto,
@@ -71,6 +72,18 @@ const td = (v) => `<td style="padding:6px 8px;border:1px solid #e2e8f0">${v}</td
 
 // ───────────────────────── Podología ─────────────────────────
 
+function mapaLesionesHtml(lesiones) {
+  if (!lesiones?.length) return '';
+  return `<div style="display:flex;gap:12px">${['derecho', 'izquierdo'].flatMap(pie => ['dorso', 'planta'].map(vista =>
+    `<div style="width:23%;text-align:center">Pie ${pie} · ${vista}<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 180" style="width:100%;height:180px">
+      <g transform="${pie === 'izquierdo' ? 'translate(100 0) scale(-1 1)' : ''}" fill="#e2e8f0" stroke="#64748b">
+        <path d="M28 54 C12 68 18 97 27 118 C31 132 24 154 36 167 C46 177 65 171 68 157 C70 144 60 132 65 112 C74 88 79 67 65 53 Z"/>
+        <ellipse cx="28" cy="37" rx="12" ry="20"/><ellipse cx="49" cy="30" rx="8" ry="17"/><ellipse cx="65" cy="35" rx="7" ry="15"/><ellipse cx="77" cy="44" rx="6" ry="13"/><ellipse cx="86" cy="56" rx="5" ry="11"/>
+      </g>${lesiones.map((r, i) => r.pie === pie && r.vista === vista && Number.isFinite(r.x) && Number.isFinite(r.y)
+        ? `<circle cx="${r.x}" cy="${r.y * 1.8}" r="6" fill="#be123c"/><text x="${r.x}" y="${r.y * 1.8 + 2.5}" text-anchor="middle" font-size="7" fill="white">${i + 1}</text>` : '').join('')}
+    </svg></div>`)).join('')}</div>`;
+}
+
 function podologiaHtml(p) {
   if (!p) return '';
   const hg = p.hallazgosGenerales || {};
@@ -93,6 +106,10 @@ function podologiaHtml(p) {
   const detalle = String(p.hallazgosDetalle || '').trim();
 
   const cuerpo = [
+    ...PODOLOGIA_EXAMEN_GRUPOS.map(g => box(g.label, g.options.flatMap(o => (p.exploracion || []).filter(r => r.key === o.key && (r.derecho || r.izquierdo || r.detalle)).map(r => esc(o.label + ' (' + [r.derecho && 'D', r.izquierdo && 'I'].filter(Boolean).join('/') + '): ' + (r.detalle || '')))).join('<br>'))),
+    box('Exámenes complementarios', inline(PODOLOGIA_COMPLEMENTARIOS.map(o => [o.label, (p.complementarios || []).find(r => r.key === o.key)?.resultado]))),
+    box('Mapa de lesiones', mapaLesionesHtml(p.lesiones) + (p.lesiones || []).map((r,i) => esc((i+1) + '. Pie ' + r.pie + ', ' + r.vista + ': ' + r.descripcion)).join('<br>')),
+    box('Tratamiento y evolución', esc(p.tratamientoEvolucion)),
     box('Hallazgos generales', generales),
     box('Evaluación vascular y neurológica', vascular),
     box('Evaluación podológica', evaluacion),

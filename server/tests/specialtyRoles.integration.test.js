@@ -147,6 +147,52 @@ test('E4) podología descarta opciones y casillas que no están en el catálogo'
 
 // ═════════════════ Odontograma ═════════════════
 
+test('podología conserva exploración bilateral, estudios y lesiones al crear y corregir', async () => {
+  const { clinicId, userId } = await H.seedClinic();
+  const patient = await seedPaciente(clinicId, userId);
+  const podologia = {
+    exploracion: [{ key: 'hallux_0', derecho: true, izquierdo: false, detalle: 'Dolor <leve>' }, { key: 'inventado', derecho: true }],
+    complementarios: [{ key: 'estudio_0', resultado: 'Normal' }, { key: 'inventado', resultado: 'No guardar' }],
+    lesiones: [{ pie: 'derecho', vista: 'planta', x: 30, y: 60, descripcion: 'Heloma' }, { pie: 'derecho', vista: 'planta', x: 120, y: 0 }],
+    tratamientoEvolucion: 'Control en dos semanas',
+  };
+  const data = ok(await postFollowUp(clinicId, userId, patient._id, 'podologia', baseBody({ podologia })));
+  const fu = data.followUps.at(-1);
+  assert.equal(fu.podologia.exploracion.length, 1);
+  assert.equal(fu.podologia.exploracion[0].izquierdo, false);
+  assert.equal(fu.podologia.complementarios.length, 1);
+  assert.equal(fu.podologia.lesiones.length, 1);
+  assert.equal(fu.podologia.lesiones[0].x, 30);
+  const html = specialtyFollowUpHtml(fu);
+  assert.match(html, /Hallux valgus/);
+  assert.match(html, /Dolor &lt;leve&gt;/);
+  assert.match(html, /Heloma/);
+  const corrected = ok(await run(clinicalRecords.updateFollowUp, H.mockReq(clinicId, userId,
+    baseBody({ podologia: { ...podologia, tratamientoEvolucion: 'Mejoría' } }),
+    { role: 'podologia', params: { patientId: String(patient._id), followUpId: String(fu._id) } })));
+  assert.equal(corrected.followUps.at(-1).podologia.tratamientoEvolucion, 'Mejoría');
+});
+
+test('solo el superadministrador puede escoger la especialidad de un seguimiento', async () => {
+  const { clinicId, userId } = await H.seedClinic();
+  const patient = await seedPaciente(clinicId, userId);
+  for (const isSuperAdmin of [false, true]) {
+    const req = H.mockReq(clinicId, userId, baseBody({ especialidadVista: 'podologia' }),
+      { role: 'admin', params: { patientId: String(patient._id) } });
+    req.user.isSuperAdmin = isSuperAdmin;
+    const data = ok(await run(clinicalRecords.addFollowUp, req));
+    assert.equal(data.followUps.at(-1).createdByRole, isSuperAdmin ? 'podologia' : 'admin');
+  }
+});
+
+test('los antecedentes personales amplían MSP sin repetir cardiopatía o hipertensión', () => {
+  const { ANTECEDENTES_PERSONALES_CATEGORIAS: catalog } = require('../constants/mspCatalogs');
+  assert.equal(new Set(catalog.map(r => r.key)).size, catalog.length);
+  for (const key of ['cardiopatia', 'hipertension', 'diabetes', 'hemofilia', 'pieDiabetico']) {
+    assert.equal(catalog.filter(r => r.key === key).length, 1);
+  }
+});
+
 test('E5) el odontograma guarda solo las piezas marcadas y en orden del esquema', async () => {
   const { clinicId, userId } = await H.seedClinic();
   const patient = await seedPaciente(clinicId, userId);
