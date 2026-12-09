@@ -2546,10 +2546,6 @@ exports.administerSerum = async (req, res) => {
         _id: application._id, warnings: application.warnings, pendingCharges: application.pendingCharges, status: application.status,
       } });
     }
-    const applicationClinics = await require('../utils/saldoAFavor').sucursalesDelSaldo(req.clinicId);
-    if (await Product.exists({ clinic: { $in: applicationClinics }, 'applicationConfig.mode': 'application' })) {
-      return res.status(400).json({ message: 'Selecciona el servicio, la sesión y los materiales de la aplicación.' });
-    }
 
     const tras = await ClinicalRecord.findOneAndUpdate(
       { _id: record._id },
