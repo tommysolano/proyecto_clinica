@@ -34,6 +34,13 @@ const commissionPayoutSchema = new mongoose.Schema(
         kind: String, // 'servicio' | 'paciente' | 'derivacion' | 'ajuste'
         concept: String,
         amount: Number,
+        ruleId: { type: mongoose.Schema.Types.ObjectId, ref: 'CommissionRule' },
+        serviceName: String,
+        base: Number,
+        percent: Number,
+        inventoryPrice: Number,
+        priceValidFrom: Date,
+        calculationSource: String,
         _id: false,
       },
     ],

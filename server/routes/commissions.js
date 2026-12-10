@@ -17,6 +17,7 @@ router.put('/doctor-base', requireSuperAdmin, ctrl.saveDoctorBase);
 router.put('/doctor-referral-rule', requireSuperAdmin, ctrl.saveDoctorReferralRule);
 // Doctores (general o especialidad) para los filtros, de una sucursal o de todas.
 router.get('/doctors', requireSuperAdmin, ctrl.doctorOptions);
+router.get('/services', requireSuperAdmin, ctrl.commissionServices);
 // Pagos por período: marcar como pagado lo ganado entre dos fechas, y deshacerlo.
 router.post('/payouts', requireSuperAdmin, ctrl.createPayouts);
 router.delete('/payouts/:id', requireSuperAdmin, ctrl.deletePayout);

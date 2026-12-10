@@ -13,6 +13,7 @@ const User = require('../models/User');
 const AppointmentServiceItem = require('../models/AppointmentServiceItem');
 const ClinicalRecord = require('../models/ClinicalRecord');
 const Sale = require('../models/Sale');
+const Product = require('../models/Product');
 const Referral = require('../models/Referral');
 const ctrl = require('../controllers/commissionController');
 
@@ -99,7 +100,8 @@ test('exclusiones por doctor y PDF de comisión por paciente con servicio', asyn
   const rule = reqDe(clinic._id);
   rule.body = { doctor: String(doctors[0]._id), service: String(allowed._id), amountType: 'fixed', value: 7 };
   await ctrl.saveDoctorServiceRule(rule, respDe());
-  await Appointment.create({ clinic: clinic._id, patient: patient._id, doctor: doctors[0]._id, date: new Date('2027-01-06T12:00:00Z'), startTime: '09:00', status: 'completada', serviceItem: excluded._id, serviceName: excluded.name, additionalServices: [{ serviceItem: allowed._id, name: allowed.name }] });
+  await Appointment.create({ clinic: clinic._id, patient: patient._id, doctor: doctors[0]._id, date: new Date('2027-01-06T12:00:00Z'), startTime: '09:00', status: 'completada', serviceItem: excluded._id, serviceName: excluded.name, additionalServices: [{ serviceItem: allowed._id, name: allowed.name }],
+    serviceAttendants: [{ serviceItem: excluded._id, kind: 'doctor', doctors: [doctors[0]._id] }, { serviceItem: allowed._id, kind: 'doctor', doctors: [doctors[0]._id] }] });
   const req = reqDe(clinic._id);
   req.query = { start: '2027-01-01', end: '2027-01-31', clinic: String(clinic._id) };
   const summary = respDe();
@@ -129,7 +131,8 @@ test('exclusiones por doctor y PDF de comisión por paciente con servicio', asyn
     pdfReq.query = { ...req.query, doctor: String(doctors[1]._id) };
     const pdfRes = { setHeader() {}, end() {}, status: (status) => ({ json: (body) => { throw new Error(`${status}: ${body.error}`); } }) };
     await ctrl.doctorReportPdf(pdfReq, pdfRes);
-    assert.match(html, /Paciente atendido: Servicio excluido único/);
+    assert.match(html, /Paciente atendido: Atención por paciente/);
+    assert.doesNotMatch(html, /Servicio excluido único/);
     assert.match(html, /\$1\.50/);
   } finally { puppeteer.launch = launchOriginal; }
   update.body.excluded = false;
@@ -156,12 +159,7 @@ test('resume las citas por doctor con estados y servicios', async () => {
   assert.deepStrictEqual(fila.roles, ['doctor']);
   assert.strictEqual(fila.roleInClinic, 'doctor');
   const nombres = fila.services.map((s) => s.name).sort();
-  assert.deepStrictEqual(nombres, ['Consulta', 'Detox']);
-  assert.strictEqual(
-    fila.services.find((s) => s.name === 'Consulta').serviceId,
-    String(consulta._id),
-    'las citas antiguas por nombre se vinculan al catálogo para configurar su comisión'
-  );
+  assert.deepStrictEqual(nombres, [], 'el editor solo lista tarifas configuradas, no todos los servicios de la visita');
   assert.strictEqual(fila.clinics[0], 'Central');
   // el doctor de la otra especialidad no aparece porque su única cita es 'cancelada'
   // (fuera del filtro por defecto asistida+completada)
@@ -176,7 +174,7 @@ test('resume las citas por doctor con estados y servicios', async () => {
   const fila2 = res2.payload.doctors.find((d) => d.doctorId === String(doctor._id));
   assert.strictEqual(fila2.byStatus.completada, 1);
   assert.strictEqual(fila2.byStatus.asistida, 0);
-  assert.deepStrictEqual(fila2.services.map((s) => s.name), ['Detox']);
+  assert.deepStrictEqual(fila2.services.map((s) => s.name), []);
 
   // cita de la OTRA sucursal (no entra por defecto: sin 'clinic=all' es solo la activa)
   const req4 = reqDe(clinicA._id);
@@ -311,8 +309,10 @@ test('prioriza la comisión por servicio sobre la comisión base por paciente', 
     clinics: [{ clinic: clinic._id, role: 'doctor' }],
   });
   const paciente = await Patient.create({ clinic: clinic._id, firstName: 'Paciente', lastName: 'Comision' });
+  const inventoryService = await Product.create({ clinic: clinic._id, code: 'MS360', name: 'Mujer Sana 360', category: 'servicio',
+    salePrice: 100, taxRate: 0, taxCategory: 'IVA_0', createdAt: new Date('2026-01-01') });
   const servicio = await AppointmentServiceItem.create({
-    clinic: clinic._id, name: 'Mujer Sana 360', slug: 'mujer sana 360',
+    clinic: clinic._id, name: 'Mujer Sana 360', slug: 'mujer sana 360', product: inventoryService._id,
   });
   const servicioSinComision = await AppointmentServiceItem.create({
     clinic: clinic._id, name: 'Control sin comisión', slug: 'control sin comision',
@@ -388,7 +388,7 @@ test('prioriza la comisión por servicio sobre la comisión base por paciente', 
 
   const reportPercent = respDe();
   await ctrl.report(reportReq, reportPercent);
-  assert.strictEqual(reportPercent.payload.total, 25, '25% de $80 por servicio + $5 base de la otra cita');
+  assert.strictEqual(reportPercent.payload.total, 30, '25% de inventario $100 (no lo cobrado $80) + $5 base de la otra cita');
 });
 
 test('resumen de call center: citas agendadas por agente, nuevos vs recurrentes', async () => {

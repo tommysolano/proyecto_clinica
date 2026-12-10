@@ -94,13 +94,14 @@ test('el valor generado usa lo facturado (servicios) y, sin ventas, lo escrito',
 
   const r = await llamar(ctrl.doctorSummary, reqDe(sede._id, { query: { start: '2026-11-01', end: '2026-11-30', clinic: 'all' } }));
   const fila = r.payload.doctors.find((d) => d.doctorId === String(doctor._id));
-  assert.strictEqual(fila.generated, 70, '30 escritos + 40 facturados de servicio (el producto va aparte)');
+  assert.strictEqual(fila.generated, 30, 'el resumen ligero no consulta facturas; los cobros completos están en el detalle');
 
   // Una comisión del 10 % se calcula sobre lo facturado.
-  await llamar(ctrl.saveDoctorPatientRule, reqDe(sede._id, { body: { doctor: String(doctor._id), clinics: [String(sede._id)], amountType: 'percent', value: 10 } }));
+  const rejected = await llamar(ctrl.saveDoctorPatientRule, reqDe(sede._id, { body: { doctor: String(doctor._id), clinics: [String(sede._id)], amountType: 'percent', value: 10 } }));
+  assert.strictEqual(rejected.code, 400);
   const r2 = await llamar(ctrl.doctorSummary, reqDe(sede._id, { query: { start: '2026-11-01', end: '2026-11-30', clinic: 'all' } }));
   const f2 = r2.payload.doctors.find((d) => d.doctorId === String(doctor._id));
-  assert.strictEqual(f2.patientCommission.earned, 7, '10 % de 30 + 10 % de 40');
+  assert.strictEqual(f2.patientCommission, null);
 
   // El detalle de citas dice «facturado».
   const det = await llamar(ctrl.doctorAppointments, reqDe(sede._id, { query: { start: '2026-11-01', end: '2026-11-30', clinic: 'all', doctor: String(doctor._id) } }));
@@ -137,7 +138,7 @@ test('«gana desde»: antes de esa hora no paga; cuenta la hora en que atendió 
   assert.strictEqual(mala.code, 400);
 });
 
-test('porcentaje «sin IVA»: descuenta el IVA real de la factura (y el del catálogo sin factura)', async () => {
+test('porcentaje por servicio «sin IVA»: utiliza el IVA del precio histórico de inventario', async () => {
   const { sede, doctor, cita } = await escenario();
   const Product = require('../models/Product');
   const AppointmentServiceItem = require('../models/AppointmentServiceItem');
@@ -156,22 +157,32 @@ test('porcentaje «sin IVA»: descuenta el IVA real de la factura (y el del cat�
     subtotal: 40, taxAmount: 0, total: 40, paymentMethod: 'efectivo', status: 'completada',
   });
   // Antigua sin factura: $57,50 escritos de un servicio cuyo producto lleva IVA 15 % → base 50.
-  const prod = await Product.create({ clinic: sede._id, name: 'LASER', code: 'LAS-1', category: 'servicio', type: 'servicio', price: 57.5, salePrice: 57.5, taxRate: 15, taxCategory: 'IVA_15' });
+  const prod = await Product.create({ clinic: sede._id, name: 'LASER', code: 'LAS-1', category: 'servicio', type: 'servicio', price: 57.5, salePrice: 57.5, taxRate: 15, taxCategory: 'IVA_15', createdAt: new Date('2026-01-01') });
   const svc = await AppointmentServiceItem.create({ clinic: sede._id, name: 'LASER', slug: 'laser', product: prod._id });
   await cita({ startTime: '11:00', agreedValue: 57.5, serviceItem: svc._id, serviceName: 'LASER' });
+  const taxed = await Product.create({ clinic: sede._id, name: 'Estética', code: 'EST', category: 'servicio', salePrice: 115, taxRate: 15, taxCategory: 'IVA_15', createdAt: new Date('2026-01-01') });
+  const untaxed = await Product.create({ clinic: sede._id, name: 'Consulta', code: 'CONS', category: 'servicio', salePrice: 40, taxRate: 0, taxCategory: 'IVA_0', createdAt: new Date('2026-01-01') });
+  const s1 = await AppointmentServiceItem.create({ clinic: sede._id, name: 'Estética', slug: 'estetica', product: taxed._id });
+  const s2 = await AppointmentServiceItem.create({ clinic: sede._id, name: 'Consulta', slug: 'consulta', product: untaxed._id });
+  await Appointment.updateOne({ _id: conIva._id }, { serviceItem: s1._id, serviceName: s1.name });
+  await Appointment.updateOne({ _id: sinIva._id }, { serviceItem: s2._id, serviceName: s2.name });
 
   const ganado = async () => {
     const r = await llamar(ctrl.doctorSummary, reqDe(sede._id, { query: { start: '2026-11-01', end: '2026-11-30', clinic: 'all' } }));
-    return r.payload.doctors.find((d) => d.doctorId === String(doctor._id)).patientCommission;
+    return r.payload.doctors.find((d) => d.doctorId === String(doctor._id));
   };
-  const guardar = (extra) => llamar(ctrl.saveDoctorPatientRule, reqDe(sede._id, { body: { doctor: String(doctor._id), clinics: [String(sede._id)], amountType: 'percent', value: 10, ...extra } }));
+  const guardar = async (extra) => {
+    let result;
+    for (const service of [s1, s2, svc]) result = await llamar(ctrl.saveDoctorServiceRule, reqDe(sede._id, { body: { doctor: String(doctor._id), service: String(service._id), clinics: [String(sede._id)], amountType: 'percent', value: 10, ...extra } }));
+    return result;
+  };
 
   await guardar({});
-  assert.strictEqual((await ganado()).earned, 21.25, '10 % de 115 + 40 + 57,50');
+  assert.strictEqual((await ganado()).commissionTotal, 21.25, '10 % de inventario 115 + 40 + 57,50');
 
   const g = await guardar({ percentWithoutVat: true });
   assert.strictEqual(g.code, 200, JSON.stringify(g.payload));
   const pc = await ganado();
-  assert.strictEqual(pc.earned, 19, '10 % de 100 + 40 + 50');
-  assert.strictEqual(pc.percentWithoutVat, true);
+  assert.strictEqual(pc.commissionTotal, 19, '10 % de inventario sin IVA: 100 + 40 + 50');
+  assert.ok(pc.services.every((s) => s.commission.percentWithoutVat));
 });

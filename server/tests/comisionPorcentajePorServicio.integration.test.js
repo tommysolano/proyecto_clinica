@@ -48,7 +48,8 @@ async function escenario() {
   });
   const paciente = await Patient.create({ clinic: sede._id, firstName: 'Ana', lastName: 'P' });
   const servicio = async (name, salePrice) => {
-    const product = await Product.collection.insertOne({ name, code: name, salePrice, clinic: sede._id });
+    const product = await Product.collection.insertOne({ name, code: name, salePrice, clinic: sede._id,
+      createdAt: new Date('2026-01-01'), updatedAt: new Date('2026-01-01'), taxRate: 0, taxCategory: 'IVA_0' });
     return AppointmentServiceItem.create({ clinic: sede._id, name, slug: name.toLowerCase(), product: product.insertedId });
   };
   const eco = await servicio('ECO 360', 15);
@@ -65,6 +66,7 @@ async function escenario() {
     date: new Date('2026-10-19T15:00:00Z'), startTime: '10:00',
     status: 'completada', serviceItem: eco._id, serviceName: eco.name,
     additionalServices: [{ serviceItem: consulta._id, name: consulta.name }], ...extra,
+    serviceAttendants: [{ serviceItem: eco._id, kind: 'doctor', doctors: [doctor._id] }, { serviceItem: consulta._id, kind: 'doctor', doctors: [doctor._id] }],
   });
   return { sede, doctor, eco, consulta, cita };
 }
@@ -74,7 +76,7 @@ const lineasDe = async (sede) => {
   return Object.fromEntries(calc.lineas.map((l) => [l.serviceName, l]));
 };
 
-test('un servicio único usa su línea de factura, tanto con tarifa específica como con tarifa por paciente', async () => {
+test('el servicio usa inventario y una antigua base porcentual no se aplica como tarifa global', async () => {
   const { sede, doctor, eco, consulta, cita } = await escenario();
   await User.updateOne({ _id: doctor._id }, { name: 'Profesional de prueba' });
   await CommissionRule.deleteMany({ doctorServiceDoctor: doctor._id });
@@ -91,15 +93,15 @@ test('un servicio único usa su línea de factura, tanto con tarifa específica 
   assert.equal(calc.lineas[0].amount, 1.5);
   rule.doctorCommissionScope = 'patient'; rule.appointmentService = null; await rule.save();
   calc = await ctrl._calcularComisionesDoctores(sede._id, { start: '2026-10-01', end: '2026-10-31' });
-  assert.equal(calc.lineas[0].amount, 1.5, 'no comisiona sobre exámenes ajenos al servicio atendido');
+  assert.deepStrictEqual(calc.lineas, [], 'el porcentaje por paciente debe convertirse a servicios explícitos');
   let report;
   await ctrl.report({ clinicId: sede._id, query: { start: '2026-10-01', end: '2026-10-31', user: String(doctor._id) } }, {
     json: (p) => { report = p; }, status: () => ({ json: (p) => { report = p; } }),
   });
-  assert.equal(report.total, 1.5, 'la contabilización y el resumen usan la misma comisión');
+  assert.equal(report.total, 0, 'el reporte tampoco aplica la antigua base global');
 });
 
-test('una base desconocida queda pendiente y una corrección documentada permite liquidarla', async () => {
+test('una base porcentual antigua bloquea el pago hasta configurar sus servicios', async () => {
   const { sede, doctor, eco, cita } = await escenario();
   await User.updateOne({ _id: doctor._id }, { name: 'Profesional con base pendiente' });
   await CommissionRule.deleteMany({ doctorServiceDoctor: doctor._id });
@@ -107,23 +109,23 @@ test('una base desconocida queda pendiente y una corrección documentada permite
     doctorCommissionScope: 'patient', doctorServiceDoctor: doctor._id, targetType: 'user', users: [doctor._id], amountType: 'percent', percent: 10 });
   const apt = await cita({ serviceItem: eco._id, additionalServices: [] });
   let calc = await ctrl._calcularComisionesDoctores(sede._id, { start: '2026-10-01', end: '2026-10-31' });
-  assert.equal(calc.lineas[0].pendingBase, true);
+  assert.deepStrictEqual(calc.lineas, []);
   let code = 200, result;
   const res = { json: (p) => { result = p; }, status: (s) => { code = s; return res; } };
   await ctrl.createPayouts({ clinicId: sede._id, user: { _id: doctor._id }, body: { start: '2026-10-01', end: '2026-10-31', doctor: doctor._id } }, res);
-  assert.equal(code, 409); assert.equal(result.code, 'COMMISSION_BASE_PENDING');
+  assert.equal(code, 409); assert.equal(result.code, 'COMMISSION_SERVICE_CONFIGURATION_REQUIRED');
   code = 200;
   await ctrl.postCommissions({ clinicId: sede._id, user: { _id: doctor._id }, body: { start: '2026-10-01', end: '2026-10-31' } }, res);
-  assert.equal(code, 409); assert.equal(result.code, 'COMMISSION_BASE_PENDING');
+  assert.equal(code, 409); assert.equal(result.code, 'COMMISSION_SERVICE_CONFIGURATION_REQUIRED');
   code = 200;
   await ctrl.saveDoctorBase({ user: { _id: doctor._id }, body: { appointment: apt._id, doctor: doctor._id, base: 29, reason: 'Procedimiento y tarifa documentados' } }, res);
-  assert.equal(code, 200, JSON.stringify(result));
+  assert.equal(code, 400, JSON.stringify(result));
   calc = await ctrl._calcularComisionesDoctores(sede._id, { start: '2026-10-01', end: '2026-10-31' });
-  assert.equal(calc.lineas[0].pendingBase, false); assert.equal(calc.lineas[0].amount, 2.9);
+  assert.deepStrictEqual(calc.lineas, []);
   assert.equal((await Appointment.findById(apt._id)).agreedValue, null, 'la corrección no inventa un cobro');
 });
 
-test('facturación sin vínculo reconoce solo una coincidencia única de paciente y servicio', async () => {
+test('la comisión de inventario no depende de conciliar ventas sin vínculo', async () => {
   const { sede, doctor, eco, cita } = await escenario();
   await User.updateOne({ _id: doctor._id }, { name: 'Otro profesional de prueba' });
   await CommissionRule.updateOne({ appointmentService: eco._id }, { amountType: 'percent', percent: 10 });
@@ -132,13 +134,13 @@ test('facturación sin vínculo reconoce solo una coincidencia única de pacient
     items: [{ product: eco.product, productName: eco.name, category: 'servicio', quantity: 1, unitPrice: 29, subtotal: 29, lineTotal: 29 }],
     subtotal: 29, taxAmount: 0, total: 29, paymentMethod: 'efectivo', status: 'completada' });
   let calc = await ctrl._calcularComisionesDoctores(sede._id, { start: '2026-10-01', end: '2026-10-31' });
-  assert.equal(calc.lineas[0].amount, 2.9);
+  assert.equal(calc.lineas[0].amount, 1.5);
   await cita({ additionalServices: [] });
   calc = await ctrl._calcularComisionesDoctores(sede._id, { start: '2026-10-01', end: '2026-10-31' });
-  assert.ok(calc.lineas.every((l) => l.amount === 0), 'con dos candidatas no inventa un vínculo');
+  assert.ok(calc.lineas.every((l) => l.amount === 1.5), 'cada atención usa el precio de inventario, sin buscar ventas');
 });
 
-test('distribuye la venta prepagada por sesión y conserva el servicio adicional cobrado', async () => {
+test('cada sesión atendida usa el precio unitario de inventario, no el precio vendido del paquete', async () => {
   const { sede, doctor, eco, consulta, cita } = await escenario();
   await User.updateOne({ _id: doctor._id }, { name: 'Domenica Prueba' });
   await CommissionRule.updateOne({ appointmentService: eco._id }, { amountType: 'percent', percent: 10 });
@@ -156,12 +158,12 @@ test('distribuye la venta prepagada por sesión y conserva el servicio adicional
     subtotal: 10, taxAmount: 0, total: 10, paymentMethod: 'efectivo', status: 'completada' });
   const calc = await ctrl._calcularComisionesDoctores(sede._id, { start: '2026-11-01', end: '2026-11-30' });
   const linea = (apt, service) => calc.lineas.find((l) => l.apptId === String(apt._id) && l.serviceName === service.name);
-  assert.equal(linea(primera, eco).amount, 2.5);
-  assert.equal(linea(segunda, eco).amount, 2.5);
-  assert.equal(linea(segunda, consulta).amount, 3);
+  assert.equal(linea(primera, eco).amount, 1.5);
+  assert.equal(linea(segunda, eco).amount, 1.5);
+  assert.equal(linea(segunda, consulta).amount, 3.6);
 });
 
-test('la tarifa por paciente acredita el valor de cada sesión prepagada', async () => {
+test('las sesiones prepagadas no reactivan una antigua tarifa porcentual por paciente', async () => {
   const { sede, doctor, eco, cita } = await escenario();
   await User.updateOne({ _id: doctor._id }, { name: 'Domenica Prueba' });
   await CommissionRule.deleteMany({ doctorServiceDoctor: doctor._id });
@@ -174,10 +176,10 @@ test('la tarifa por paciente acredita el valor de cada sesión prepagada', async
     subtotal: 100, taxAmount: 0, total: 100, paymentMethod: 'efectivo', status: 'completada' });
   await PrepaidService.create({ clinic: sede._id, patient: a.patient, product: eco.product, sale: v._id, quantity: 4, uses: [{ appointment: a._id }, { appointment: b._id }] });
   const calc = await ctrl._calcularComisionesDoctores(sede._id, { start: '2026-11-01', end: '2026-11-30' });
-  assert.deepStrictEqual(calc.lineas.map((l) => l.amount), [2.5, 2.5]);
+  assert.deepStrictEqual(calc.lineas, []);
 });
 
-test('una sesión histórica conciliada usa el valor unitario de su venta', async () => {
+test('una conciliación histórica no sustituye la configuración explícita de servicios', async () => {
   const { sede, doctor, eco, cita } = await escenario();
   await User.updateOne({ _id: doctor._id }, { name: 'Domenica Prueba' });
   await CommissionRule.deleteMany({ doctorServiceDoctor: doctor._id });
@@ -189,13 +191,13 @@ test('una sesión histórica conciliada usa el valor unitario de su venta', asyn
     subtotal: 100, taxAmount: 0, total: 100, paymentMethod: 'efectivo', status: 'completada' });
   await CommissionPrepaidAllocation.create({ appointment: a._id, sale: v._id, product: eco.product });
   let calc = await ctrl._calcularComisionesDoctores(sede._id, { start: '2026-11-01', end: '2026-11-30' });
-  assert.equal(calc.lineas[0].amount, 2.5);
+  assert.deepStrictEqual(calc.lineas, []);
   await Sale.updateOne({ _id: v._id }, { status: 'anulada' });
   calc = await ctrl._calcularComisionesDoctores(sede._id, { start: '2026-11-01', end: '2026-11-30' });
-  assert.equal(calc.lineas[0].amount, 0);
+  assert.deepStrictEqual(calc.lineas, []);
 });
 
-test('una corrección de base cambia la comisión sin cambiar el valor de la cita', async () => {
+test('las antiguas correcciones por paciente no se aplican al nuevo método', async () => {
   const { sede, doctor, eco, cita } = await escenario();
   await User.updateOne({ _id: doctor._id }, { name: 'Domenica Prueba' });
   await CommissionRule.deleteMany({ doctorServiceDoctor: doctor._id });
@@ -204,11 +206,11 @@ test('una corrección de base cambia la comisión sin cambiar el valor de la cit
   const a = await cita({ serviceItem: eco._id, serviceName: eco.name, additionalServices: [], agreedValue: 58 });
   await CommissionBaseOverride.create({ appointment: a._id, doctor: doctor._id, base: 29, reason: 'Valor del servicio confirmado' });
   const calc = await ctrl._calcularComisionesDoctores(sede._id, { start: '2026-10-01', end: '2026-10-31' });
-  assert.equal(calc.lineas[0].amount, 2.9);
+  assert.deepStrictEqual(calc.lineas, []);
   assert.equal((await Appointment.findById(a._id)).agreedValue, 58);
 });
 
-test('la base corregida también aplica al servicio con tarifa base en una cita mixta', async () => {
+test('una tarifa explícita de cero se conserva y no se complementa con porcentajes globales', async () => {
   const { sede, doctor, eco, consulta, cita } = await escenario();
   await User.updateOne({ _id: doctor._id }, { name: 'Domenica Prueba' });
   await CommissionRule.deleteOne({ appointmentService: eco._id });
@@ -219,11 +221,11 @@ test('la base corregida también aplica al servicio con tarifa base en una cita 
   const a = await cita({ agreedValue: 19 });
   await CommissionBaseOverride.create({ appointment: a._id, doctor: doctor._id, base: 19, reason: 'Importe de ecografía confirmado' });
   const calc = await ctrl._calcularComisionesDoctores(sede._id, { start: '2026-10-01', end: '2026-10-31' });
-  assert.equal(calc.lineas.find((l) => l.kind === 'paciente').amount, 1.9);
+  assert.ok(!calc.lineas.some((l) => l.kind === 'paciente'));
   assert.equal(calc.lineas.find((l) => l.kind === 'servicio').amount, 0);
 });
 
-test('tarifa base complementaria paga servicios sin tarifa propia y respeta las tarifas específicas', async () => {
+test('solo comisionan los servicios configurados y no se aplica el antiguo complemento global', async () => {
   const { sede, doctor, eco, consulta, cita } = await escenario();
   await User.updateOne({ _id: doctor._id }, { name: 'Domenica Prueba' });
   await CommissionRule.deleteOne({ appointmentService: eco._id });
@@ -238,13 +240,13 @@ test('tarifa base complementaria paga servicios sin tarifa propia y respeta las 
       { product: consulta.product, productName: consulta.name, category: 'servicio', quantity: 1, unitPrice: 69, lineTotal: 69, subtotal: 69 },
     ], subtotal: 98, taxAmount: 0, total: 98, paymentMethod: 'efectivo', status: 'completada' });
   const calc = await ctrl._calcularComisionesDoctores(sede._id, { start: '2026-11-01', end: '2026-11-30' });
-  assert.equal(calc.lineas.find((l) => l.kind === 'servicio').amount, 3.45);
-  assert.equal(calc.lineas.find((l) => l.kind === 'paciente').amount, 2.9);
+  assert.equal(calc.lineas.find((l) => l.kind === 'servicio').amount, 0.6);
+  assert.ok(!calc.lineas.some((l) => l.kind === 'paciente'));
   await CommissionRule.create({ clinic: sede._id, name: 'Exento', managedFromDoctorCommissions: true,
     doctorCommissionScope: 'service', doctorServiceDoctor: doctor._id, appointmentService: eco._id,
     targetType: 'user', users: [doctor._id], active: true, amountType: 'fixed', amount: 0 });
   const exenta = await ctrl._calcularComisionesDoctores(sede._id, { start: '2026-11-01', end: '2026-11-30' });
-  assert.equal(exenta.lineas.reduce((sum, l) => sum + l.amount, 0), 3.45);
+  assert.equal(exenta.lineas.reduce((sum, l) => sum + l.amount, 0), 0.6);
 });
 
 test('antes de la facturación: cada servicio usa su precio de inventario', async () => {

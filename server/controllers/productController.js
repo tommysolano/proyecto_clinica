@@ -447,6 +447,7 @@ const alineaIva = (body, existing = null) => {
 
 exports.createProduct = async (req, res) => {
   try {
+    delete req.body.commissionPriceHistory;
     let code = String(req.body.code || '').trim();
     if (!code) {
       // Sin código → el sistema lo genera automáticamente.
@@ -495,6 +496,7 @@ exports.previewNextCode = async (req, res) => {
 
 exports.updateProduct = async (req, res) => {
   try {
+    delete req.body.commissionPriceHistory;
     // Catálogo compartido: editable desde cualquier sucursal.
     const existing = await Product.findOne({ _id: req.params.id, clinic: require('../utils/catalogoEmpresa').filtroCatalogo(req.clinicId) });
     if (!existing) return res.status(404).json({ message: 'Producto no encontrado' });

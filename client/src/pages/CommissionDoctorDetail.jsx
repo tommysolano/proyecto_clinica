@@ -336,7 +336,7 @@ export default function CommissionDoctorDetail() {
                       </td>
                       <td className="px-3 py-2 text-slate-600 whitespace-nowrap">
                         {fmtPago(a)}
-                        {!esGeneral && <button type="button" onClick={() => corregirBase(a)} className="block text-xs text-amber-700 underline mt-1">Corregir base de comisión por paciente</button>}
+                        {!esGeneral && (esEnf || nombreReal.toLowerCase() === 'rosi echeverria') && <button type="button" onClick={() => corregirBase(a)} className="block text-xs text-amber-700 underline mt-1">Corregir base de comisión por paciente</button>}
                       </td>
                       <td className="px-3 py-2 min-w-[200px]">
                         {(a.seguimientos || []).length > 0 ? (

@@ -14,6 +14,7 @@ const PrepaidService = require('../models/PrepaidService');
 const CommissionPrepaidAllocation = require('../models/CommissionPrepaidAllocation');
 const CommissionBaseOverride = require('../models/CommissionBaseOverride');
 const Product = require('../models/Product');
+const { inventoryBase, serviceInstant, servicesForDoctor } = require('../utils/commissionInventory');
 const Referral = require('../models/Referral');
 const Conversation = require('../models/Conversation');
 const Patient = require('../models/Patient');
@@ -174,6 +175,9 @@ const saveManagedDoctorRule = async (req, res, scope) => {
     // La derivación admite tarifa por servicio derivado o base (sin servicio).
     const service = isPatientRule ? null : (req.body?.service || null);
     const sinServicio = isPatientRule || (isReferralRule && !service);
+    if (isReferralRule && !service && active !== false) {
+      return res.status(400).json({ message: 'Selecciona el servicio derivado que genera la comisión.' });
+    }
     // «Solo la primera vez» es de las tarifas por servicio atendido.
     const firstTimeOnly = scope === 'service' && req.body?.firstTimeOnly === true;
     // Porcentaje sobre el valor SIN IVA (solo cambia algo en las tarifas por porcentaje).
@@ -238,10 +242,14 @@ const saveManagedDoctorRule = async (req, res, scope) => {
     }
 
     const [doctorDoc, serviceDoc] = await Promise.all([
-      User.findById(doctor).select('name').lean(),
+      User.findById(doctor).select('name clinics').lean(),
       sinServicio ? null : AppointmentServiceItem.findById(service).select('name').lean(),
     ]);
     if (!doctorDoc) return res.status(404).json({ message: 'Doctor no encontrado' });
+    const legacyPolicy = esRosiEcheverria(doctorDoc) || (doctorDoc.clinics || []).some((c) => c.role === NURSE_ROLE);
+    if (!legacyPolicy && isPatientRule && (amountType !== 'fixed' || (req.body.timeBands || []).some((b) => b.amountType === 'percent'))) {
+      return res.status(400).json({ message: 'La comisión por paciente admite solo valores fijos. Configura los porcentajes por servicio.' });
+    }
     if (!sinServicio && !serviceDoc) return res.status(404).json({ message: 'Servicio no encontrado' });
 
     // El ALCANCE es parte de la identidad: la base por paciente y la base por
@@ -252,6 +260,10 @@ const saveManagedDoctorRule = async (req, res, scope) => {
       managedFromDoctorCommissions: true,
       doctorCommissionScope: scope,
     };
+    const compatibleIdentity = scope === 'service' ? {
+      doctorServiceDoctor: doctor, appointmentService: service, managedFromDoctorCommissions: true,
+      $or: [{ doctorCommissionScope: 'service' }, { doctorCommissionScope: { $exists: false } }, { doctorCommissionScope: null }],
+    } : identity;
     const trigger = isReferralRule ? 'referral' : 'appointment_performed';
     let nombre = `${doctorDoc.name} · ${serviceDoc?.name || ''}`;
     if (isPatientRule) nombre = `${doctorDoc.name} · Paciente atendido`;
@@ -264,16 +276,18 @@ const saveManagedDoctorRule = async (req, res, scope) => {
      * si no, la de la otra sede seguiría pagando con el valor viejo.
      */
     if (active === false) {
-      await CommissionRule.deleteMany({ ...identity });
+      await CommissionRule.deleteMany(compatibleIdentity);
       return res.json({ active: false, clinics: clinicIds });
     }
-    const yaExistian = await CommissionRule.find({ ...identity }).distinct('clinic');
+    const yaExistian = await CommissionRule.find(compatibleIdentity).distinct('clinic');
     for (const c of yaExistian) if (!clinicIds.includes(String(c))) clinicIds.push(String(c));
 
     const saved = [];
     for (const clinicId of clinicIds) {
+      const current = await CommissionRule.findOne({ ...identity, clinic: clinicId }).select('_id').lean()
+        || await CommissionRule.findOne({ ...compatibleIdentity, clinic: clinicId }).select('_id').lean();
       const rule = await CommissionRule.findOneAndUpdate(
-        { ...identity, clinic: clinicId },
+        current ? { _id: current._id, clinic: clinicId } : { ...identity, clinic: clinicId },
         {
           $set: {
             clinic: clinicId,
@@ -309,6 +323,7 @@ const saveManagedDoctorRule = async (req, res, scope) => {
         },
         { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true }
       ).lean();
+      await CommissionRule.deleteMany({ ...compatibleIdentity, clinic: clinicId, _id: { $ne: rule._id } });
       saved.push(rule);
     }
     res.json({ active: true, amountType, value, firstTimeOnly, timeBands, minStartTime, percentWithoutVat, clinics: clinicIds, rules: saved });
@@ -339,6 +354,10 @@ exports.saveDoctorBase = async (req, res) => {
     const apt = await Appointment.findById(appointment).populate('doctor', 'name clinics').populate('turns.user', 'name clinics').populate('attendedByNurse', 'name clinics');
     if (!apt || ![...doctoresDeLaCita(apt), ...enfermerosQueAtienden(apt)].some((d) => idDe(d) === String(doctor))) {
       return res.status(404).json({ message: 'La cita no corresponde al profesional.' });
+    }
+    const professional = [...doctoresDeLaCita(apt), ...enfermerosQueAtienden(apt)].find((d) => idDe(d) === String(doctor));
+    if (!esRosiEcheverria(professional) && !(professional?.clinics || []).some((c) => c.role === NURSE_ROLE)) {
+      return res.status(400).json({ message: 'La base de esta comisión procede del precio histórico de inventario, no de una corrección por paciente.' });
     }
     const paid = await CommissionPayout.exists({ doctor, start: { $lte: apt.date }, end: { $gte: apt.date },
       $or: [{ clinics: { $size: 0 } }, { clinics: apt.clinic }] });
@@ -1189,10 +1208,14 @@ const ordenCita = (x, y) =>
   || String(x._id).localeCompare(String(y._id));
 
 /** Catálogo de servicios de agenda: nombre por id e id por nombre normalizado. */
-async function catalogoServicios() {
-  const items = await AppointmentServiceItem.find({}).select('name company excludedCommissionDoctors product').lean();
+async function catalogoServicios(selection = null) {
+  const filter = selection ? { $or: [
+    { _id: { $in: [...new Set(selection.ids.filter(Boolean).map(idDe))] } },
+    { name: { $in: [...new Set(selection.names.filter(Boolean))] } },
+  ] } : {};
+  const items = await AppointmentServiceItem.find(filter).select('name company excludedCommissionDoctors product nursingService').lean();
   const prodIds = [...new Set(items.map((s) => s.product && String(s.product)).filter(Boolean))];
-  const prods = prodIds.length ? await Product.find({ _id: { $in: prodIds } }).select('salePrice taxRate taxCategory priceIncludesVat').lean() : [];
+  const prods = prodIds.length ? await Product.find({ _id: { $in: prodIds } }).select('salePrice taxRate taxCategory priceIncludesVat commissionPriceHistory createdAt updatedAt').lean() : [];
   const precioProducto = new Map(prods.filter((p) => p.salePrice != null).map((p) => [String(p._id), p]));
   const precioPorId = new Map(items.filter((s) => s.product && precioProducto.has(String(s.product))).map((s) => [String(s._id), precioProducto.get(String(s.product))]));
   // «Vital Femenino» es el nombre antiguo de agenda del plan. Se usa el precio
@@ -1207,6 +1230,7 @@ async function catalogoServicios() {
   }
   return {
     nombrePorId: new Map(items.map((s) => [String(s._id), s.name])),
+    nursingById: new Map(items.map((s) => [String(s._id), !!s.nursingService])),
     // Producto de inventario de cada servicio de agenda y su precio de lista: con ellos se
     // reparte el valor de una visita de varios servicios (ver basesPorServicio).
     productoPorId: new Map(items.filter((s) => s.product).map((s) => [String(s._id), String(s.product)])),
@@ -1600,12 +1624,12 @@ async function derivacionesIndicadas(appts, catalogo) {
  */
 async function calcularComisionesDoctores(clinicIdSesion, params = {}) {
   const { query, estados, startDate, endDate } = await construirQueryResumen({ query: params, clinicId: clinicIdSesion });
-  const catalogo = await catalogoServicios();
   const doctoresFiltro = parseList(params.doctor);
   const area = areaDe(params.area);
 
   const POP_DOCTOR = 'name specialty clinics worksInAllClinics companies active';
   const appts = await Appointment.find(query)
+    .select('date startTime status clinic patient doctor turns attendedByNurse serviceItem serviceName additionalServices services serviceAttendants agreedValue advancePayment advanceAmount isCanje isCortesia noChargeServices')
     .populate('doctor', POP_DOCTOR)
     .populate('clinic', 'name nombreComercial')
     .populate('patient', 'firstName lastName')
@@ -1621,7 +1645,12 @@ async function calcularComisionesDoctores(clinicIdSesion, params = {}) {
   // cita realizada, que es lo único que devenga una derivación.
   const { query: qSinDoctor } = await construirQueryResumen({ query: params, clinicId: clinicIdSesion }, { sinDoctor: true });
   const qDerivadas = { ...qSinDoctor, status: { $in: ESTADOS_ATENDIDA }, referral: { $ne: null } };
+  // Restrict referrals at the database rather than loading every doctor's referrals.
+  if (doctoresFiltro.length && !esEnfermeria(area)) {
+    qDerivadas.referral = { $in: await Referral.find({ fromDoctor: { $in: doctoresFiltro } }).distinct('_id') };
+  }
   const derivadas = esEnfermeria(area) ? [] : (await Appointment.find(qDerivadas)
+    .select('date startTime status clinic patient doctor turns referral serviceItem serviceName additionalServices services serviceAttendants agreedValue advancePayment advanceAmount isCanje isCortesia noChargeServices')
     .populate({ path: 'referral', select: 'fromDoctor', populate: { path: 'fromDoctor', select: POP_DOCTOR } })
     .populate('doctor', 'name')
     .populate('clinic', 'name nombreComercial')
@@ -1632,8 +1661,13 @@ async function calcularComisionesDoctores(clinicIdSesion, params = {}) {
       && (!doctoresFiltro.length || doctoresFiltro.includes(String(a.referral.fromDoctor._id))));
   // Valor de cada cita = lo facturado (o lo escrito en las anteriores a la facturación).
   // `ivaCatalogo`: las tarifas «sin IVA» necesitan el IVA de las citas sin factura.
-  await anotarFacturadoComisiones([...appts, ...derivadas], { ivaCatalogo: true });
-  await anotarBasesPrepagadas([...appts, ...derivadas]);
+  // Billing reconciliation is only needed by nursing and the pending Rosi policy.
+  const legacyAppointments = esEnfermeria(area) ? [...appts, ...derivadas]
+    : [...appts, ...derivadas].filter((a) => doctoresQueCuentan(a, [], area).some(esRosiEcheverria) || esRosiEcheverria(a.referral?.fromDoctor));
+  if (legacyAppointments.length) {
+    await anotarFacturadoComisiones(legacyAppointments, { ivaCatalogo: true });
+    await anotarBasesPrepagadas(legacyAppointments);
+  }
 
   const doctores = new Map();
   for (const a of appts) {
@@ -1642,6 +1676,11 @@ async function calcularComisionesDoctores(clinicIdSesion, params = {}) {
   for (const a of derivadas) {
     const d = a.referral.fromDoctor;
     if (!doctores.has(String(d._id))) doctores.set(String(d._id), d);
+  }
+  // Configuration must be editable even when a doctor had no appointments.
+  if (doctoresFiltro.length) {
+    const selected = await User.find({ _id: { $in: doctoresFiltro } }).select(POP_DOCTOR).lean();
+    for (const d of selected) doctores.set(String(d._id), d);
   }
   const doctorIds = [...doctores.keys()];
   const clinicIds = [...new Set([...appts, ...derivadas].map((a) => idDe(a.clinic)).filter(Boolean))];
@@ -1652,7 +1691,7 @@ async function calcularComisionesDoctores(clinicIdSesion, params = {}) {
      * el período (oct-2026): si una sede no tiene tarifa para un servicio, se
      * usa la que el doctor tiene para ese servicio en otra (ver `reglaParaCita`).
      */
-    doctorIds.length && clinicIds.length
+    doctorIds.length
       ? CommissionRule.find({
           managedFromDoctorCommissions: true,
           active: true,
@@ -1673,6 +1712,11 @@ async function calcularComisionesDoctores(clinicIdSesion, params = {}) {
       : [],
     doctorIds.length ? CommissionBaseOverride.find({ appointment: { $in: appts.map((a) => a._id) }, doctor: { $in: doctorIds } }).lean() : [],
   ]);
+  const relevantAppointments = [...appts, ...derivadas];
+  const catalogo = await catalogoServicios(legacyAppointments.length ? null : {
+    ids: [...reglas.map((r) => r.appointmentService), ...relevantAppointments.flatMap((a) => [a.serviceItem, ...(a.additionalServices || []).map((s) => s.serviceItem)])],
+    names: relevantAppointments.flatMap((a) => [a.serviceName, ...(a.additionalServices || []).map((s) => s.name), ...(a.services || []).map((s) => s.name)]),
+  });
   const baseCorregida = new Map(correccionesBase.map((c) => [`${idDe(c.appointment)}|${idDe(c.doctor)}`, c.base]));
 
   const reglasDe = (doctorId, scope, clinicId) => reglas.filter((r) =>
@@ -1724,6 +1768,7 @@ async function calcularComisionesDoctores(clinicIdSesion, params = {}) {
   const lineas = [];
   const apptDe = new Map([...appts, ...derivadas].map((a) => [String(a._id), a]));
   const ruleDe = new Map(reglas.map((r) => [String(r._id), r]));
+  const usedPaidLines = new Set();
   const agregar = (l) => {
     const pago = pagoQueCubre(l.doctorId, l.clinicId, l.date);
     const apt = apptDe.get(l.apptId);
@@ -1731,11 +1776,24 @@ async function calcularComisionesDoctores(clinicIdSesion, params = {}) {
     const services = apt ? serviciosDeCita(apt, catalogo, { soloCobrables: true }) : [];
     const gratuitas = services.length && services.every((s) => catalogo.precioPorId.get(s.id)?.salePrice === 0);
     const corregida = l.kind === 'paciente' && baseCorregida.has(`${l.apptId}|${l.doctorId}`);
-    const pendingBase = !corregida && !gratuitas && cfg.amountType === 'percent' && cfg.percent > 0
+    const pendingBase = l.calculationSource === 'inventory' ? !!l.priceIssue : !corregida && !gratuitas && cfg.amountType === 'percent' && cfg.percent > 0
       && !l.repetida && !l.antesDeHora && apt
       && !Object.keys(apt._basesPrepagadas || {}).length
       && (valorDeCita(apt) == null || (!(apt._facturado?.ventas > 0) && apt.agreedValue == null && apt.advancePayment === 'abono'));
-    lineas.push({ ...l, pendingBase: !!pendingBase, amount: +num(l.amount).toFixed(2), pagada: !!pago, payoutId: pago ? String(pago._id) : null });
+    const candidates = (pago?.lines || []).map((v, index) => ({ v, index })).filter(({ v, index }) =>
+      idDe(v.appointment) === l.apptId && v.kind === l.kind && !usedPaidLines.has(`${pago._id}|${index}`));
+    const frozen = candidates.find(({ v }) => v.ruleId && idDe(v.ruleId) === l.ruleId)
+      || candidates.find(({ v }) => v.serviceName === l.serviceName || v.concept?.endsWith(` · ${l.serviceName}`))
+      || (l.kind === 'paciente' && candidates.length === 1 ? candidates[0] : null);
+    // A payment freezes its lines; later configuration must not create new
+    // supposedly-paid commissions inside an already liquidated period.
+    if (pago && !frozen) return;
+    if (frozen) usedPaidLines.add(`${pago._id}|${frozen.index}`);
+    lineas.push({ ...l, percent: l.percent ?? (cfg.amountType === 'percent' ? cfg.percent : null), ...(frozen ? {
+      base: frozen.v.base ?? l.base, percent: frozen.v.percent ?? l.percent ?? (cfg.amountType === 'percent' ? cfg.percent : null),
+      inventoryPrice: frozen.v.inventoryPrice, priceValidFrom: frozen.v.priceValidFrom, priceIssue: '',
+    } : {}), pendingBase: frozen ? false : !!pendingBase, amount: +num(frozen ? frozen.v.amount : l.amount).toFixed(2),
+    pagada: !!pago, payoutId: pago ? String(pago._id) : null });
   };
 
   for (const appt of appts) {
@@ -1755,7 +1813,18 @@ async function calcularComisionesDoctores(clinicIdSesion, params = {}) {
       let cubierta = false;
       const sinTarifa = [];
       const servicios = serviciosDeCita(appt, catalogo, { soloCobrables: true });
-      const permitidos = area === 'doctor' && !rosi ? servicios.filter((svc) => !servicioExcluido(svc, catalogo, doctorId)) : servicios;
+      const propios = area === 'doctor' && !rosi ? servicesForDoctor(appt, doctorId, servicios, { catalog: catalogo }) : servicios;
+      const permitidos = area === 'doctor' && !rosi ? propios.filter((svc) => !servicioExcluido(svc, catalogo, doctorId)) : propios;
+      if (area === 'doctor' && !rosi) {
+        for (const svc of servicios) {
+          const rule = reglaServicioParaCita(doctorId, clinicId, svc);
+          const assigned = (appt.serviceAttendants || []).find((a) => idDe(a.serviceItem) === svc.id);
+          if (!rule || servicioExcluido(svc, catalogo, doctorId) || propios.some((s) => s.id === svc.id)
+            || (assigned && (assigned.kind === 'enfermeria' || assigned.doctors?.length))) continue;
+          agregar({ ...comun, kind: 'servicio', ruleId: String(rule._id), serviceKey: svc.key, serviceName: svc.name,
+            amount: 0, base: 0, calculationSource: 'inventory', priceIssue: 'Falta asignar el responsable del servicio' });
+        }
+      }
       for (const svc of permitidos) {
         const rule = reglaServicioParaCita(doctorId, clinicId, svc);
         if (!rule) { sinTarifa.push(svc); continue; }
@@ -1765,10 +1834,17 @@ async function calcularComisionesDoctores(clinicIdSesion, params = {}) {
         // cubierta: la base por paciente no la reemplaza).
         const antes = !rosi && antesDeHora(rule, appt, doctorId);
         // Lo pagado por ESTE servicio, no por toda la visita (ver basesPorServicio).
-        const base = baseDeServicio(rule, appt, svc, servicios, catalogo, rosi);
+        const useInventory = area === 'doctor' && !rosi;
+        const cfg = cfgDeRegla(rule, appt);
+        const price = useInventory && cfg.amountType === 'percent' && cfg.percent > 0 && !repetida && !antes
+          ? inventoryBase(catalogo.precioPorId.get(svc.id), serviceInstant(appt, doctorId), rule.percentWithoutVat) : null;
+        const base = useInventory ? (price?.base ?? 0) : baseDeServicio(rule, appt, svc, servicios, catalogo, rosi);
         agregar({
           ...comun, kind: 'servicio', ruleId: String(rule._id), serviceKey: svc.key, serviceName: svc.name,
           base,
+          calculationSource: useInventory ? 'inventory' : 'legacy',
+          priceIssue: price?.reason || '', percent: cfg.amountType === 'percent' ? cfg.percent : null,
+          inventoryPrice: price?.price, priceValidFrom: price?.priceValidFrom,
           amount: repetida || antes ? 0 : calcAmount(cfgDeRegla(rule, appt), base), repetida,
           antesDeHora: antes ? rule.minStartTime : '',
           franja: etiquetaFranja(franjaDeRegla(rule, appt)),
@@ -1778,21 +1854,25 @@ async function calcularComisionesDoctores(clinicIdSesion, params = {}) {
       // mismo: una tarifa de servicio REEMPLAZA a la base, no se suma. Un servicio
       // de «solo primera vez» repetido también cubre la cita (paga cero): si no,
       // la base pagaría justo lo que la regla dice que ya no se paga.
-      const reglaPaciente = reglaBaseParaCita(doctorId, 'patient', clinicId);
+      const candidatePatientRule = reglaBaseParaCita(doctorId, 'patient', clinicId);
+      // Old global percentages cannot silently become a whitelist of services.
+      const reglaPaciente = area === 'doctor' && !rosi && candidatePatientRule?.amountType === 'percent' ? null : candidatePatientRule;
       const complementar = cubierta && sinTarifa.length && reglaPaciente?.patientRateForUnconfiguredServices
         && cfgDeRegla(reglaPaciente, appt).amountType === 'percent';
-      if ((!cubierta && (!servicios.length || permitidos.length)) || complementar) {
+      const patientEligible = !servicios.length || permitidos.length || (!appt.serviceAttendants?.length
+        && servicios.some((svc) => !servicioExcluido(svc, catalogo, doctorId)));
+      if ((!cubierta && patientEligible) || complementar) {
         const rule = reglaPaciente;
         if (rule) {
           const antes = !rosi && antesDeHora(rule, appt, doctorId);
           const bases = complementar ? basesPorServicio(appt, servicios, catalogo, { sinIva: !!rule.percentWithoutVat, paraRosi: rosi }) : null;
-          let basePaciente = complementar
+          let basePaciente = cfgDeRegla(rule, appt).amountType === 'fixed' ? 0 : complementar
             ? sinTarifa.reduce((total, svc) => total + num(bases.get(svc.key)), 0)
             : basePacienteConPrepago(rule, appt, servicios, catalogo);
           const correccion = baseCorregida.get(`${idDe(appt)}|${doctorId}`);
           if (correccion != null) basePaciente = correccion;
           agregar({
-            ...comun, kind: 'paciente', ruleId: String(rule._id), serviceKey: '', serviceName: (complementar ? sinTarifa : serviciosDeCita(appt, catalogo)).map((svc) => svc.name).join(', ') || '—',
+            ...comun, kind: 'paciente', ruleId: String(rule._id), serviceKey: '', serviceName: area === 'doctor' && !rosi ? 'Atención por paciente' : (complementar ? sinTarifa : serviciosDeCita(appt, catalogo)).map((svc) => svc.name).join(', ') || '—',
             base: basePaciente,
             amount: antes ? 0 : calcAmount(cfgDeRegla(rule, appt), basePaciente),
             antesDeHora: antes ? rule.minStartTime : '',
@@ -1813,6 +1893,26 @@ async function calcularComisionesDoctores(clinicIdSesion, params = {}) {
     const svcs = rosi ? todosServicios : todosServicios.filter((svc) => !servicioExcluido(svc, catalogo, doctorId));
     if (todosServicios.length && !svcs.length) continue;
     const reglasDeriva = reglasDe(doctorId, 'referral', clinicId);
+    if (!rosi) {
+      // Every configured referred service earns its own commission, once per
+      // performed appointment. The referring doctor is not the attending doctor.
+      for (const svc of svcs) {
+        const rule = reglaDeServicio(reglasDeriva, svc) || reglaDeServicio(reglasDe(doctorId, 'referral'), svc);
+        if (!rule) continue;
+        const cfg = cfgDeRegla(rule, cita);
+        const price = cfg.amountType === 'percent' && cfg.percent > 0
+          ? inventoryBase(catalogo.precioPorId.get(svc.id), serviceInstant(cita, cita.doctor), rule.percentWithoutVat) : null;
+        agregar({ doctorId, apptId: String(cita._id), date: cita.date, clinicId,
+          patient: nombrePaciente(cita.patient), base: price?.base ?? 0,
+          kind: 'derivacion', ruleId: String(rule._id), porServicio: true,
+          serviceKey: svc.key, serviceName: svc.name, atendidaPor: cita.doctor?.name || '',
+          calculationSource: 'inventory', priceIssue: price?.reason || '',
+          percent: cfg.amountType === 'percent' ? cfg.percent : null,
+          inventoryPrice: price?.price, priceValidFrom: price?.priceValidFrom,
+          amount: calcAmount(cfg, price?.base ?? 0), franja: etiquetaFranja(franjaDeRegla(rule, cita)) });
+      }
+      continue;
+    }
     let rule = null;
     let svc = svcs[0] || { key: '', name: cita.serviceName || '—' };
     for (const s of svcs) {
@@ -1832,6 +1932,21 @@ async function calcularComisionesDoctores(clinicIdSesion, params = {}) {
       amount: calcAmount(cfgDeRegla(rule, cita), base),
       franja: etiquetaFranja(franjaDeRegla(rule, cita)),
     });
+  }
+
+  // A paid line survives removal of a rate: the payment is a frozen historical record.
+  for (const payment of pagos) {
+    for (const [index, paid] of (payment.lines || []).entries()) {
+      if (usedPaidLines.has(`${payment._id}|${index}`) || paid.kind === 'ajuste') continue;
+      const appointment = apptDe.get(idDe(paid.appointment));
+      if (!appointment) continue;
+      const serviceName = paid.serviceName || String(paid.concept || '').split(' · ').slice(2).join(' · ') || 'Comisión pagada';
+      lineas.push({ doctorId: idDe(payment.doctor), apptId: idDe(paid.appointment), date: appointment.date,
+        clinicId: idDe(appointment.clinic), patient: nombrePaciente(appointment.patient), kind: paid.kind,
+        ruleId: idDe(paid.ruleId), serviceKey: normalizeServiceName(serviceName), serviceName,
+        amount: num(paid.amount), base: paid.base, percent: paid.percent, calculationSource: paid.calculationSource,
+        pagada: true, payoutId: idDe(payment), pendingBase: false, porServicio: paid.kind === 'derivacion' });
+    }
   }
 
   // Un ajuste está pagado si su rango entero cae dentro de un pago del doctor.
@@ -1894,23 +2009,12 @@ async function pageProfessionals(req) {
   if (String(req.query.paged) !== '1') return null;
   const { listPage } = require('../utils/listPage');
   const paging = listPage({ ...req.query, limit: Math.min(10, Number(req.query.limit) || 5) });
-  const { query } = await construirQueryResumen(req);
-  // Primero se leen solo las identidades de quienes tuvieron actividad. El
-  // cálculo de ventas, historias, tarifas y pagos se limita después a la página.
-  const appointments = await Appointment.find(query)
-    .select('doctor attendedByNurse turns.kind turns.user turns.status turns.order').lean();
   const filter = parseList(req.query.doctor);
-  const ids = new Set(appointments.flatMap((a) => doctoresQueCuentan(a, filter, areaDe(req.query.area)).map(idDe)));
-  if (!esEnfermeria(req.query.area)) {
-    const { query: base } = await construirQueryResumen(req, { sinDoctor: true });
-    const referred = await Appointment.find({ ...base, status: { $in: ESTADOS_ATENDIDA }, referral: { $ne: null } })
-      .select('referral').populate('referral', 'fromDoctor').lean();
-    for (const a of referred) {
-      const id = idDe(a.referral?.fromDoctor);
-      if (id && (!filter.length || filter.includes(id))) ids.add(id);
-    }
-  }
-  const roster = await User.find({ _id: { $in: [...ids] } }).select('name').sort({ name: 1, _id: 1 }).lean();
+  const roles = esEnfermeria(req.query.area) ? [NURSE_ROLE] : DOCTOR_LIKE_ROLES;
+  const clinic = req.query.clinic && req.query.clinic !== 'all' ? req.query.clinic : null;
+  const scope = clinic ? User.enSucursal(clinic, roles) : { 'clinics.role': { $in: roles } };
+  const roster = await User.find({ ...scope, ...(filter.length ? { _id: { $in: filter } } : { active: { $ne: false } }) })
+    .select('name').sort({ name: 1, _id: 1 }).lean();
   return { ...paging, total: roster.length, pages: Math.ceil(roster.length / paging.limit), ids: roster.slice(paging.skip, paging.skip + paging.limit).map(idDe) };
 }
 
@@ -1951,6 +2055,14 @@ exports.doctorSummary = async (req, res) => {
     };
     const rolDe = (doc, clinicId) => (doc.clinics || []).find((c) => String(c.clinic?._id || c.clinic) === clinicId)?.role
       || (coversClinic(doc, clinicId) ? roleForCoveredClinic(doc, clinicId) : null);
+    for (const doc of doctores.values()) {
+      const fila = filaDe(doc);
+      const scoped = reglas.filter((r) => String(r.doctorServiceDoctor) === String(doc._id)
+        && (!req.query.clinic || req.query.clinic === 'all' || String(r.clinic) === String(req.query.clinic)));
+      const clinics = scoped.length ? scoped.map((r) => String(r.clinic))
+        : (doc.clinics || []).filter((c) => !req.query.clinic || req.query.clinic === 'all' || String(c.clinic) === String(req.query.clinic)).map((c) => String(c.clinic));
+      for (const c of clinics) { fila.clinicIds.add(c); fila.referralClinicIds.add(c); const role = rolDe(doc, c); if (role) fila.roles.add(role); }
+    }
 
     // Los totales de arriba cuentan cada CITA una vez: con dos doctores en la
     // misma cita, sumar las filas de los doctores la contaría dos veces.
@@ -1976,7 +2088,10 @@ exports.doctorSummary = async (req, res) => {
         // GENERADO: lo que pagaron los pacientes por las citas que el doctor atendió.
         if (esAtendida(appt)) fila.generated += appointmentPaymentValue(appt);
 
-        for (const s of serviciosDeCita(appt, catalogo)) {
+        const allServices = serviciosDeCita(appt, catalogo);
+        const ownServices = area === 'doctor' && !esRosiEcheverria(doc)
+          ? servicesForDoctor(appt, String(doc._id), allServices, { catalog: catalogo }) : allServices;
+        for (const s of ownServices) {
           let svc = fila.services.find((x) => x.key === s.key);
           if (!svc) {
             svc = { name: s.name, key: s.key, serviceId: s.id, count: 0, byStatus: {}, clinicIds: new Set() };
@@ -2011,7 +2126,8 @@ exports.doctorSummary = async (req, res) => {
     // Derivaciones INDICADAS en las citas del filtro y si se realizaron.
     // Enfermería no deriva: sin esta pregunta, sus citas con derivaciones del
     // doctor le saldrían como suyas.
-    const indicadas = esEnfermeria(area) ? [] : await derivacionesIndicadas(appts.filter(esAtendida), catalogo);
+    // Clinical histories and indications are loaded by the detail screen only.
+    const indicadas = [];
     const indicadasPorDoctor = new Map();
     for (const d of indicadas) {
       if (!indicadasPorDoctor.has(d.fromDoctorId)) indicadasPorDoctor.set(d.fromDoctorId, []);
@@ -2034,6 +2150,24 @@ exports.doctorSummary = async (req, res) => {
       const doctorId = f.doctorId;
       const misLineas = lineas.filter((l) => l.doctorId === doctorId);
       const misReglas = reglas.filter((r) => String(r.doctorServiceDoctor) === doctorId);
+      // Configured services drive the editor, including services with zero activity.
+      const configured = (scope) => {
+        const seen = new Set();
+        return misReglas.filter((r) => (r.doctorCommissionScope || 'service') === scope && r.appointmentService)
+          .map((r) => {
+            const serviceId = String(r.appointmentService);
+            if (seen.has(serviceId)) return null;
+            seen.add(serviceId);
+            const name = catalogo.nombrePorId.get(serviceId) || 'Servicio antiguo';
+            const key = normalizeServiceName(name);
+            const observed = (scope === 'service' ? f.services : f.referralServices).find((s) => s.serviceId === serviceId);
+            return { name, key, serviceId, count: observed?.count || 0, byStatus: observed?.byStatus || {},
+              realizadas: new Set(misLineas.filter((l) => l.kind === 'derivacion' && l.serviceKey === key).map((l) => l.apptId)).size,
+              clinicIds: new Set(misReglas.filter((x) => (x.doctorCommissionScope || 'service') === scope && String(x.appointmentService) === serviceId).map((x) => String(x.clinic))) };
+          }).filter(Boolean);
+      };
+      f.services = configured('service');
+      f.referralServices = configured('referral');
       /**
        * La tarifa que RIGE en cada sucursal del conjunto: la suya o, si no
        * tiene, la del doctor en otra sede (igual que el cálculo, ver
@@ -2053,7 +2187,8 @@ exports.doctorSummary = async (req, res) => {
       const services = f.services.map((s) => {
         const clinicSet = new Set(s.clinicIds);
         const configs = efectivas('service', clinicSet, (r) => !!reglaDeServicio([r], { id: s.serviceId, key: s.key }));
-        const suyas = misLineas.filter((l) => l.kind === 'servicio' && l.serviceKey === s.key);
+        const ruleIds = new Set(configs.map((r) => String(r._id)));
+        const suyas = misLineas.filter((l) => l.kind === 'servicio' && ruleIds.has(l.ruleId));
         return {
           name: s.name,
           serviceId: s.serviceId,
@@ -2093,7 +2228,7 @@ exports.doctorSummary = async (req, res) => {
           realizadas: s.realizadas,
           clinicIds: [...set],
           commission: s.serviceId
-            ? resumenTarifa(configs, sumar(derivLineas.filter((l) => l.porServicio && l.serviceKey === s.key)), set.size)
+            ? resumenTarifa(configs, sumar(derivLineas.filter((l) => l.porServicio && configs.some((r) => String(r._id) === l.ruleId))), set.size)
             : null,
         };
       });
@@ -2132,6 +2267,10 @@ exports.doctorSummary = async (req, res) => {
         byStatus: f.byStatus,
         services,
         patientCommission,
+        needsServiceConfiguration: area === 'doctor' && !esRosiEcheverria(doctores.get(doctorId))
+          && misReglas.some((r) => r.doctorCommissionScope === 'patient' && r.amountType === 'percent'),
+        legacyCalculation: esRosiEcheverria(doctores.get(doctorId)) || esEnfermeria(area),
+        priceIssues: [...new Set(misLineas.filter((l) => l.priceIssue).map((l) => `${l.serviceName}: ${l.priceIssue}`))],
         referralCommission,
         referralServices,
         referrals: {
@@ -2220,6 +2359,27 @@ exports.doctorOptions = async (req, res) => {
   } catch (e) {
     res.status(500).json({ message: 'Error al obtener los doctores', error: e.message });
   }
+};
+
+exports.commissionServices = async (req, res) => {
+  try {
+    await require('../utils/serviciosInventario').sincronizarServiciosInventario();
+    const q = String(req.query.q || '').trim().slice(0, 100);
+    const words = q.split(/\s+/).filter(Boolean).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    const items = await AppointmentServiceItem.find({ active: { $ne: false }, product: { $ne: null },
+      ...(words.length ? { $and: words.map((w) => ({ $or: [
+        { name: { $regex: w, $options: 'i' } },
+        { slug: { $regex: w.normalize('NFD').replace(/[\u0300-\u036f]/g, ''), $options: 'i' } },
+      ] })) } : {}) })
+      .select('name product company').sort({ name: 1, _id: 1 }).limit(50)
+      .populate('company', 'name')
+      .populate('product', 'name salePrice taxRate taxCategory priceIncludesVat active disabled bookableWhenDisabled').lean();
+    res.json(items.filter((s) => s.product && s.product.active !== false && (!s.product.disabled || s.product.bookableWhenDisabled)).map((s) => ({
+      serviceId: String(s._id), name: s.name, productId: String(s.product._id),
+      companyName: s.company?.name || '',
+      salePrice: s.product.salePrice, taxRate: s.product.taxRate, priceIncludesVat: s.product.priceIncludesVat !== false,
+    })));
+  } catch (e) { res.status(500).json({ message: 'Error al buscar servicios', error: e.message }); }
 };
 
 /**
@@ -3182,6 +3342,13 @@ exports.postCommissions = async (req, res) => {
 
     const { rules, detail } = await computeCommissions(req.clinicId, startDate, endDate);
     if (!rules.length) return res.status(400).json({ message: 'No hay reglas de comisión activas' });
+    const oldPatientRules = rules.filter((r) => r.managedFromDoctorCommissions && r.doctorCommissionScope === 'patient' && r.amountType === 'percent');
+    if (oldPatientRules.length) {
+      const professionals = await User.find({ _id: { $in: oldPatientRules.map((r) => r.doctorServiceDoctor) } }).select('name clinics').lean();
+      if (professionals.some((u) => !esRosiEcheverria(u) && !(u.clinics || []).some((c) => c.role === NURSE_ROLE))) {
+        return res.status(409).json({ message: 'Configura los servicios de las antiguas bases porcentuales antes de contabilizar.', code: 'COMMISSION_SERVICE_CONFIGURATION_REQUIRED' });
+      }
+    }
     if (detail.some((d) => d.pendingBase)) return res.status(409).json({
       message: 'Hay citas sin una base completa para la comisión. Verifica sus cobros o corrige la base antes de contabilizar el período.',
       code: 'COMMISSION_BASE_PENDING',
@@ -3341,9 +3508,15 @@ exports.createPayouts = async (req, res) => {
     const calc = await calcularComisionesDoctores(req.clinicId, {
       start, end, clinic: porSucursal ? String(clinic) : 'all', doctor: doctors.join(','), area: areaDe(req.body?.area),
     });
+    const globalPercentages = calc.reglas.filter((r) => r.doctorCommissionScope === 'patient' && r.amountType === 'percent'
+      && !esRosiEcheverria(calc.doctores.get(String(r.doctorServiceDoctor))) && calc.area === AREA_DOCTOR);
+    if (globalPercentages.length) return res.status(409).json({
+      message: 'Configura los servicios de la antigua comisión porcentual y reemplaza o elimina la base porcentual antes de pagar.',
+      code: 'COMMISSION_SERVICE_CONFIGURATION_REQUIRED',
+    });
     const unresolved = calc.lineas.filter((l) => l.pendingBase && !l.pagada);
     if (unresolved.length) return res.status(409).json({
-      message: `Hay ${new Set(unresolved.map((l) => l.apptId)).size} citas sin una base completa para la comisión. Verifica sus cobros o registra una corrección de base antes de marcar el período como pagado.`,
+      message: `Hay ${new Set(unresolved.map((l) => l.apptId)).size} citas pendientes de revisar. Verifica sus asignaciones y precios históricos de inventario antes de pagar.`,
       code: 'COMMISSION_BASE_PENDING',
     });
 
@@ -3375,6 +3548,8 @@ exports.createPayouts = async (req, res) => {
             kind: l.kind,
             concept: `${fmtDia(l.date)} · ${l.patient} · ${l.serviceName}`,
             amount: l.amount,
+            ruleId: l.ruleId || null, serviceName: l.serviceName, base: l.base, percent: l.percent,
+            inventoryPrice: l.inventoryPrice, priceValidFrom: l.priceValidFrom, calculationSource: l.calculationSource,
           })),
           ...ajustes.map((a) => ({ appointment: null, kind: 'ajuste', concept: a.note || 'Ajuste manual', amount: a.amount })),
         ],
@@ -3430,31 +3605,9 @@ exports.doctorReportPdf = async (req, res) => {
     const doctorName = calc.doctores.get(doctorId)?.name
       || (esEnfermeria(area) ? '' : appts.find((a) => a.doctor?.name)?.doctor?.name) || rotulo;
 
-    const lineasConComision = calc.lineas.filter((l) => !doctorId || l.doctorId === doctorId);
-    /**
-     * LAS CITAS QUE NO PAGARON TAMBIÉN VAN (oct-2026). El PDF solo listaba las
-     * filas con comisión, así que con 20 citas en pantalla salían 11 y no había
-     * forma de saber cuáles faltaban ni por qué. Ahora cada cita del doctor sin
-     * comisión sale en $0.00 con su motivo.
-     */
-    const conLinea = new Set(lineasConComision.filter((l) => l.kind !== 'derivacion').map((l) => l.apptId));
-    const sinComision = doctorId
-      ? appts
-          .filter((a) => doctoresQueCuentan(a, [doctorId], area).length && !conLinea.has(String(a._id)))
-          .map((a) => {
-            const motivo = a.isCanje ? 'canje: no genera comisión'
-              : a.isCortesia ? 'cortesía: no genera comisión'
-              : !esAtendida(a) ? 'cita no atendida'
-              : serviciosDeCita(a, calc.catalogo, { soloCobrables: true }).some((s) => servicioExcluido(s, calc.catalogo, doctorId))
-                ? 'servicio excluido de comisiones' : 'sin tarifa definida para este servicio';
-            const servicios = serviciosDeCita(a, calc.catalogo).map((s) => s.name).join(', ') || a.serviceName || '—';
-            return {
-              kind: 'sin_comision', date: a.date, patient: nombrePaciente(a.patient),
-              serviceName: `${servicios} — ${motivo}`, amount: 0,
-            };
-          })
-      : [];
-    const lineas = [...lineasConComision, ...sinComision]
+    const lineasConComision = calc.lineas.filter((l) => (!doctorId || l.doctorId === doctorId) && l.amount !== 0 && !l.pendingBase);
+    // Only actual commission lines belong in the liquidation PDF.
+    const lineas = [...lineasConComision]
       .sort((a, b) => new Date(a.date) - new Date(b.date));
     const ajustes = [...calc.ajustesPorDoctor.entries()]
       .filter(([did]) => !doctorId || did === doctorId)
@@ -3482,10 +3635,12 @@ exports.doctorReportPdf = async (req, res) => {
               <td>${escapeHtml(fechaCorta(l.date))}</td>
               <td>${escapeHtml(l.patient)}</td>
               <td>${escapeHtml(concepto)}</td>
+              <td class="num">${l.percent != null ? fmtMoney(l.base) : '—'}</td>
+              <td class="num">${l.percent != null ? `${l.percent}%` : 'Fija'}</td>
               <td class="num">${fmtMoney(l.amount)}</td>
             </tr>`;
         }).join('')
-      : '<tr><td colspan="4" class="vacio">Sin comisiones en el período.</td></tr>';
+      : '<tr><td colspan="6" class="vacio">Sin comisiones en el período.</td></tr>';
 
     const filasAjustes = ajustes.map((a) => `
             <tr>
@@ -3532,13 +3687,15 @@ exports.doctorReportPdf = async (req, res) => {
   </div>
 
   <div class="subtitulo">Detalle de comisiones</div>
-  ${lineasConComision.some((l) => l.pendingBase) ? '<p><b>CÁLCULO PARCIAL:</b> existen citas con base pendiente de verificar. Los importes todavía no representan una liquidación definitiva.</p>' : ''}
+  ${calc.lineas.some((l) => (!doctorId || l.doctorId === doctorId) && l.pendingBase) ? '<p><b>Liquidación parcial:</b> hay precios históricos pendientes de verificar. Esas filas no se incluyen en el importe liquidable.</p>' : ''}
   <table>
     <thead>
       <tr>
         <th>Fecha</th>
         <th>Paciente</th>
         <th>Concepto</th>
+        <th class="num">Base</th>
+        <th class="num">Tarifa</th>
         <th class="num">Comisión</th>
       </tr>
     </thead>

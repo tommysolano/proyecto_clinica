@@ -18,6 +18,7 @@ const AppointmentServiceItem = require('../models/AppointmentServiceItem');
 const ClinicalRecord = require('../models/ClinicalRecord');
 const Referral = require('../models/Referral');
 const CommissionRule = require('../models/CommissionRule');
+const Product = require('../models/Product');
 const ctrl = require('../controllers/commissionController');
 
 let mongod;
@@ -112,7 +113,8 @@ test('derivación: paga solo cuando el paciente se la REALIZA, y el detalle dice
     clinics: [{ clinic: clinic._id, role: 'ginecologia' }],
   });
   const paciente = await Patient.create({ clinic: clinic._id, firstName: 'Paciente', lastName: 'Derivado' });
-  const ecografia = await AppointmentServiceItem.create({ clinic: clinic._id, name: 'Ecografía', slug: 'ecografia' });
+  const product = await Product.create({ clinic: clinic._id, name: 'Ecografía', code: 'ECO', category: 'servicio', salePrice: 50, taxRate: 0, taxCategory: 'IVA_0', createdAt: new Date('2026-01-01') });
+  const ecografia = await AppointmentServiceItem.create({ clinic: clinic._id, name: 'Ecografía', slug: 'ecografia', product: product._id });
   const laboratorio = await AppointmentServiceItem.create({ clinic: clinic._id, name: 'Laboratorio', slug: 'laboratorio' });
   const consulta = await AppointmentServiceItem.create({ clinic: clinic._id, name: 'Consulta general', slug: 'consulta general' });
 
@@ -145,9 +147,9 @@ test('derivación: paga solo cuando el paciente se la REALIZA, y el detalle dice
   referral.appointment = derivada._id;
   await referral.save();
 
-  // 10% por cualquier derivación realizada.
+  // 10% por derivación al servicio configurado, sobre inventario.
   const base = await llamar(ctrl.saveDoctorReferralRule, reqDe(clinic._id, {
-    body: { doctor: String(deriva._id), clinics: [String(clinic._id)], amountType: 'percent', value: 10 },
+    body: { doctor: String(deriva._id), service: String(ecografia._id), clinics: [String(clinic._id)], amountType: 'percent', value: 10 },
   }));
   assert.strictEqual(base.code, 200);
   // Convive con una base por PACIENTE del mismo doctor (antes chocaba el índice).
@@ -160,10 +162,9 @@ test('derivación: paga solo cuando el paciente se la REALIZA, y el detalle dice
   const q = { start: '2026-08-01', end: '2026-08-31' };
   const resumen = await llamar(ctrl.doctorSummary, reqDe(clinic._id, { query: q }));
   const fila = resumen.payload.doctors.find((d) => d.doctorId === String(deriva._id));
-  assert.strictEqual(fila.referralCommission.earned, 5, '10% de los $50 de la ecografía realizada');
-  assert.strictEqual(fila.referrals.indicadas, 2);
-  assert.strictEqual(fila.referrals.realizadas, 1);
-  assert.strictEqual(fila.referrals.sinAgendar, 1, 'el laboratorio no se lo hizo: no paga');
+  assert.strictEqual(fila.referralServices[0].commission.earned, 5, '10% del precio de inventario $50');
+  assert.strictEqual(fila.referrals.realizadasEnPeriodo, 1);
+  assert.strictEqual(fila.referralCommission, null);
   assert.strictEqual(fila.commissionTotal, 8, '$3 por paciente atendido + $5 por la derivación');
   // La ecografista no gana por la derivación: la cita sí cuenta como suya.
   const filaEco = resumen.payload.doctors.find((d) => d.doctorId === String(eco._id));
@@ -176,7 +177,7 @@ test('derivación: paga solo cuando el paciente se la REALIZA, y el detalle dice
   const resumen2 = await llamar(ctrl.doctorSummary, reqDe(clinic._id, { query: q }));
   const fila2 = resumen2.payload.doctors.find((d) => d.doctorId === String(deriva._id));
   assert.strictEqual(fila2.referrals.earned, 12);
-  assert.strictEqual(fila2.referralCommission.earned, 0);
+  assert.strictEqual(fila2.referralCommission, null);
   assert.strictEqual(fila2.referralServices.find((s) => s.name === 'Ecografía').commission.earned, 12);
 
   // Detalle de citas: la cita de origen dice qué derivó y si se realizó.
@@ -256,7 +257,8 @@ test('tarifa por horario: el mismo servicio paga distinto en la mañana y en la 
     clinics: [{ clinic: clinic._id, role: 'doctor' }],
   });
   const paciente = await Patient.create({ clinic: clinic._id, firstName: 'Mañana', lastName: 'Tarde' });
-  const eco = await AppointmentServiceItem.create({ clinic: clinic._id, name: 'Eco horario', slug: 'eco horario' });
+  const product = await Product.create({ clinic: clinic._id, name: 'Eco horario', code: 'ECO-HR', category: 'servicio', salePrice: 100, taxRate: 0, taxCategory: 'IVA_0', createdAt: new Date('2026-01-01') });
+  const eco = await AppointmentServiceItem.create({ clinic: clinic._id, name: 'Eco horario', slug: 'eco horario', product: product._id });
   const cita = (d, hora) => ({
     clinic: clinic._id, patient: paciente._id, doctor: doctor._id, date: dia(11, d), startTime: hora,
     status: 'completada', serviceItem: eco._id, serviceName: 'Eco horario', agreedValue: 100,

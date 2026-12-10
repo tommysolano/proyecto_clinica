@@ -112,6 +112,13 @@ export default function Commissions() {
   // aunque no esté en la lista de la sucursal nueva.
   const [personasVistas, setPersonasVistas] = useState({});
   const [services, setServices] = useState([]);
+  const filterCatalogRequested = useRef(false);
+  const loadFilterServices = () => {
+    if (filterCatalogRequested.current || !isSuper) return;
+    filterCatalogRequested.current = true;
+    api.get('/appointment-service-items', { params: { all: 1 } }).then((r) => setServices(r.data || []))
+      .catch(() => { filterCatalogRequested.current = false; toast.error('No se pudo cargar el filtro de servicios'); });
+  };
   const [rawData, setData] = useState(null);
   const [recommendationRevision, setRecommendationRevision] = useState(0);
   // El resumen solo vale para su área: al cambiar de pestaña no se enseñan los
@@ -134,6 +141,10 @@ export default function Commissions() {
   const [commissionEditor, setCommissionEditor] = useState(null);
   const [commissionForm, setCommissionForm] = useState({ amountType: 'fixed', value: '', firstTimeOnly: false, minStartTime: '', percentWithoutVat: false, timeBands: [] });
   const [savingCommission, setSavingCommission] = useState(false);
+  const [addServiceFor, setAddServiceFor] = useState(null);
+  const [serviceSearch, setServiceSearch] = useState('');
+  const [commissionServices, setCommissionServices] = useState([]);
+  const [searchingServices, setSearchingServices] = useState(false);
   const [excludedEditor, setExcludedEditor] = useState(false);
   const [excludedServices, setExcludedServices] = useState([]);
   const [excludedSearch, setExcludedSearch] = useState('');
@@ -148,6 +159,19 @@ export default function Commissions() {
   const [savingPayout, setSavingPayout] = useState(false);
   const summaryRequest = useRef(null);
   useEffect(() => () => summaryRequest.current?.abort(), []);
+  useEffect(() => {
+    if (!addServiceFor) return;
+    const controller = new AbortController();
+    setCommissionServices([]);
+    setSearchingServices(true);
+    const timer = setTimeout(() => {
+      api.get('/commissions/services', { params: { q: serviceSearch }, signal: controller.signal })
+        .then((r) => setCommissionServices(r.data || []))
+        .catch(() => { if (!controller.signal.aborted) toast.error('No se pudieron buscar los servicios'); })
+        .finally(() => { if (!controller.signal.aborted) setSearchingServices(false); });
+    }, 250);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [addServiceFor, serviceSearch]);
 
   const filtrosBase = () => {
     const params = { start, end };
@@ -210,7 +234,7 @@ export default function Commissions() {
     api.get('/clinics').then((r) => setClinics(r.data || [])).catch(() => {});
     // Con `all`: el filtro y los nombres tienen que alcanzar también las citas
     // viejas, con servicios del catálogo anterior al inventario (oct-2026).
-    if (isSuper) api.get('/appointment-service-items', { params: { all: 1 } }).then((r) => setServices(r.data || [])).catch(() => {});
+    // The full legacy catalogue is only needed when the service filter is opened.
   }, [isSuper]);
 
   /**
@@ -333,14 +357,15 @@ export default function Commissions() {
       ? doctor.patientCommission
       : scope === 'referral' && !service ? doctor.referralCommission
       : service?.commission;
+    const fixedPatient = scope === 'patient' && !doctor.legacyCalculation;
     setCommissionEditor({ scope, doctor, service, commission: current });
     setCommissionForm({
-      amountType: !current?.mixed && current?.amountType ? current.amountType : 'fixed',
-      value: !current?.mixed && current?.value != null ? String(current.value) : '',
+      amountType: fixedPatient ? 'fixed' : !current?.mixed && current?.amountType ? current.amountType : 'fixed',
+      value: fixedPatient && current?.amountType === 'percent' ? '' : !current?.mixed && current?.value != null ? String(current.value) : '',
       firstTimeOnly: !!current?.firstTimeOnly,
       minStartTime: !current?.mixed ? current?.minStartTime || '' : '',
       percentWithoutVat: !current?.mixed && !!current?.percentWithoutVat,
-      timeBands: !current?.mixed
+      timeBands: fixedPatient && current?.amountType === 'percent' ? [] : !current?.mixed
         ? (current?.timeBands || []).map((b) => ({ ...b, value: String(b.value) }))
         : [],
     });
@@ -364,7 +389,7 @@ export default function Commissions() {
   const removeBand = (i) => setCommissionForm((f) => ({ ...f, timeBands: f.timeBands.filter((_, j) => j !== i) }));
 
   const editorClinics = (ed) => {
-    if (ed.service) return ed.service.clinicIds;
+    if (ed.service) return ed.service.clinicIds?.length ? ed.service.clinicIds : ed.doctor.clinicIds;
     if (ed.scope === 'referral') return ed.doctor.referralClinicIds?.length ? ed.doctor.referralClinicIds : ed.doctor.clinicIds;
     return ed.doctor.clinicIds;
   };
@@ -677,7 +702,7 @@ export default function Commissions() {
           )}
           {esPersonal && (
             <label className="text-sm">Servicio
-              <div className="mt-1">
+              <div className="mt-1" onFocusCapture={loadFilterServices} onMouseEnter={loadFilterServices}>
                 <ProductAutocomplete
                   products={services}
                   value=""
@@ -771,10 +796,10 @@ export default function Commissions() {
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
               <Stat label="Citas en el filtro" value={data.totals?.total ?? 0} />
               <Stat
-                label="Generado"
+                label={tab === 'doctores' ? 'Tarifas por servicio' : 'Generado'}
                 tone="sky"
-                value={money(data.totals?.generated)}
-                hint="Lo que pagaron los pacientes por las citas atendidas (asistidas/completadas) en el filtro"
+                value={tab === 'doctores' ? data.doctors.reduce((n, d) => n + (d.services?.length || 0), 0) : money(data.totals?.generated)}
+                hint={tab === 'doctores' ? 'Tarifas por servicio de los doctores cargados' : 'Lo que pagaron los pacientes por las citas atendidas en el filtro'}
               />
               <Stat
                 label="Comisiones ganadas"
@@ -873,10 +898,10 @@ export default function Commissions() {
                         hint={`Pacientes distintos que atendió este ${T.persona} (un paciente con varias citas cuenta una vez)`}
                       />
                       <Stat
-                        label="Generado (pacientes)"
+                        label={d.legacyCalculation ? 'Generado (pacientes)' : 'Servicios configurados'}
                         tone="sky"
-                        value={money(d.generated)}
-                        hint={`Lo que pagaron los pacientes por las citas que atendió este ${T.persona}`}
+                        value={d.legacyCalculation ? money(d.generated) : d.services?.length || 0}
+                        hint={d.legacyCalculation ? `Lo que pagaron los pacientes por las citas que atendió este ${T.persona}` : 'Servicios con tarifa propia para este doctor'}
                       />
                       <Stat
                         label="Comisión ganada"
@@ -886,8 +911,11 @@ export default function Commissions() {
                       />
                       <Stat label="Ya pagado" tone="teal" value={money(d.paidTotal)} />
                       <Stat label="Por pagar" tone="amber" value={money(d.pendingTotal)} />
-                      {d.pendingBaseCount > 0 && <p className="col-span-full text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2">
-                        Cálculo pendiente de completar: {d.pendingBaseCount} cita(s) sin valor completo verificado. Revisa sus cobros o la corrección de base antes de pagar este período.
+                      {(d.priceIssues || []).length > 0 && <div className="col-span-full text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2">
+                        {d.priceIssues.map((issue) => <p key={issue}>{issue}</p>)}
+                      </div>}
+                      {d.needsServiceConfiguration && <p className="col-span-full text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2">
+                        La antigua base porcentual necesita una lista de servicios. Agrega las tarifas de cada servicio; la base por paciente ahora solo admite un valor fijo.
                       </p>}
                     </div>
                     {!d.hasConfiguredCommissions && (
@@ -901,7 +929,7 @@ export default function Commissions() {
                     <div>
                       <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                         <p className="text-xs font-semibold text-emerald-700 uppercase tracking-wide">
-                          Servicios atendidos
+                          Servicios con comisión
                         </p>
                         <button
                           type="button"
@@ -913,9 +941,13 @@ export default function Commissions() {
                               : 'bg-white text-slate-500 border border-slate-200 hover:bg-slate-100'
                           }`}
                         >
-                          Por paciente: {commissionLabel(d.patientCommission)}
+                          {d.needsServiceConfiguration ? 'Configurar base fija' : `Por paciente: ${commissionLabel(d.patientCommission)}`}
                         </button>
                       </div>
+                      <button type="button" onClick={() => { setServiceSearch(''); setAddServiceFor({ doctor: d, scope: 'service' }); }}
+                        className="mb-2 inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-800">
+                        <HiOutlinePlusCircle className="w-4 h-4" /> Agregar servicio con comisión
+                      </button>
                       {d.services && d.services.length > 0 ? (
                         <div className="flex flex-wrap gap-1.5 bg-emerald-50/40 border border-emerald-100 rounded-lg p-3">
                           {[...d.services].sort((a, b) => b.count - a.count).map((svc) => (
@@ -943,7 +975,7 @@ export default function Commissions() {
                           ))}
                         </div>
                       ) : (
-                        <p className="text-xs text-slate-400">Sin servicios registrados en las citas de este {T.persona}.</p>
+                        <p className="text-xs text-slate-400">Agrega los servicios por los que gana comisión este {T.persona}.</p>
                       )}
                     </div>
 
@@ -954,27 +986,19 @@ export default function Commissions() {
                     <div>
                       <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                         <p className="text-xs font-semibold text-violet-700 uppercase tracking-wide inline-flex items-center gap-1">
-                          <HiOutlineArrowsRightLeft className="w-3.5 h-3.5" /> Derivaciones
+                          <HiOutlineArrowsRightLeft className="w-3.5 h-3.5" /> Derivaciones con comisión
                         </p>
                         <button
                           type="button"
-                          onClick={() => openEditor('referral', d)}
-                          title="Lo que gana el doctor por cada derivación que el paciente SE REALIZA (si el servicio derivado no tiene una tarifa propia)"
-                          className={`border-none rounded-full px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
-                            d.referralCommission
-                              ? 'bg-violet-100 text-violet-700 hover:bg-violet-200'
-                              : 'bg-white text-slate-500 border border-slate-200 hover:bg-slate-100'
-                          }`}
+                          onClick={() => { setServiceSearch(''); setAddServiceFor({ doctor: d, scope: 'referral' }); }}
+                          className="inline-flex items-center gap-1 rounded-lg bg-violet-700 px-3 py-2 text-xs font-semibold text-white hover:bg-violet-800"
                         >
-                          Por derivación realizada: {commissionLabel(d.referralCommission)}
+                          <HiOutlinePlusCircle className="w-4 h-4" /> Agregar servicio derivado
                         </button>
                       </div>
                       <p className="text-xs text-slate-600 mb-2">
-                        Indicadas en el período: <b>{ref.indicadas || 0}</b>
-                        <span className="text-emerald-700"> · realizadas {ref.realizadas || 0}</span>
-                        <span className="text-blue-700"> · agendadas {ref.agendadas || 0}</span>
-                        <span className="text-amber-700"> · sin realizar {(ref.sinAgendar || 0) + (ref.noRealizadas || 0)}</span>
-                        <span className="text-slate-400"> — realizadas en el período (pagan): {ref.realizadasEnPeriodo || 0} · comisión {money(ref.earned)}</span>
+                        Realizadas en el período: {ref.realizadasEnPeriodo || 0} · comisión {money(ref.earned)}.
+                        Consulta las indicaciones y su estado en «Ver citas y derivaciones».
                       </p>
                       {(d.referralServices || []).length > 0 && (
                         <div className="flex flex-wrap gap-1.5 bg-violet-50/40 border border-violet-100 rounded-lg p-3">
@@ -1072,7 +1096,7 @@ export default function Commissions() {
                         href={urlDetalle(d.doctorId, d.name)}
                         target="_blank"
                         rel="noreferrer"
-                        className="text-xs text-emerald-600 hover:underline"
+                        className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700"
                       >
                         {T.derivaciones ? 'Ver citas y derivaciones' : 'Ver citas'} ({d.total})
                       </a>
@@ -1284,6 +1308,29 @@ export default function Commissions() {
         </div>
       )}
 
+      <Modal isOpen={!!addServiceFor} onClose={() => setAddServiceFor(null)} title="Agregar servicio con comisión">
+        <div className="space-y-3">
+          <p className="text-sm text-slate-600">{addServiceFor?.doctor.name} · {addServiceFor?.scope === 'referral' ? 'Derivación realizada' : 'Servicio atendido'}</p>
+          <input autoFocus value={serviceSearch} onChange={(e) => setServiceSearch(e.target.value)} placeholder="Buscar servicio de inventario..."
+            className="w-full rounded-xl border border-slate-300 px-3 py-2" />
+          <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
+            {searchingServices && <p className="py-3 text-sm text-slate-500">Buscando...</p>}
+            {!searchingServices && !commissionServices.length && <p className="py-3 text-sm text-slate-500">No se encontraron servicios disponibles.</p>}
+            {commissionServices.map((svc) => <button key={svc.serviceId} type="button"
+              className="block w-full py-3 text-left text-sm text-slate-700 hover:bg-emerald-50"
+              onClick={() => {
+                const { doctor, scope } = addServiceFor;
+                const current = (scope === 'referral' ? doctor.referralServices : doctor.services)?.find((s) => s.serviceId === svc.serviceId);
+                setAddServiceFor(null);
+                openEditor(scope, doctor, current || { ...svc, clinicIds: doctor.clinicIds });
+              }}>
+              <span className="font-medium">{svc.name}</span>
+              <span className="block text-xs text-slate-500">{svc.companyName && `${svc.companyName} · `}Inventario: {money(svc.salePrice)} · IVA {svc.taxRate || 0}% {svc.priceIncludesVat ? 'incluido' : 'no incluido'}</span>
+            </button>)}
+          </div>
+        </div>
+      </Modal>
+
       <Modal isOpen={!!excludedEditor} onClose={() => !savingExcluded && setExcludedEditor(false)} title={`Servicios sin comisión · ${excludedEditor?.name || ''}`}>
         <div className="space-y-3">
           <p className="text-sm text-slate-600">Los servicios marcados no generan comisión para este doctor, incluida la base por paciente y la de derivación. Si hay otros servicios permitidos en la cita, se calculan sus comisiones. Este ajuste también afecta los cálculos de períodos anteriores.</p>
@@ -1319,7 +1366,7 @@ export default function Commissions() {
               </div>
               {(editorClinics(commissionEditor) || []).length > 1 && (
                 <div className="text-xs text-sky-700 mt-1">
-                  Se aplicará en {editorClinics(commissionEditor).length} sucursales del resultado.
+                  Se aplicará en {editorClinics(commissionEditor).length} sucursales seleccionadas.
                 </div>
               )}
             </div>
@@ -1349,8 +1396,8 @@ export default function Commissions() {
                 onChange={(e) => setCommissionForm({ ...commissionForm, amountType: e.target.value })}
                 className="block w-full mt-1 border border-slate-200 rounded-xl px-3 py-2.5 bg-white"
               >
-                <option value="fixed">{commissionEditor.scope === 'referral' ? 'Valor fijo por derivación realizada' : 'Valor fijo por cita atendida'}</option>
-                <option value="percent">{commissionEditor.scope === 'referral' ? 'Porcentaje de lo que pagó el paciente en la cita derivada' : 'Porcentaje del valor cobrado'}</option>
+                <option value="fixed">{commissionEditor.scope === 'referral' ? 'Valor fijo por derivación realizada' : commissionEditor.scope === 'patient' ? 'Valor fijo por cita atendida' : 'Valor fijo por servicio atendido'}</option>
+                {(commissionEditor.scope !== 'patient' || commissionEditor.doctor.legacyCalculation) && <option value="percent">{commissionEditor.doctor.legacyCalculation ? 'Porcentaje según configuración actual' : 'Porcentaje del precio de inventario vigente al atender'}</option>}
               </select>
             </label>
 
@@ -1370,9 +1417,9 @@ export default function Commissions() {
               />
               {commissionForm.amountType === 'percent' && (
                 <span className="block mt-1 text-xs text-slate-400">
-                  {commissionForm.percentWithoutVat
-                    ? 'Se calcula sobre lo cobrado por la cita SIN el IVA. Un abono incluido en ese valor no se duplica.'
-                    : 'Se calcula sobre el valor total cobrado de la cita (con IVA si lo lleva). Un abono incluido en ese valor no se duplica.'}
+                  {commissionEditor.doctor.legacyCalculation ? 'Conserva el cálculo actual de esta profesional hasta definir sus nuevas reglas.' : commissionForm.percentWithoutVat
+                    ? 'Se calcula sobre el precio de inventario vigente al realizar el servicio, sin el IVA incluido.'
+                    : 'Se calcula sobre el precio de inventario vigente al realizar el servicio, tal como está registrado.'}
                 </span>
               )}
             </label>
@@ -1389,7 +1436,7 @@ export default function Commissions() {
                 <span>
                   <b>Descontar el IVA</b> antes de calcular el porcentaje
                   <span className="block text-xs text-slate-500 mt-0.5">
-                    Si el servicio vale $100 y se cobra $115 por el IVA, el porcentaje se calcula sobre $100. Se descuenta el IVA que realmente lleva la factura: los servicios con IVA 0% no cambian.
+                    Si el precio de inventario es $115 e incluye IVA del 15%, la base es $100. Si está registrado sin IVA o su tasa es 0%, no se descuenta otra vez. Se usa la configuración vigente al realizar el servicio.
                   </span>
                 </span>
               </label>
@@ -1436,7 +1483,7 @@ export default function Commissions() {
                         className="border border-slate-200 rounded-lg px-1.5 py-1.5 bg-white"
                       >
                         <option value="fixed">$</option>
-                        <option value="percent">%</option>
+                        {(commissionEditor.scope !== 'patient' || commissionEditor.doctor.legacyCalculation) && <option value="percent">%</option>}
                       </select>
                       <NumericInput
                         value={b.value}

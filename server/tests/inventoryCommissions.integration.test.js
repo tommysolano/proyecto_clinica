@@ -1,0 +1,172 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const H = require('./_integrationHelpers');
+const Clinic = require('../models/Clinic');
+const User = require('../models/User');
+const Patient = require('../models/Patient');
+const Product = require('../models/Product');
+const Service = require('../models/AppointmentServiceItem');
+const Appointment = require('../models/Appointment');
+const Rule = require('../models/CommissionRule');
+const Referral = require('../models/Referral');
+const ctrl = require('../controllers/commissionController');
+const { inventoryBase } = require('../utils/commissionInventory');
+
+test.before(H.startDb); test.after(H.stopDb); test.beforeEach(H.resetDb);
+const id = (v) => String(v._id || v);
+const ok = (r) => { assert.ok(r.statusCode < 400, JSON.stringify(r.payload)); return r.payload; };
+async function setup() {
+  const clinic = await Clinic.create({ name: 'Inventory commissions' });
+  const mk = (name) => User.create({ name, email: `${name}@test.com`, password: '123456', clinics: [{ clinic: clinic._id, role: 'doctor' }] });
+  const [a, b] = await Promise.all([mk('Doctor A'), mk('Doctor B')]);
+  const patient = await Patient.create({ clinic: clinic._id, firstName: 'Test', lastName: 'Patient' });
+  const product = await Product.create({ clinic: clinic._id, code: 'S1', name: 'Shared pack', category: 'servicio', salePrice: 115,
+    taxRate: 15, taxCategory: 'IVA_15', priceIncludesVat: true, createdAt: new Date('2026-01-01') });
+  const service = await Service.create({ clinic: clinic._id, product: product._id, name: product.name, slug: 'shared pack' });
+  const nursing = await Service.create({ clinic: clinic._id, name: 'Serum', slug: 'serum', nursingService: true });
+  const rule = (doctor, scope, extra = {}) => Rule.create({ clinic: clinic._id, name: 'Rate', targetType: 'user', user: doctor._id,
+    doctorServiceDoctor: doctor._id, managedFromDoctorCommissions: true, doctorCommissionScope: scope,
+    appointmentService: scope === 'patient' ? null : service._id, amountType: 'fixed', amount: 7, ...extra });
+  const appointment = (extra = {}) => Appointment.create({ clinic: clinic._id, patient: patient._id, doctor: a._id,
+    date: new Date('2026-06-10T17:00:00Z'), startTime: '09:00', status: 'completada', agreedValue: 999,
+    serviceItem: service._id, serviceName: service.name,
+    additionalServices: [{ serviceItem: nursing._id, name: nursing.name }],
+    serviceAttendants: [{ serviceItem: service._id, name: service.name, kind: 'doctor', doctors: [a._id, b._id] },
+      { serviceItem: nursing._id, name: nursing.name, kind: 'enfermeria' }],
+    turns: [{ kind: 'doctor', user: a._id, status: 'completado' }, { kind: 'doctor', user: b._id, status: 'completado' }], ...extra });
+  const params = { clinic: 'all', start: '2026-06-01', end: '2026-06-30', doctor: `${a._id},${b._id}` };
+  return { clinic, a, b, patient, product, service, nursing, rule, appointment, params };
+}
+
+test('shared pack: each doctor earns their own fixed/percentage/patient rate; nursing and invoice value do not enter the base', async () => {
+  const s = await setup();
+  await s.rule(s.a, 'service', { amountType: 'percent', percent: 20, percentWithoutVat: true });
+  await s.rule(s.b, 'patient', { amount: 3 });
+  await s.appointment();
+  let calc = await ctrl._calcularComisionesDoctores(s.clinic._id, s.params);
+  assert.deepEqual(calc.lineas.map((l) => l.amount).sort((a,b) => a-b), [3, 20]);
+  assert.equal(calc.lineas.find((l) => l.kind === 'servicio').base, 100);
+  assert.ok(calc.lineas.every((l) => !l.serviceName.includes('Serum')));
+  await s.rule(s.b, 'service', { amount: 8 });
+  calc = await ctrl._calcularComisionesDoctores(s.clinic._id, s.params);
+  assert.deepEqual(calc.lineas.map((l) => l.amount).sort((a,b) => a-b), [8, 20], 'service replaces patient base for that doctor only');
+});
+
+test('history preserves the price at service time after a 50% inventory increase and respects both VAT conventions', async () => {
+  const s = await setup();
+  await Product.findOneAndUpdate({ _id: s.product._id }, { salePrice: 172.5 });
+  const p = await Product.findById(s.product._id).lean();
+  assert.equal(inventoryBase(p, new Date('2026-06-10'), true).base, 100);
+  assert.equal(inventoryBase(p, new Date(Date.now() + 1000), true).base, 150);
+  const net = { commissionPriceHistory: [{ validFrom: new Date('2026-01-01'), salePrice: 100, taxRate: 15, taxCategory: 'IVA_15', priceIncludesVat: false }] };
+  assert.equal(inventoryBase(net, new Date('2026-06-10'), true).base, 100, 'VAT must not be subtracted twice');
+  assert.equal(inventoryBase(net, new Date('2026-06-10'), false).base, 100);
+  assert.equal(inventoryBase(p, new Date('2025-01-01')).base, null, 'unknown historical prices are not invented');
+});
+
+test('only assigned services earn commissions; canje, courtesy and service-specific courtesy remain excluded', async () => {
+  const s = await setup(); await s.rule(s.a, 'service');
+  await s.appointment({ serviceAttendants: [{ serviceItem: s.service._id, kind: 'doctor', doctors: [s.b._id] }] });
+  await s.appointment({ isCanje: true });
+  await s.appointment({ isCortesia: true });
+  await s.appointment({ noChargeServices: [{ serviceItem: s.service._id, kind: 'cortesia' }] });
+  const calc = await ctrl._calcularComisionesDoctores(s.clinic._id, s.params);
+  assert.equal(calc.lineas.length, 0);
+});
+
+test('summary lists configured services without activity and does not read clinical histories or reconcile billing', async () => {
+  const s = await setup(); await s.rule(s.a, 'service');
+  const history = require('../models/ClinicalRecord');
+  const Sale = require('../models/Sale');
+  const orig = history.aggregate, saleFind = Sale.find;
+  history.aggregate = () => { throw Error('Unexpected clinical history lookup'); };
+  Sale.find = () => { throw Error('Unexpected billing lookup'); };
+  try {
+    const result = ok(await H.runController(ctrl.doctorSummary, H.mockReq(s.clinic._id, s.a._id, {}, { query: { ...s.params, paged: '1', limit: '5' } })));
+    const row = result.doctors.find((d) => d.doctorId === id(s.a));
+    assert.equal(row.services.length, 1); assert.equal(row.services[0].count, 0);
+    assert.equal(row.services[0].commission.value, 7);
+  } finally { history.aggregate = orig; Sale.find = saleFind; }
+});
+
+test('referral commission belongs to the referring doctor and uses inventory price independently of the attending doctor', async () => {
+  const s = await setup();
+  await s.rule(s.a, 'referral', { amountType: 'percent', percent: 10, percentWithoutVat: true });
+  const ref = await Referral.create({ clinic: s.clinic._id, patient: s.patient._id, fromDoctor: s.a._id, toDoctor: s.b._id });
+  await s.appointment({ doctor: s.b._id, turns: [{ kind: 'doctor', user: s.b._id, status: 'completado' }], referral: ref._id,
+    serviceAttendants: [{ serviceItem: s.service._id, kind: 'doctor', doctors: [s.b._id] }] });
+  const calc = await ctrl._calcularComisionesDoctores(s.clinic._id, s.params);
+  assert.equal(calc.lineas.length, 1); assert.equal(calc.lineas[0].doctorId, id(s.a));
+  assert.equal(calc.lineas[0].kind, 'derivacion'); assert.equal(calc.lineas[0].amount, 10);
+});
+
+test('missing inventory linkage prevents payout; global patient percentages cannot be saved', async () => {
+  const s = await setup(); await s.rule(s.a, 'service', { amountType: 'percent', percent: 20 });
+  await Service.updateOne({ _id: s.service._id }, { product: null }); await s.appointment();
+  const calc = await ctrl._calcularComisionesDoctores(s.clinic._id, s.params);
+  assert.equal(calc.lineas[0].pendingBase, true); assert.equal(calc.lineas[0].amount, 0);
+  const payout = await H.runController(ctrl.createPayouts, H.mockReq(s.clinic._id, s.a._id,
+    { start: s.params.start, end: s.params.end, doctors: [id(s.a)], clinic: 'all' }));
+  assert.equal(payout.statusCode, 409);
+  const save = await H.runController(ctrl.saveDoctorPatientRule, H.mockReq(s.clinic._id, s.a._id,
+    { doctor: id(s.a), amountType: 'percent', value: 10 }));
+  assert.equal(save.statusCode, 400);
+});
+
+test('spreadsheet bulk updates and document edits preserve the inventory price timeline', async () => {
+  const s = await setup();
+  await Product.bulkWrite([{ updateOne: { filter: { _id: s.product._id }, update: { $set: { salePrice: 230 } } } }]);
+  let p = await Product.findById(s.product._id);
+  assert.equal(p.commissionPriceHistory.length, 2);
+  assert.equal(inventoryBase(p, new Date('2026-06-10'), true).base, 100);
+  p.salePrice = 345; await p.save();
+  p = await Product.findById(s.product._id);
+  assert.equal(p.commissionPriceHistory.length, 3);
+  assert.equal(inventoryBase(p, new Date(Date.now() + 1000), true).base, 300);
+  const [inserted] = await Product.insertMany([{ clinic: s.clinic._id, code: 'BULK', name: 'Imported', category: 'servicio', salePrice: 50 }]);
+  assert.equal(inserted.commissionPriceHistory.length, 1);
+});
+
+test('incomplete assignments are flagged and PDF includes only commissionable work', async () => {
+  const s = await setup(); await s.rule(s.a, 'service', { amountType: 'percent', percent: 20, percentWithoutVat: true });
+  await s.appointment();
+  await s.appointment({ isCanje: true });
+  const puppeteer = require('puppeteer');
+  const original = puppeteer.launch; let html = '';
+  puppeteer.launch = async () => ({ newPage: async () => ({ setContent: async (v) => { html = v; }, pdf: async () => Buffer.from('pdf') }), close: async () => {} });
+  try {
+    const req = H.mockReq(s.clinic._id, s.a._id, {}, { query: { ...s.params, doctor: id(s.a) } });
+    await ctrl.doctorReportPdf(req, { setHeader() {}, end() {}, status(n) { return { json(v) { throw Error(`${n}: ${JSON.stringify(v)}`); } }; } });
+    assert.match(html, /Shared pack/); assert.match(html, /20%/); assert.match(html, /\$100\.00/);
+    assert.doesNotMatch(html, /Serum|canje:|sin tarifa definida/);
+  } finally { puppeteer.launch = original; }
+  await s.appointment({ serviceAttendants: [] });
+  const calc = await ctrl._calcularComisionesDoctores(s.clinic._id, s.params);
+  assert.ok(calc.lineas.some((l) => l.pendingBase && l.priceIssue.includes('responsable')));
+});
+
+test('paid commissions keep their saved base and amount after changes to prices or rates', async () => {
+  const s = await setup(); const rule = await s.rule(s.a, 'service', { amountType: 'percent', percent: 20, percentWithoutVat: true });
+  await s.appointment();
+  const result = ok(await H.runController(ctrl.createPayouts, H.mockReq(s.clinic._id, s.a._id,
+    { start: s.params.start, end: s.params.end, doctors: [id(s.a)], clinic: 'all' })));
+  assert.equal(result.created[0].amount, 20);
+  await Rule.updateOne({ _id: rule._id }, { percent: 40 });
+  await Product.updateOne({ _id: s.product._id }, { salePrice: 230 });
+  let calc = await ctrl._calcularComisionesDoctores(s.clinic._id, s.params);
+  assert.equal(calc.lineas[0].amount, 20); assert.equal(calc.lineas[0].base, 100);
+  assert.equal(calc.lineas[0].percent, 20); assert.equal(calc.lineas[0].pagada, true);
+  await Rule.deleteOne({ _id: rule._id });
+  calc = await ctrl._calcularComisionesDoctores(s.clinic._id, s.params);
+  assert.equal(calc.lineas.length, 1); assert.equal(calc.lineas[0].amount, 20);
+});
+
+test('editing a legacy service rate without scope updates the existing rule instead of leaving an older competing rate', async () => {
+  const s = await setup(); const rule = await s.rule(s.a, 'service');
+  await Rule.collection.updateOne({ _id: rule._id }, { $unset: { doctorCommissionScope: '' } });
+  const result = ok(await H.runController(ctrl.saveDoctorServiceRule, H.mockReq(s.clinic._id, s.a._id,
+    { doctor: id(s.a), service: id(s.service), value: 9, amountType: 'fixed' })));
+  assert.equal(result.rules[0].amount, 9);
+  assert.equal(await Rule.countDocuments({ doctorServiceDoctor: s.a._id, appointmentService: s.service._id }), 1);
+  assert.equal(id(result.rules[0]), id(rule));
+});
