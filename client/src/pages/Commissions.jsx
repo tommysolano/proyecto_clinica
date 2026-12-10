@@ -826,6 +826,8 @@ export default function Commissions() {
           <div className="space-y-3">
             {(data.doctors || []).map((d) => {
               const ref = d.referrals || {};
+              const visiblePriceIssues = (d.priceIssues || []).filter((issue) =>
+                !issue.endsWith(': Precio de inventario histórico no verificado'));
               return (
                 <div key={d.doctorId} className="bg-white rounded-xl border border-slate-200 overflow-hidden">
                   <div className="px-4 py-3 bg-slate-50 border-b border-slate-100 space-y-3">
@@ -913,12 +915,9 @@ export default function Commissions() {
                       />
                       <Stat label="Ya pagado" tone="teal" value={money(d.paidTotal)} />
                       <Stat label="Por pagar" tone="amber" value={money(d.pendingTotal)} />
-                      {(d.priceIssues || []).length > 0 && <div className="col-span-full text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2">
-                        {d.priceIssues.map((issue) => <p key={issue}>{issue}</p>)}
+                      {visiblePriceIssues.length > 0 && <div className="col-span-full text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2">
+                        {visiblePriceIssues.map((issue) => <p key={issue}>{issue}</p>)}
                       </div>}
-                      {d.needsServiceConfiguration && <p className="col-span-full text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2">
-                        La antigua base porcentual necesita una lista de servicios. Agrega las tarifas de cada servicio; la base por paciente ahora solo admite un valor fijo.
-                      </p>}
                     </div>
                     {!d.hasConfiguredCommissions && (
                       <p className="text-[11px] text-slate-400">
