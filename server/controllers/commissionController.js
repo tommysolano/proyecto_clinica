@@ -2366,7 +2366,12 @@ exports.commissionServices = async (req, res) => {
     await require('../utils/serviciosInventario').sincronizarServiciosInventario();
     const q = String(req.query.q || '').trim().slice(0, 100);
     const words = q.split(/\s+/).filter(Boolean).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-    const items = await AppointmentServiceItem.find({ active: { $ne: false }, product: { $ne: null },
+    // Validate against inventory before limiting results: cached agenda links can
+    // still point to supplies after an inventory category change.
+    const productIds = await Product.find({ category: 'servicio', active: true,
+      $or: [{ disabled: { $ne: true } }, { bookableWhenDisabled: true }],
+    }).distinct('_id');
+    const items = await AppointmentServiceItem.find({ active: { $ne: false }, product: { $in: productIds },
       ...(words.length ? { $and: words.map((w) => ({ $or: [
         { name: { $regex: w, $options: 'i' } },
         { slug: { $regex: w.normalize('NFD').replace(/[\u0300-\u036f]/g, ''), $options: 'i' } },

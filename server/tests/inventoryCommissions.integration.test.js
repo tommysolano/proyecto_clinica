@@ -38,6 +38,35 @@ async function setup() {
   return { clinic, a, b, patient, product, service, nursing, rule, appointment, params };
 }
 
+test('commission service search excludes inventory items and filters before the result limit even with stale agenda links', async () => {
+  const s = await setup();
+  const sync = require('../utils/serviciosInventario');
+  const originalSync = sync.sincronizarServiciosInventario;
+  // A warm synchronization cache must not make old inventory links selectable.
+  sync.sincronizarServiciosInventario = async () => null;
+  try {
+    const fixtures = [
+      ...Array.from({ length: 55 }, (_, i) => ({ name: `AAA item ${i}`, category: 'insumo' })),
+      { name: 'AAA programa', category: 'programa' },
+      { name: 'AAA inactive', category: 'servicio', active: false },
+      { name: 'AAA disabled', category: 'servicio', disabled: true },
+      { name: 'ZZZ bookable service', category: 'servicio', disabled: true, bookableWhenDisabled: true },
+    ];
+    for (const [i, fixture] of fixtures.entries()) {
+      const product = await Product.create({ clinic: s.clinic._id, code: `SEARCH-${i}`, salePrice: 10, ...fixture });
+      await Service.create({ clinic: s.clinic._id, product: product._id, name: fixture.name, slug: Service.slugify(fixture.name) });
+    }
+    const search = async (q = '') => ok(await H.runController(ctrl.commissionServices,
+      H.mockReq(s.clinic._id, s.a._id, {}, { query: { q } })));
+    const results = await search();
+    assert.deepEqual(results.map((v) => v.name), [s.service.name, 'ZZZ bookable service']);
+    assert.deepEqual((await search('shared pack')).map((v) => v.serviceId), [id(s.service)]);
+    assert.deepEqual(await search('AAA item'), []);
+  } finally {
+    sync.sincronizarServiciosInventario = originalSync;
+  }
+});
+
 test('shared pack: each doctor earns their own fixed/percentage/patient rate; nursing and invoice value do not enter the base', async () => {
   const s = await setup();
   await s.rule(s.a, 'service', { amountType: 'percent', percent: 20, percentWithoutVat: true });

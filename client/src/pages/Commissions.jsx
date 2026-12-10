@@ -8,7 +8,7 @@ import toast from 'react-hot-toast';
 import {
   HiOutlineCurrencyDollar, HiOutlineMegaphone, HiOutlineUserGroup, HiOutlineDocumentArrowDown,
   HiOutlinePlusCircle, HiOutlineCheckBadge, HiOutlineArrowsRightLeft,
-  HiOutlineBeaker,
+  HiOutlineBeaker, HiOutlineEye, HiOutlineTrash,
 } from 'react-icons/hi2';
 import DateInput from '../components/DateInput';
 import Modal from '../components/Modal';
@@ -139,6 +139,7 @@ export default function Commissions() {
   const [versionTarifas, setVersionTarifas] = useState(0);
   const [loading, setLoading] = useState(false);
   const [commissionEditor, setCommissionEditor] = useState(null);
+  const [serviceToRemove, setServiceToRemove] = useState(null);
   const [commissionForm, setCommissionForm] = useState({ amountType: 'fixed', value: '', firstTimeOnly: false, minStartTime: '', percentWithoutVat: false, timeBands: [] });
   const [savingCommission, setSavingCommission] = useState(false);
   const [addServiceFor, setAddServiceFor] = useState(null);
@@ -394,10 +395,10 @@ export default function Commissions() {
     return ed.doctor.clinicIds;
   };
 
-  const putRule = (body) => api.put(RULE_ENDPOINT[commissionEditor.scope], {
-    doctor: commissionEditor.doctor.doctorId,
-    ...(commissionEditor.service ? { service: commissionEditor.service.serviceId } : {}),
-    clinics: editorClinics(commissionEditor),
+  const putRule = (body, editor = commissionEditor) => api.put(RULE_ENDPOINT[editor.scope], {
+    doctor: editor.doctor.doctorId,
+    ...(editor.service ? { service: editor.service.serviceId } : {}),
+    clinics: editorClinics(editor),
     ...body,
   });
 
@@ -435,13 +436,14 @@ export default function Commissions() {
     }
   };
 
-  const removeCommission = async () => {
-    if (!commissionEditor?.commission) return;
+  const removeCommission = async (editor = commissionEditor) => {
+    if (!editor?.commission || savingCommission) return;
     setSavingCommission(true);
     try {
-      await putRule({ active: false });
+      await putRule({ active: false }, editor);
       toast.success('Comisión eliminada');
       setCommissionEditor(null);
+      setServiceToRemove(null);
       await load();
     } catch (err) {
       toast.error(err.response?.data?.message || 'Error al eliminar la comisión');
@@ -971,6 +973,18 @@ export default function Commissions() {
                               >
                                 {commissionLabel(svc.commission)}
                               </button>
+                              {svc.serviceId && svc.commission && (
+                                <button
+                                  type="button"
+                                  onClick={() => setServiceToRemove({ scope: 'service', doctor: d, service: svc, commission: svc.commission })}
+                                  disabled={savingCommission}
+                                  aria-label={`Quitar comisión de ${svc.name} para ${d.name}`}
+                                  title="Quitar este servicio de las comisiones del profesional"
+                                  className="inline-flex items-center gap-1 rounded-full border-none bg-transparent px-2 py-1 text-xs font-semibold text-red-600 hover:bg-red-50 focus-visible:outline-2 focus-visible:outline-red-600 disabled:opacity-50"
+                                >
+                                  <HiOutlineTrash className="h-3.5 w-3.5" aria-hidden="true" /> Quitar
+                                </button>
+                              )}
                             </div>
                           ))}
                         </div>
@@ -1020,6 +1034,18 @@ export default function Commissions() {
                               >
                                 {svc.commission ? commissionLabel(svc.commission) : 'Usa la base'}
                               </button>
+                              {svc.serviceId && svc.commission && (
+                                <button
+                                  type="button"
+                                  onClick={() => setServiceToRemove({ scope: 'referral', doctor: d, service: svc, commission: svc.commission })}
+                                  disabled={savingCommission}
+                                  aria-label={`Quitar comisión por derivar a ${svc.name} para ${d.name}`}
+                                  title="Quitar este servicio de las comisiones por derivación"
+                                  className="inline-flex items-center gap-1 rounded-full border-none bg-transparent px-2 py-1 text-xs font-semibold text-red-600 hover:bg-red-50 focus-visible:outline-2 focus-visible:outline-red-600 disabled:opacity-50"
+                                >
+                                  <HiOutlineTrash className="h-3.5 w-3.5" aria-hidden="true" /> Quitar
+                                </button>
+                              )}
                             </div>
                           ))}
                         </div>
@@ -1096,8 +1122,9 @@ export default function Commissions() {
                         href={urlDetalle(d.doctorId, d.name)}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700"
+                        className="inline-flex items-center gap-2 rounded-lg border border-blue-300 bg-white px-4 py-2.5 text-sm font-semibold text-blue-700 hover:border-blue-500 hover:bg-blue-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
                       >
+                        <HiOutlineEye className="h-5 w-5" aria-hidden="true" />
                         {T.derivaciones ? 'Ver citas y derivaciones' : 'Ver citas'} ({d.total})
                       </a>
                     </div>
@@ -1562,7 +1589,7 @@ export default function Commissions() {
                 {commissionEditor.commission && (
                   <button
                     type="button"
-                    onClick={removeCommission}
+                    onClick={() => removeCommission()}
                     disabled={savingCommission}
                     className="px-3 py-2 text-sm text-red-600 hover:bg-red-50 rounded-xl bg-transparent border-none cursor-pointer disabled:opacity-50"
                   >
@@ -1580,6 +1607,41 @@ export default function Commissions() {
               </div>
             </div>
           </form>
+        )}
+      </Modal>
+
+      <Modal
+        isOpen={!!serviceToRemove}
+        onClose={() => !savingCommission && setServiceToRemove(null)}
+        title="Quitar servicio de las comisiones"
+        size="sm"
+      >
+        {serviceToRemove && (
+          <div className="space-y-4">
+            <p className="text-sm text-slate-700">
+              Se quitará la comisión {serviceToRemove.scope === 'referral' ? 'por derivar a ' : 'por atender '}
+              <strong>{serviceToRemove.service.name}</strong> de <strong>{serviceToRemove.doctor.name}</strong>.
+            </p>
+            <p className="text-sm text-slate-600">
+              Los cálculos pendientes se actualizarán. Las citas, el servicio del inventario y los pagos ya registrados se conservarán.
+            </p>
+            {serviceToRemove.scope === 'service' && serviceToRemove.doctor.patientCommission && (
+              <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
+                Este profesional tiene una comisión por paciente atendido: esa comisión seguirá aplicándose cuando corresponda.
+              </p>
+            )}
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setServiceToRemove(null)} disabled={savingCommission}
+                className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm disabled:opacity-50">
+                Cancelar
+              </button>
+              <button type="button" onClick={() => removeCommission(serviceToRemove)} disabled={savingCommission}
+                className="inline-flex items-center gap-2 rounded-lg bg-red-600 px-3 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-50">
+                <HiOutlineTrash className="h-4 w-4" aria-hidden="true" />
+                {savingCommission ? 'Quitando…' : 'Quitar comisión'}
+              </button>
+            </div>
+          </div>
         )}
       </Modal>
 
