@@ -99,8 +99,9 @@ function inventoryBase(product, instant, withoutVat = false) {
     priceValidFrom: version.validFrom, reason: '' };
 }
 
-// No guessing for multi-service historical appointments. A single doctor and a
-// single non-nursing service is the only unambiguous legacy fallback.
+// Explicit service assignments take priority. Historical visits without them
+// belong to their sole doctor, excluding nursing services; multiple doctors
+// still require an explicit assignment rather than paying each for every service.
 function servicesForDoctor(appt, doctorId, services, { nursing = false, catalog } = {}) {
   const assignments = appt.serviceAttendants || [];
   const ownTurns = (appt.turns || []).filter((t) => t.kind === 'doctor' && id(t.user) === id(doctorId));
@@ -109,7 +110,9 @@ function servicesForDoctor(appt, doctorId, services, { nursing = false, catalog 
     && (nursing ? a.kind === 'enfermeria' : a.kind === 'doctor' && (a.doctors || []).some((d) => id(d) === id(doctorId)))));
   if (nursing) return services;
   const doctors = new Set([appt.doctor, ...(appt.turns || []).filter((t) => t.kind === 'doctor' && t.status !== 'omitido').map((t) => t.user)].map(id).filter(Boolean));
-  if (services.length === 1 && doctors.size === 1 && doctors.has(id(doctorId)) && !catalog?.nursingById?.get(services[0].id)) return services;
+  if (doctors.size === 1 && doctors.has(id(doctorId))) {
+    return services.filter((s) => !catalog?.nursingById?.get(s.id));
+  }
   return [];
 }
 

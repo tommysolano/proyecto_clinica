@@ -10,7 +10,7 @@ const Appointment = require('../models/Appointment');
 const Rule = require('../models/CommissionRule');
 const Referral = require('../models/Referral');
 const ctrl = require('../controllers/commissionController');
-const { inventoryBase } = require('../utils/commissionInventory');
+const { inventoryBase, servicesForDoctor } = require('../utils/commissionInventory');
 
 test.before(H.startDb); test.after(H.stopDb); test.beforeEach(H.resetDb);
 const id = (v) => String(v._id || v);
@@ -79,6 +79,69 @@ test('shared pack: each doctor earns their own fixed/percentage/patient rate; nu
   await s.rule(s.b, 'service', { amount: 8 });
   calc = await ctrl._calcularComisionesDoctores(s.clinic._id, s.params);
   assert.deepEqual(calc.lineas.map((l) => l.amount).sort((a,b) => a-b), [8, 20], 'service replaces patient base for that doctor only');
+});
+
+test('36 historical procedures across service variants agree in summary, calculation, PDF and payout', async () => {
+  const s = await setup();
+  const other = await Service.create({ clinic: s.clinic._id, product: s.product._id, name: 'Colposcopy', slug: 'colposcopy' });
+  await s.rule(s.a, 'service', { amountType: 'percent', percent: 20, percentWithoutVat: true });
+  await s.rule(s.a, 'service', { appointmentService: other._id, amountType: 'percent', percent: 20, percentWithoutVat: true });
+  await s.rule(s.a, 'service', { appointmentService: s.nursing._id, amount: 999 });
+  for (let i = 0; i < 36; i++) {
+    const service = i < 32 ? s.service : other;
+    await s.appointment({ serviceItem: service._id, serviceName: service.name,
+      turns: [{ kind: 'doctor', user: s.a._id, status: 'completado' }],
+      serviceAttendants: i < 6 ? [
+        { serviceItem: service._id, kind: 'doctor', doctors: [s.a._id] },
+        { serviceItem: s.nursing._id, kind: 'enfermeria' },
+      ] : [],
+    });
+  }
+  const params = { ...s.params, doctor: id(s.a) };
+  const calc = await ctrl._calcularComisionesDoctores(s.clinic._id, params);
+  assert.equal(calc.lineas.length, 36);
+  assert.ok(calc.lineas.every((l) => l.amount === 20 && l.base === 100 && !l.pendingBase));
+  const summary = ok(await H.runController(ctrl.doctorSummary,
+    H.mockReq(s.clinic._id, s.a._id, {}, { query: params })));
+  const doctor = summary.doctors.find((d) => d.doctorId === id(s.a));
+  assert.equal(doctor.total, 36);
+  assert.equal(doctor.services.find((v) => v.serviceId === id(s.service)).count, 32);
+  assert.equal(doctor.services.find((v) => v.serviceId === id(other)).count, 4);
+  assert.equal(doctor.services.find((v) => v.serviceId === id(s.nursing)).count, 0);
+  assert.equal(doctor.commissionTotal, 720);
+  const puppeteer = require('puppeteer');
+  const launch = puppeteer.launch;
+  let html = '';
+  puppeteer.launch = async () => ({ newPage: async () => ({
+    setContent: async (value) => { html = value; }, pdf: async () => Buffer.from('pdf'),
+  }), close: async () => {} });
+  try {
+    await ctrl.doctorReportPdf(H.mockReq(s.clinic._id, s.a._id, {}, { query: params }), {
+      setHeader() {}, end() {}, status(n) { return { json(v) { throw Error(`${n}: ${JSON.stringify(v)}`); } }; },
+    });
+    assert.match(html, /Shared pack/);
+    assert.match(html, /Colposcopy/);
+    assert.match(html, /\$720\.00/);
+    assert.doesNotMatch(html, /Serum/);
+  } finally { puppeteer.launch = launch; }
+  const payout = ok(await H.runController(ctrl.createPayouts, H.mockReq(s.clinic._id, s.a._id,
+    { start: params.start, end: params.end, doctors: [id(s.a)], clinic: 'all' })));
+  assert.equal(payout.created[0].amount, 720);
+});
+
+test('historical fallback preserves explicit assignments and never guesses between multiple doctors', () => {
+  const services = [{ id: 'main' }, { id: 'additional' }, { id: 'nursing' }];
+  const catalog = { nursingById: new Map([['nursing', true]]) };
+  const appt = { doctor: 'A', turns: [{ kind: 'doctor', user: 'A', status: 'completado' }] };
+  assert.deepEqual(servicesForDoctor(appt, 'A', services, { catalog }), services.slice(0, 2));
+  assert.deepEqual(servicesForDoctor({ ...appt, turns: [] }, 'A', services, { catalog }), services.slice(0, 2));
+  assert.deepEqual(servicesForDoctor(appt, 'B', services, { catalog }), []);
+  const assigned = { ...appt, serviceAttendants: [{ serviceItem: 'additional', kind: 'doctor', doctors: ['A'] }] };
+  assert.deepEqual(servicesForDoctor(assigned, 'A', services, { catalog }), [services[1]], 'partial explicit assignments do not infer the other services');
+  const multi = { ...appt, turns: [...appt.turns, { kind: 'doctor', user: 'B', status: 'completado' }] };
+  assert.deepEqual(servicesForDoctor(multi, 'A', services, { catalog }), []);
+  assert.deepEqual(servicesForDoctor(multi, 'B', services, { catalog }), []);
+  assert.deepEqual(servicesForDoctor({ ...appt, turns: [{ kind: 'doctor', user: 'A', status: 'omitido' }] }, 'A', services, { catalog }), []);
 });
 
 test('history preserves the price at service time after a 50% inventory increase and respects both VAT conventions', async () => {
