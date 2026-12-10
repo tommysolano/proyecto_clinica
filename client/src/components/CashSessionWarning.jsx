@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
 import api from '../api/axios';
 import { useAuth } from '../context/AuthContext';
 import { useSocketEvent } from '../context/SocketContext';
@@ -38,6 +37,5 @@ export default function CashSessionWarning() {
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, [active]);
-  if (!active) return null;
-  return <div role="status" className="mb-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900"><b>No has cerrado tu caja.</b> Ciérrala antes de salir del sistema. <Link to="/cash-register" className="font-semibold underline">Ir a Caja</Link></div>;
+  return null;
 }

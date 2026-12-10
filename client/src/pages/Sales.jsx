@@ -419,6 +419,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
   const [recibido, setRecibido] = useState('');
   // Saldo a favor del paciente de la venta (se carga más abajo, cuando se conoce el paciente).
   const [saldoAFavor, setSaldoAFavor] = useState(0);
+  const [saldoAUsar, setSaldoAUsar] = useState('');
   const [patientSearch, setPatientSearch] = useState('');
   // Personas registradas en Personas con el rol CLIENTE. El buscador de la venta solo miraba
   // los PACIENTES: quien registraba un cliente por allí no lo encontraba nunca al facturar,
@@ -586,6 +587,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
     setSplitMode(false);
     setSplitPayments([]);
     setRecibido('');
+    setSaldoAUsar('');
     setCcMismatch(null);
     setAdditionalChargeConfirmed(false);
     setModalOpen(true);
@@ -732,12 +734,11 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
 
   // ── Pago dividido ── (debe ir DESPUÉS de `total`: se evalúa en cada render y
   // usarlo antes de su declaración rompía la página completa con ReferenceError)
-  /**
-   * SALDO A FAVOR OBLIGATORIO (nov-2026). Si el paciente tiene saldo a favor se usa SIEMPRE
-   * primero, hasta donde alcance; los métodos de pago (uno o varios) cubren solo lo que falta
-   * (`porCobrar`). El servidor exige lo mismo (SALDO_A_FAVOR_OBLIGATORIO).
-   */
-  const saldoAplicado = saldoAFavor > 0.005 ? r2(Math.min(saldoAFavor, total)) : 0;
+  // El cajero elige cuánto saldo usar; vacío o cero conserva todo el saldo.
+  const saldoMaximo = r2(Math.max(0, Math.min(saldoAFavor, total)));
+  const saldoElegido = Number(saldoAUsar);
+  const saldoValido = Number.isFinite(saldoElegido) && saldoElegido >= 0 && saldoElegido <= saldoMaximo;
+  const saldoAplicado = saldoValido ? r2(saldoElegido) : 0;
   const porCobrar = r2(total - saldoAplicado);
   const pagoConSaldo = () => (saldoAplicado > 0 ? [{ method: 'anticipo', amount: saldoAplicado }] : []);
   const splitPaid = splitPayments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
@@ -1127,7 +1128,9 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
     if (!form.patient) { setEnlazadoPorCedula(''); cedulaEnlazadaRef.current = ''; }
   }, [form.patient]);
   useEffect(() => {
-    if (!modalOpen || !pacienteVenta) { setSaldoAFavor(0); return undefined; }
+    setSaldoAUsar('');
+    setSaldoAFavor(0);
+    if (!modalOpen || !pacienteVenta) return undefined;
     let vivo = true;
     const refresh = () => api.get(`/patients/${pacienteVenta}/saldo-a-favor`)
       .then((r) => { if (vivo) setSaldoAFavor(Number(r.data?.saldo) || 0); })
@@ -1270,10 +1273,10 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
   }, [guardados, pacienteVenta]);
   const setLinea = (idx, patch) => setForm((f) => ({ ...f, items: f.items.map((it, i) => (i === idx ? { ...it, ...patch } : it)) }));
 
-  // El saldo a favor no se escoge como método: se aplica solo (ver `saldoAplicado`).
+  // El saldo se elige en su propio campo; los métodos cubren el importe restante.
   const metodosDePago = paymentMethods;
   /**
-   * Al llegar el saldo del paciente, los pagos ya precargados (p. ej. el abono de la cita)
+   * Al elegir cuánto saldo usar, los pagos ya precargados (p. ej. el abono de la cita)
    * no pueden seguir sumando el total: se recortan desde el último para cubrir solo lo que
    * falta. Si no, el saldo usado volvería a quedar «a favor» con dinero que no entró.
    */
@@ -1292,7 +1295,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
       return next;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [saldoAFavor]);
+  }, [saldoAplicado]);
   // Si el saldo cubre TODO, no hay método que escoger: se limpia el que hubiera (y sus datos).
   const saldoCubreTodo = saldoAplicado > 0 && porCobrar <= 0.005;
   useEffect(() => {
@@ -1440,6 +1443,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
       if (!r?.data || r.data.cajaAbierta === false) return toast.error(MSG_CAJA_CERRADA, { duration: 7000 });
     }
     if (form.items.length === 0) return toast.error('Agrega al menos un producto');
+    if (!saldoValido) return toast.error(`El saldo a utilizar debe estar entre $0.00 y $${saldoMaximo.toFixed(2)}.`);
     if (!form.recommendedBy) return toast.error('Indica quién recomendó la venta (comisión) o escoge «No aplica»');
     if (!previewReady) return toast.error(discountPreview.key === discountKey && discountPreview.error ? discountPreview.error : 'Espera a que se calculen los descuentos');
     if (descuentoCambiado && !String(form.discountReason || '').trim()) {
@@ -1556,7 +1560,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
         paymentPayload = {
           // Entregó de más: un solo pago por lo RECIBIDO; el servidor factura el
           // total y deja el excedente como saldo a favor del paciente.
-          // Con saldo a favor: primero el saldo (obligatorio) y el método solo por lo que falta.
+          // Usa únicamente el saldo elegido y cobra el resto con el método indicado.
           ...(recibidoDif > 0.01 || saldoAplicado > 0
             ? {
                 payments: [...pagoConSaldo(), ...(!form.paymentMethod || (recibidoNum ?? porCobrar) <= 0.005 ? [] : [{
@@ -2581,13 +2585,32 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
             {/* ── Método(s) de pago y todas sus subopciones ────────────────────────────── */}
             <FormSection title="Método de pago" icon={HiOutlineBanknotes} tone="destacado">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                {/* SALDO A FAVOR OBLIGATORIO (nov-2026): se aplica solo, primero, hasta donde
-                    alcance. Los métodos de abajo cubren únicamente lo que falta. */}
-                {saldoAplicado > 0 && (
-                  <div className="sm:col-span-3 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900 space-y-0.5">
+                {(saldoAFavor > 0.005 || saldoAUsar !== '') && (
+                  <div className="sm:col-span-3 rounded-xl border border-sky-200 bg-sky-50 px-3 py-3 text-xs text-sky-900 space-y-2">
                     <p>
-                      El paciente tiene <b>${saldoAFavor.toFixed(2)}</b> de saldo a favor: se aplican
-                      {' '}<b>${saldoAplicado.toFixed(2)}</b> obligatoriamente a este cobro.
+                      Saldo a favor disponible: <b>${saldoAFavor.toFixed(2)}</b>.
+                    </p>
+                    <div className="flex flex-wrap items-end gap-2">
+                      <label className="block font-semibold">
+                        Saldo a utilizar en este cobro (opcional)
+                        <NumericInput key={pacienteVenta} value={saldoAUsar}
+                          onChange={(e) => setSaldoAUsar(e.target.value)}
+                          placeholder="0.00" aria-invalid={!saldoValido} aria-describedby="saldo-uso-ayuda"
+                          className="input mt-1 max-w-48" />
+                      </label>
+                      <button type="button" onClick={() => setSaldoAUsar(saldoMaximo.toFixed(2))}
+                        className="rounded-lg border border-sky-300 bg-white px-3 py-2 font-semibold text-sky-800 hover:bg-sky-100">
+                        Usar máximo (${saldoMaximo.toFixed(2)})
+                      </button>
+                      <button type="button" onClick={() => setSaldoAUsar('')}
+                        className="rounded-lg border border-sky-300 bg-white px-3 py-2 font-semibold text-sky-800 hover:bg-sky-100">
+                        No usar saldo
+                      </button>
+                    </div>
+                    <p id="saldo-uso-ayuda" className={!saldoValido ? 'font-semibold text-red-700' : ''}>
+                      {!saldoValido
+                        ? `Ingresa un monto entre $0.00 y $${saldoMaximo.toFixed(2)}.`
+                        : `Le quedarán $${r2(saldoAFavor - saldoAplicado).toFixed(2)} a favor. Deja el campo vacío o en cero para no usarlo.`}
                     </p>
                     <p className="font-semibold">
                       {porCobrar > 0.005

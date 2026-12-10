@@ -1815,16 +1815,6 @@ async function calcularComisionesDoctores(clinicIdSesion, params = {}) {
       const servicios = serviciosDeCita(appt, catalogo, { soloCobrables: true });
       const propios = area === 'doctor' && !rosi ? servicesForDoctor(appt, doctorId, servicios, { catalog: catalogo }) : servicios;
       const permitidos = area === 'doctor' && !rosi ? propios.filter((svc) => !servicioExcluido(svc, catalogo, doctorId)) : propios;
-      if (area === 'doctor' && !rosi) {
-        for (const svc of servicios) {
-          const rule = reglaServicioParaCita(doctorId, clinicId, svc);
-          const assigned = (appt.serviceAttendants || []).find((a) => idDe(a.serviceItem) === svc.id);
-          if (!rule || servicioExcluido(svc, catalogo, doctorId) || propios.some((s) => s.id === svc.id)
-            || (assigned && (assigned.kind === 'enfermeria' || assigned.doctors?.length))) continue;
-          agregar({ ...comun, kind: 'servicio', ruleId: String(rule._id), serviceKey: svc.key, serviceName: svc.name,
-            amount: 0, base: 0, calculationSource: 'inventory', priceIssue: 'Falta asignar el responsable del servicio' });
-        }
-      }
       for (const svc of permitidos) {
         const rule = reglaServicioParaCita(doctorId, clinicId, svc);
         if (!rule) { sinTarifa.push(svc); continue; }

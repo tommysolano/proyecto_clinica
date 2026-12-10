@@ -156,7 +156,7 @@ test('spreadsheet bulk updates and document edits preserve the inventory price t
   assert.equal(inserted.commissionPriceHistory.length, 1);
 });
 
-test('incomplete assignments are flagged and PDF includes only commissionable work', async () => {
+test('unassigned services do not block payment and PDF includes only commissionable work', async () => {
   const s = await setup(); await s.rule(s.a, 'service', { amountType: 'percent', percent: 20, percentWithoutVat: true });
   await s.appointment();
   await s.appointment({ isCanje: true });
@@ -169,9 +169,13 @@ test('incomplete assignments are flagged and PDF includes only commissionable wo
     assert.match(html, /Shared pack/); assert.match(html, /20%/); assert.match(html, /\$100\.00/);
     assert.doesNotMatch(html, /Serum|canje:|sin tarifa definida/);
   } finally { puppeteer.launch = original; }
-  await s.appointment({ serviceAttendants: [] });
+  const unassigned = await s.appointment({ serviceAttendants: [] });
   const calc = await ctrl._calcularComisionesDoctores(s.clinic._id, s.params);
-  assert.ok(calc.lineas.some((l) => l.pendingBase && l.priceIssue.includes('responsable')));
+  assert.ok(!calc.lineas.some((l) => l.apptId === id(unassigned)), 'unassigned services must not generate commission lines');
+  assert.ok(!calc.lineas.some((l) => l.pendingBase));
+  const payout = ok(await H.runController(ctrl.createPayouts, H.mockReq(s.clinic._id, s.a._id,
+    { start: s.params.start, end: s.params.end, doctors: [id(s.a)], clinic: 'all' })));
+  assert.equal(payout.created[0].amount, 20, 'assigned services remain payable');
 });
 
 test('paid commissions keep their saved base and amount after changes to prices or rates', async () => {

@@ -845,9 +845,8 @@ exports.createSale = async (req, res) => {
               + 'excedente como saldo a favor, la venta tiene que ser de un paciente.'
             ), { status: 400 });
           }
-          // El excedente tiene que salir de dinero que entra. Con el saldo a favor OBLIGATORIO
-          // (nov-2026), el paciente que tiene saldo y además deja de más paga parte con saldo:
-          // vale mientras el saldo usado no pase del total (lo que sobra es efectivo/tarjeta/…).
+          // El excedente tiene que salir de dinero que entra. El saldo elegido
+          // no puede superar el total (lo que sobra es efectivo/tarjeta/…).
           if (creditoAmount > 0 || anticipoUsado > txTotals.total + 0.01) {
             throw Object.assign(new Error(
               'Un saldo a favor solo puede salir de dinero que entra (efectivo, transferencia o tarjeta): '
@@ -864,18 +863,6 @@ exports.createSale = async (req, res) => {
             throw Object.assign(new Error(
               `El paciente tiene $${disponible.toFixed(2)} de saldo a favor; no alcanza para $${anticipoUsado.toFixed(2)}.`
             ), { status: 400, code: 'SALDO_A_FAVOR_INSUFICIENTE' });
-          }
-          /**
-           * SALDO A FAVOR OBLIGATORIO (nov-2026). Si el paciente tiene saldo a favor, se usa
-           * PRIMERO y hasta donde alcance; solo lo que falte se paga con otros métodos. No se
-           * puede cobrar en efectivo/tarjeta/crédito dejando el saldo intacto.
-           */
-          const requerido = +Math.min(disponible, txTotals.total).toFixed(2);
-          if (requerido > 0.005 && anticipoUsado < requerido - 0.01) {
-            throw Object.assign(new Error(
-              `El paciente tiene $${disponible.toFixed(2)} de saldo a favor y es obligatorio usarlo: `
-              + `aplica $${requerido.toFixed(2)} con su saldo y cobra con otros métodos solo lo que falte.`
-            ), { status: 400, code: 'SALDO_A_FAVOR_OBLIGATORIO' });
           }
         }
 

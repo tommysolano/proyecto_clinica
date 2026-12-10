@@ -135,44 +135,55 @@ test('se usa en la siguiente venta, no más de lo que tiene, y las anulaciones v
   assert.equal(await saldoDisponible(clinicId, patient._id), 0);
 });
 
-test('el saldo a favor es OBLIGATORIO: primero el saldo, lo que falte con otros métodos', async () => {
+test('el cajero puede conservar el saldo, usar solo 30 de 100 o aplicarlo completo', async () => {
   const { clinicId, userId, patient, servicio } = await seed();
-  // Deja 50 a favor.
+  // Deja 100 a favor.
   const v1 = await vender(clinicId, userId, {
     patient: String(patient._id),
     items: [{ product: String(servicio._id), quantity: 1, unitPrice: 100 }],
-    payments: [{ method: 'efectivo', amount: 150 }],
+    payments: [{ method: 'efectivo', amount: 200 }],
   });
   assert.equal(v1.statusCode, 201, JSON.stringify(v1.payload));
-  assert.equal(await saldoDisponible(clinicId, patient._id), 50);
+  assert.equal(await saldoDisponible(clinicId, patient._id), 100);
 
-  // Cobrar todo en efectivo ignorando el saldo: no.
+  // Puede pagar todo en efectivo sin gastar el saldo.
   const sinSaldo = await vender(clinicId, userId, {
     patient: String(patient._id),
     items: [{ product: String(servicio._id), quantity: 1, unitPrice: 100 }],
     payments: [{ method: 'efectivo', amount: 100 }],
   });
-  assert.equal(sinSaldo.statusCode, 400);
-  assert.match(sinSaldo.payload.message || sinSaldo.payload.error || '', /obligatorio/i);
-  // Ni usando solo una parte del saldo, ni con el método clásico (sin `payments`).
+  assert.equal(sinSaldo.statusCode, 201, JSON.stringify(sinSaldo.payload));
+  assert.equal(await saldoDisponible(clinicId, patient._id), 100);
+  // Usa solo 30 de los 100 disponibles y paga el resto en efectivo.
   const parcial = await vender(clinicId, userId, {
     patient: String(patient._id),
     items: [{ product: String(servicio._id), quantity: 1, unitPrice: 100 }],
-    payments: [{ method: 'anticipo', amount: 20 }, { method: 'efectivo', amount: 80 }],
+    payments: [{ method: 'anticipo', amount: 30 }, { method: 'efectivo', amount: 70 }],
   });
-  assert.equal(parcial.statusCode, 400);
+  assert.equal(parcial.statusCode, 201, JSON.stringify(parcial.payload));
+  assert.equal(await saldoDisponible(clinicId, patient._id), 70);
+  const ventaParcial = await Sale.findById(parcial.payload._id).lean();
+  assert.equal(ventaParcial.total, 100);
+  assert.equal(ventaParcial.payments.find((p) => p.method === 'anticipo').amount, 30);
+  assert.equal(ventaParcial.advanceCreated, 0);
+  const lineas = await lineasDe(ventaParcial.journalEntry);
+  assert.ok(lineas.some((l) => l.code === '2.1.01.03' && l.debit === 30), 'solo se consumen 30 del pasivo');
+  assert.equal((await anular(clinicId, userId, parcial.payload._id)).statusCode, 200);
+  assert.equal(await saldoDisponible(clinicId, patient._id), 100, 'anular devuelve solo los 30 utilizados');
+  // También puede conservar el saldo con el método clásico (sin `payments`).
   const clasico = await vender(clinicId, userId, {
     patient: String(patient._id),
     items: [{ product: String(servicio._id), quantity: 1, unitPrice: 100 }],
     paymentMethod: 'credito', creditDays: 30,
   });
-  assert.equal(clasico.statusCode, 400);
+  assert.equal(clasico.statusCode, 201, JSON.stringify(clasico.payload));
+  assert.equal(await saldoDisponible(clinicId, patient._id), 100);
 
-  // Todo el saldo + el resto con otro método: sí.
+  // Puede elegir cubrir todo con saldo, sin otro método.
   const ok = await vender(clinicId, userId, {
     patient: String(patient._id),
     items: [{ product: String(servicio._id), quantity: 1, unitPrice: 100 }],
-    payments: [{ method: 'anticipo', amount: 50 }, { method: 'efectivo', amount: 50 }],
+    payments: [{ method: 'anticipo', amount: 100 }],
   });
   assert.equal(ok.statusCode, 201, JSON.stringify(ok.payload));
   assert.equal(await saldoDisponible(clinicId, patient._id), 0);
@@ -184,6 +195,23 @@ test('el saldo a favor es OBLIGATORIO: primero el saldo, lo que falte con otros 
     payments: [{ method: 'efectivo', amount: 100 }],
   });
   assert.equal(normal.statusCode, 201, JSON.stringify(normal.payload));
+});
+
+test('el saldo parcial con centavos se combina con efectivo y crédito sin consumir el resto', async () => {
+  const { clinicId, userId, patient, servicio } = await seed();
+  const base = { patient: String(patient._id), items: [{ product: String(servicio._id), quantity: 1, unitPrice: 100 }] };
+  const anticipo = await vender(clinicId, userId, { ...base, payments: [{ method: 'efectivo', amount: 200 }] });
+  assert.equal(anticipo.statusCode, 201, JSON.stringify(anticipo.payload));
+  const parcial = await vender(clinicId, userId, { ...base, creditDays: 30,
+    payments: [{ method: 'anticipo', amount: 30.25 }, { method: 'efectivo', amount: 19.75 }, { method: 'credito', amount: 50 }],
+  });
+  assert.equal(parcial.statusCode, 201, JSON.stringify(parcial.payload));
+  assert.equal(await saldoDisponible(clinicId, patient._id), 69.75);
+  const venta = await Sale.findById(parcial.payload._id).lean();
+  assert.equal(venta.advanceCreated, 0);
+  const lineas = await lineasDe(venta.journalEntry);
+  assert.ok(lineas.some((l) => l.code === '2.1.01.03' && l.debit === 30.25));
+  assert.equal(+lineas.reduce((s, l) => s + l.debit - l.credit, 0).toFixed(2), 0, 'el asiento permanece cuadrado');
 });
 
 test('con saldo de sobra paga todo con saldo; con saldo y entregando de más, el excedente real queda a favor', async () => {
