@@ -346,7 +346,7 @@ function aplicarAbonado(inv, abonado) {
  */
 async function applyCostCenterPolicy(doc, req, session) {
   const resolver = createResolver({ clinicId: req.clinicId,
-    activeClinicId: req.userClinicId || req.clinicId, session, allowCompanyCenters: true });
+    activeClinicId: req.userClinicId || req.clinicId, session, allowCompanyCenters: true, allowCompanyWarehouses: true });
   const confirmed = req.body?.costCenterConfirmed === true || req.body?.costCenterConfirmed === 'true';
   // El centro de la cabecera se valida aunque no haya bodega (puede ser un gasto puro).
   if (doc.costCenter) await resolver.getCostCenter(doc.costCenter);

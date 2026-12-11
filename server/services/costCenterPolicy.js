@@ -37,13 +37,18 @@ const etiqueta = (cc) => (cc ? `${cc.code} - ${cc.name}` : '(sin centro)');
  * Resolutor con caché: una compra de 20 líneas no consulta la misma bodega 20 veces.
  * Se crea uno por operación (create/update/authorize/venta) y se descarta.
  */
-function createResolver({ clinicId, activeClinicId = clinicId, session = null, allowCompanyCenters = false, assignedWarehouse = null } = {}) {
+function createResolver({ clinicId, activeClinicId = clinicId, session = null, allowCompanyCenters = false, allowCompanyWarehouses = false, assignedWarehouse = null } = {}) {
   const bodegas = new Map();
   const centros = new Map();
   let sharedCenterPromise;
   let activeClinicPromise;
   let companyClinicIdsPromise;
   const importedOwnerCache = new Map();
+
+  async function companyClinics() {
+    if (!companyClinicIdsPromise) companyClinicIdsPromise = require('./companyCostCenters').companyClinicIds(activeClinicId, session);
+    return companyClinicIdsPromise;
+  }
 
   // Solo una bodega resuelta por el servidor desde el punto de emisión puede
   // usarse desde otra sucursal de la misma empresa. El body no concede acceso.
@@ -97,6 +102,15 @@ function createResolver({ clinicId, activeClinicId = clinicId, session = null, a
     const key = idOf(id);
     if (!key) return null;
     if (bodegas.has(key)) return bodegas.get(key);
+    // Compras ofrece bodegas de toda la empresa. Su acceso no depende de que
+    // el centro predeterminado de la bodega coincida con la sucursal activa.
+    if (allowCompanyWarehouses) {
+      const wh = await withSession(Warehouse.findOne({ _id: key, clinic: { $in: await companyClinics() } }), session);
+      if (!wh) throw badRequest('La bodega seleccionada no existe en esta empresa.');
+      if (wh.active === false) throw badRequest(`La bodega "${wh.name}" está inactiva: no se puede registrar movimientos en ella.`);
+      bodegas.set(key, wh);
+      return wh;
+    }
     let wh = await withSession(Warehouse.findOne({ _id: key, clinic: clinicId }), session);
     if (!wh && key === idOf(assignedWarehouse)) wh = await pointWarehouse();
     if (!wh) {
@@ -129,8 +143,7 @@ function createResolver({ clinicId, activeClinicId = clinicId, session = null, a
       return cc;
     }
     if (allowCompanyCenters) {
-      if (!companyClinicIdsPromise) companyClinicIdsPromise = require('./companyCostCenters').companyClinicIds(activeClinicId, session);
-      const clinicIds = await companyClinicIdsPromise;
+      const clinicIds = await companyClinics();
       const cc = await withSession(CostCenter.findOne({ _id: key, clinic: { $in: clinicIds } }), session);
       if (!cc) throw badRequest('El centro de costo seleccionado no existe en esta empresa.');
       if (exigirActivo && cc.active === false) throw badRequest(`El centro de costo "${etiqueta(cc)}" está inactivo: elige uno activo.`);

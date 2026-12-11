@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import api from '../api/axios';
 import PatientItemFulfillmentModal from './PatientItemFulfillmentModal';
 import { useAuth } from '../context/AuthContext';
+import { useSocketEvent } from '../context/SocketContext';
 import { fmtDate } from '../utils/date';
 import CederAPacienteModal from './CederAPacienteModal';
 
@@ -28,6 +29,9 @@ export default function ItemsDelPacientePanel({ patientId }) {
   const [aplicando, setAplicando] = useState(null); // { item, quantity, note }
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
+  useSocketEvent('clinicalRecord:updated', (event) => {
+    if (String(event?.patient?._id || event?.patient) === String(patientId)) setRevision((n) => n + 1);
+  });
 
   useEffect(() => {
     if (!puedeVer || !patientId) return undefined;

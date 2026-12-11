@@ -491,7 +491,10 @@ exports.createSale = async (req, res) => {
         const linkedIds = new Set();
         const linkedReq = items.map((item) => {
           const product = txProductMap.get(String(item.product));
-          if (product.applicationConfig?.mode === 'application' || item.applicationMaterialIds?.length || item.applicationIds?.length) return [];
+          if (item.applicationMaterialIds?.length || item.applicationIds?.length) return [];
+          // Los componentes incluidos se venden como derechos del paciente.
+          // Los utensilios configurados por aplicación no se consumen en caja.
+          if (product.applicationConfig?.mode === 'application' && !product.includedComponents?.enabled) return [];
           // Los «items relacionados» de antes (`serviceItems`) valen mientras el producto no
           // se vuelva a guardar con su lista de vinculados.
           const lista = (product.linkedItems || []).length ? product.linkedItems : (product.serviceItems || []);
@@ -611,7 +614,7 @@ exports.createSale = async (req, res) => {
         const resolver = createResolver({ clinicId: req.clinicId, session, assignedWarehouse: puntoVenta?.bodega });
         const branch = await Clinic.findById(req.clinicId).select('accountingCostCenter').session(session);
         const movesInventory = items.some((it, i) => !it.applicationMaterialIds?.length && !txIsUnlimited(txProductMap.get(String(it.product))) && lineDelivery[i] !== 'en_clinica')
-          || linkedReq.some((lines) => lines.some((line) => line.source !== 'trajo'));
+          || linkedReq.some((lines, idx) => txProductMap.get(String(items[idx].product)).applicationConfig?.mode !== 'application' && lines.some((line) => line.source !== 'trajo'));
         // Con punto de emisión, su bodega manda incluso si un cliente antiguo
         // envía una selección manual. Sin punto se conserva el flujo anterior.
         if (movesInventory && puntoVenta && !puntoVenta.bodega) {
@@ -1044,6 +1047,11 @@ exports.createSale = async (req, res) => {
           : null;
         const costosVinculados = [];
         for (const [idx, it] of txSaleItems.entries()) {
+          if (it.applicationPolicy?.mode === 'application') {
+            // Se entregarán/aplicarán después; no consumir saldos ni inventario aquí.
+            for (const l of txSale.items[idx].linkedItems) { l.stockMoved = 0; l.cost = 0; }
+            continue;
+          }
           for (const [j, l] of (it.linkedItems || []).entries()) {
             const lp = linkedMap.get(String(l.product));
             let holdings = [];

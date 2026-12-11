@@ -13,6 +13,7 @@ import { useAuth } from '../context/AuthContext';
 import { doctorOptionLabel, doctorTypeLabel, nombreConTratamiento, roleSatisfies } from '../utils/roles';
 import { pendingSerums, serumProgress } from '../utils/serumProgress';
 import SesionesPrepagadasBadge from './SesionesPrepagadasBadge';
+import ApplicationWarehouseNotice from './ApplicationWarehouseNotice';
 import ServiceAttendantsPicker, { atendientesDeLaCita, atendientesParaEnviar, faltaAtendiente, doctoresDeLosServicios } from './ServiceAttendantsPicker';
 import {
   HiOutlineBeaker,
@@ -770,6 +771,7 @@ export default function AssignAttentionModal({
           </div>
         )}
 
+        {cola.some((p) => p.kind === ENFERMERIA) && <ApplicationWarehouseNotice />}
         {completados.length > 0 && (
           <div className="text-xs text-slate-500 bg-emerald-50 border border-emerald-100 rounded-lg px-3 py-2">
             Ya atendieron:{' '}

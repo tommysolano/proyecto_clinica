@@ -63,6 +63,12 @@ function unidadGuardable(product) {
  */
 async function crearDesdeVenta({ sale, items, userId, session, productMap = null }) {
   if (!sale.patient) return [];
+  // Componentes incluidos en servicios: ya pagados, todavía en la percha.
+  // Las fuentes paciente/trajo ya pertenecen al paciente y no crean otro saldo.
+  items = [...items, ...items.filter((i) => i.applicationPolicy?.mode === 'application')
+    .flatMap((i) => (i.linkedItems || []).filter((l) => l.source === 'inventario')
+      .map((l) => ({ product: l.product, productCode: l.productCode, productName: l.productName,
+        quantity: l.quantity, delivery: 'en_clinica' })))];
   const llevados = items.filter((i) => i.delivery === 'llevado').map((i) => i.product);
   const comps = llevados.length ? await componentesVinculados(llevados, session) : new Set();
   const elegidos = items.filter((i) => !i.applicationMaterialIds?.length).filter((i) => i.delivery === 'en_clinica' || (i.delivery === 'llevado' && comps.has(idDe(i.product))));

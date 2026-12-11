@@ -16,6 +16,140 @@ const sales = require('../controllers/saleController');
 const billing = require('../services/applicationBilling');
 const { snapshot, validate } = require('../utils/applicationConfig');
 
+test('los componentes incluidos quedan precancelados al facturar y solo salen al confirmar la aplicación', async () => {
+  const s = await setup({ paid: false });
+  s.service.includedComponents = { enabled: true, maxQuantity: 3, categories: [s.component.inventoryCategory] };
+  await s.service.save();
+  const sale = ok(await s.sell([{ product: s.service._id, quantity: 2, prepaid: true,
+    linkedItems: [{ product: s.component._id, quantity: 2, source: 'inventario' }] }]));
+  const prepaid = await Prepaid.findOne({ sale: sale._id });
+  assert.equal(await s.stock(), 10);
+  assert.equal(await Movement.countDocuments({ sourceModel: 'Sale', sourceRef: sale._id }), 0);
+  let holding = await PatientItem.findOne({ sale: sale._id, product: s.component._id });
+  assert.equal(holding.remaining, 2);
+  const b = s.body({ prepaid: String(prepaid._id) });
+  b.materials[0].source = 'patient_pending';
+  ok(await s.confirm(b)); ok(await s.confirm(b));
+  holding = await PatientItem.findById(holding._id);
+  assert.equal(holding.remaining, 1); assert.equal(holding.uses.length, 1);
+  assert.equal(await s.stock(), 9);
+  const result = (await require('../utils/sesionesPrepagadas').clasificarUsos([await Prepaid.findById(prepaid._id)])).get(String(prepaid._id));
+  assert.equal(result.usadas.length, 1);
+});
+
+test('la bodega de caja queda guardada al asignar y prevalece sobre la enviada por enfermería', async () => {
+  const s = await setup();
+  // La ampolla fue comprada y quedó a favor en la sucursal de venta.
+  const purchase = ok(await s.sell([{ product: s.component._id, quantity: 1, delivery: 'en_clinica' }]));
+  s.prepaid.applicationPolicy = { ...s.prepaid.applicationPolicy, requireAssignedWarehouse: true };
+  await s.prepaid.save();
+  const Warehouse = require('../models/Warehouse');
+  const Appointment = require('../models/Appointment');
+  const Company = require('../models/Company');
+  const Clinic = require('../models/Clinic');
+  const company = await Company.create({ name: 'Empresa de prueba' });
+  await Clinic.create({ _id: s.clinicId, name: 'Venta', company: company._id });
+  const branch = await Clinic.create({ name: 'Aplicación', company: company._id });
+  require('../utils/companies').invalidateCompanyCache();
+  const warehouse = await Warehouse.create({ clinic: branch._id, code: 'APLICA', name: 'Bodega donde se aplica' });
+  for (const p of [s.component, s.base, s.equipment]) await kardex.receiveStock({ clinicId: branch._id,
+    product: p._id, warehouse: warehouse._id, quantity: 5, unitCost: 2 });
+  const point = await require('../models/PuntoEmision').create({ clinic: s.clinicId, usuario: s.userId,
+    establecimiento: '001', codigo: '001', bodega: warehouse._id });
+  const apt = await Appointment.create({ clinic: s.clinicId, patient: s.patient._id,
+    date: H.docDate(), startTime: '09:00', endTime: '10:00', createdBy: s.userId });
+  const assigned = await H.runController(require('../controllers/appointmentController').assignDoctor,
+    H.mockReq(s.clinicId, s.userId, { applicationWarehouse: s.warehouse._id,
+      steps: [{ kind: 'enfermeria', serviceName: 'Aplicación', serumFollowUp: s.params.followUpId }] },
+    { role: 'cajero', params: { id: String(apt._id) } }));
+  ok(assigned);
+  const saved = await Appointment.findById(apt._id);
+  assert.equal(String(saved.applicationWarehouse), String(warehouse._id));
+  assert.equal(String(saved.applicationPoint), String(point._id));
+  const opts = await care.options(s.req());
+  assert.equal(opts.appointments.find((a) => String(a._id) === String(apt._id)).applicationWarehouse.name, warehouse.name);
+  // Cambiar después la configuración de la caja tampoco cambia la atención ya asignada.
+  await require('../models/PuntoEmision').updateOne({ _id: point._id }, { $set: { bodega: s.warehouse._id } });
+  const wrong = await Appointment.create({ clinic: s.clinicId, patient: s.patient._id,
+    date: H.docDate(), startTime: '10:00', endTime: '11:00', createdBy: s.userId, applicationWarehouse: s.warehouse._id });
+  assert.equal((await s.confirm(s.body({ appointment: String(wrong._id) }))).statusCode, 400);
+  const unassigned = await H.runController(require('../controllers/appointmentController').assignDoctor,
+    H.mockReq(s.clinicId, new mongoose.Types.ObjectId(), { applicationWarehouse: s.warehouse._id,
+      steps: [{ kind: 'enfermeria', serviceName: 'Aplicación', serumFollowUp: s.params.followUpId }] },
+    { role: 'cajero', params: { id: String(wrong._id) } }));
+  assert.equal(unassigned.statusCode, 400);
+  const b = s.body({ appointment: String(apt._id), warehouse: String(s.warehouse._id) });
+  b.materials[0].source = 'patient_pending';
+  ok(await s.confirm(b));
+  assert.equal((await PatientItem.findOne({ sale: purchase._id, product: s.component._id })).remaining, 0);
+  assert.equal((await kardex.currentStock({ clinicId: s.clinicId, product: s.component._id, warehouse: s.warehouse._id })).qty, 10);
+  assert.equal((await kardex.currentStock({ clinicId: branch._id, product: s.component._id, warehouse: warehouse._id })).qty, 4);
+  const app = await CareApplication.findOne();
+  assert.equal(String(app.warehouse), String(warehouse._id));
+  assert.equal(String(app.clinic), String(branch._id));
+  assert.ok((await H.assertLedgerBalanced(branch._id)).balanced);
+});
+
+test('anular componentes precancelados no devuelve stock y no permite anular después de usarlos', async () => {
+  const s = await setup({ paid: false });
+  s.service.includedComponents = { enabled: true, maxQuantity: 3, categories: [s.component.inventoryCategory] }; await s.service.save();
+  const sale = ok(await s.sell([{ product: s.service._id, quantity: 1,
+    linkedItems: [{ product: s.component._id, quantity: 1, source: 'inventario' }] }]));
+  ok(await H.runController(sales.cancelSale, H.mockReq(s.clinicId, s.userId, {}, { params: { id: String(sale._id) } })));
+  assert.equal(await s.stock(), 10);
+  assert.equal((await PatientItem.findOne({ sale: sale._id })).remaining, 0);
+  assert.equal(await Movement.countDocuments({ sourceModel: 'Sale', sourceRef: sale._id }), 0);
+  const second = ok(await s.sell([{ product: s.service._id, quantity: 1,
+    linkedItems: [{ product: s.component._id, quantity: 1, source: 'inventario' }] }]));
+  const prepaid = await Prepaid.findOne({ sale: second._id });
+  const b = s.body({ prepaid: String(prepaid._id) }); b.materials[0].source = 'patient_pending';
+  ok(await s.confirm(b));
+  const blocked = await H.runController(sales.cancelSale, H.mockReq(s.clinicId, s.userId, {}, { params: { id: String(second._id) } }));
+  assert.equal(blocked.statusCode, 409); assert.equal(await s.stock(), 9);
+});
+
+test('la sueroterapia con bodega de caja obligatoria rechaza omitir la atención o enviar solo una bodega manual', async () => {
+  const s = await setup({ paid: false });
+  s.service.applicationConfig = { ...s.service.applicationConfig, requireAssignedWarehouse: true };
+  await s.service.save();
+  assert.equal((await s.confirm(s.body())).statusCode, 400);
+  assert.equal((await s.confirm({})).statusCode, 400);
+  const apt = await require('../models/Appointment').create({ clinic: s.clinicId, patient: s.patient._id,
+    date: H.docDate(), startTime: '09:00', endTime: '10:00', createdBy: s.userId });
+  assert.equal((await s.confirm(s.body({ appointment: String(apt._id) }))).statusCode, 400);
+  assert.equal(await s.stock(), 10); assert.equal(await CareApplication.countDocuments(), 0);
+});
+
+test('asistir no gasta una sesión por aplicación; cancelar libera la reservada sin tocar materiales', async () => {
+  const s = await setup();
+  const Appointment = require('../models/Appointment');
+  const apt = await Appointment.create({ clinic: s.clinicId, patient: s.patient._id,
+    date: H.docDate(), startTime: '09:00', endTime: '10:00', status: 'asistida', createdBy: s.userId });
+  s.prepaid.uses.push({ appointment: apt._id, clinic: s.clinicId }); await s.prepaid.save();
+  const classify = async () => (await require('../utils/sesionesPrepagadas').clasificarUsos([await Prepaid.findById(s.prepaid._id)])).get(String(s.prepaid._id));
+  let c = await classify(); assert.equal(c.usadas.length, 0); assert.equal(c.apartadas.length, 1);
+  await Appointment.updateOne({ _id: apt._id }, { $set: { status: 'cancelada' } });
+  c = await classify(); assert.equal(c.usadas.length, 0); assert.equal(c.apartadas.length, 0);
+  assert.equal(await s.stock(), 10);
+});
+
+test('activar sueroterapia cambia solo la configuración futura y conserva la política de las compras anteriores', async () => {
+  const s = await setup({ paid: false });
+  s.service.code = 'STSU01'; s.service.applicationConfig = { mode: 'sale' }; await s.service.save();
+  s.base.code = 'P00042'; await s.base.save();
+  const sale = ok(await s.sell([{ product: s.service._id, quantity: 2, prepaid: true }]));
+  const before = await Prepaid.findOne({ sale: sale._id });
+  assert.equal(before.applicationPolicy.mode, 'sale');
+  const { migrate } = require('../scripts/activarSueroterapiaPorAplicacion');
+  await migrate({ apply: true });
+  const service = await Product.findById(s.service._id);
+  assert.equal(service.applicationConfig.mode, 'application');
+  assert.equal(service.applicationConfig.requireAssignedWarehouse, true);
+  assert.equal((await Product.findById(s.base._id)).supplyProfile.contentsPerUnit, 500);
+  assert.equal((await Prepaid.findById(before._id)).applicationPolicy.mode, 'sale');
+  assert.equal((await migrate({ apply: true }))[0].status, 'ya configurado');
+});
+
 test.before(H.startDb); test.after(H.stopDb); test.beforeEach(H.resetDb);
 const ok = (r) => { assert.ok(r.statusCode < 400, JSON.stringify(r.payload)); return r.payload; };
 async function setup({ paid = true, quantity = 3 } = {}) {

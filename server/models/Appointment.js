@@ -227,6 +227,13 @@ const appointmentTurnSchema = new mongoose.Schema(
 
 const appointmentSchema = new mongoose.Schema(
   {
+    // Se fija al asignar la atención desde caja; nunca proviene del body del cliente.
+    applicationWarehouse: { type: mongoose.Schema.Types.ObjectId, ref: 'Warehouse', default: null },
+    applicationWarehouseName: { type: String, default: '' },
+    applicationPoint: { type: mongoose.Schema.Types.ObjectId, ref: 'PuntoEmision', default: null },
+    applicationWarehouseAssignedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    applicationWarehouseAssignedAt: { type: Date, default: null },
+    applicationRevision: { type: Number, default: 0 },
     clinic: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Clinic',

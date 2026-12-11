@@ -6,6 +6,7 @@ function snapshot(product) {
   const raw = product?.applicationConfig || {};
   return {
     mode: raw.mode === 'application' ? 'application' : 'sale',
+    requireAssignedWarehouse: raw.requireAssignedWarehouse === true,
     defaultWarehouse: id(raw.defaultWarehouse), requireBase: raw.requireBase === true,
     baseProducts: (raw.baseProducts || []).map(id), allowUnpaid: raw.allowUnpaid !== false,
     allowSubstitution: raw.allowSubstitution === true,

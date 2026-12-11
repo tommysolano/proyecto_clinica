@@ -15,7 +15,13 @@ export default function CareApplicationEditor({ path, components, via, onChange 
   const [legacyReason, setLegacyReason] = useState('');
   useEffect(() => {
     let alive = true;
-    api.get(`${path}/application-options`).then(({ data }) => { if (alive) setOptions(data); })
+    api.get(`${path}/application-options`).then(({ data }) => { if (alive) {
+      setOptions(data);
+      const matching = data.appointments.filter((a) => a.matchesRecipe && a.applicationWarehouse);
+      const eligible = data.appointments.filter((a) => a.applicationWarehouse && ['asistida', 'confirmada', 'pendiente'].includes(a.status));
+      if (matching.length === 1) setAppointment(sid(matching[0]));
+      else if (eligible.length === 1) setAppointment(sid(eligible[0]));
+    } })
       .catch((e) => { if (alive) setError(e.response?.data?.message || 'No se pudo consultar el inventario. Vuelve a abrir la ventana.'); });
     return () => { alive = false; };
   }, [path]);
@@ -27,8 +33,12 @@ export default function CareApplicationEditor({ path, components, via, onChange 
   ] : [];
   const choice = choices.find((c) => c.key === selection);
   const policy = choice?.policy;
+  const assignedWarehouse = options?.appointments.find((a) => sid(a) === appointment)?.applicationWarehouse;
+  const consumptionWarehouse = sid(assignedWarehouse) || warehouse || policy?.defaultWarehouse;
   const products = options?.products || [];
   const productById = (pid) => products.find((p) => sid(p) === sid(pid));
+  const pendingUnits = (product) => (options?.holdings || []).filter((h) => h.mode === 'en_clinica' && sid(h.product) === sid(product?.holdingProduct || product))
+    .reduce((n, h) => n + Number(h.remaining || 0), 0) / (product?.holdingFactor || 1);
   const applicable = (policy?.materials || []).filter((m) => (m.when !== 'infusion' || via !== 'directa') && (m.when !== 'direct' || via === 'directa'));
   const presetComponents = components.length ? [] : (policy?.suggestedComponents || []).map((m) => {
     const p = productById(m.product); return { code: p?.code, name: p?.name || 'Componente habitual', quantityApplied: m.quantity };
@@ -36,9 +46,12 @@ export default function CareApplicationEditor({ path, components, via, onChange 
   const componentRows = (components.length ? components : presetComponents).map((c, index) => {
     const product = products.find((p) => c.code && p.code === c.code);
     const qty = Number(c.quantityApplied) || 0;
+    const consumed = product?.supplyProfile?.wholeUnits !== false ? Math.ceil(qty) : qty;
+    const covered = Math.min(consumed, pendingUnits(product));
     return { key: `c:${index}`, kind: 'component', index, label: c.name,
-      product: product?._id || '', quantityConsumed: product?.supplyProfile?.wholeUnits !== false ? Math.ceil(qty) : qty,
-      quantityApplied: qty, source: 'clinic', reason: c.omitReason || '', ...rows[`c:${index}`] };
+      product: product?._id || '', quantityConsumed: consumed,
+      quantityApplied: qty, source: covered > 0 ? 'patient_pending' : 'clinic', coveredQuantity: covered,
+      reason: c.omitReason || '', ...rows[`c:${index}`] };
   });
   const materialRows = applicable.map((m) => ({ key: `m:${m.product}`, kind: 'material', product: m.product,
     label: `${productById(m.product)?.name || 'Material'} · ${m.requirement === 'alternative' ? `Elegir uno: ${m.group}` : m.requirement === 'required' ? 'Obligatorio' : 'Opcional'}`,
@@ -46,9 +59,9 @@ export default function CareApplicationEditor({ path, components, via, onChange 
   const baseRow = via !== 'directa' && base ? [{ key: 'base', kind: 'base', label: 'Solución base', product: base, quantityConsumed: 1, source: 'clinic', reason: '', ...rows.base }] : [];
   const materials = [...componentRows, ...materialRows, ...baseRow];
   const workflowRequired = Boolean(options && (options.services.length || options.prepaid.length));
-  const payload = !options || error ? null : workflowRequired ? (choice ? {
+  const payload = !options || error ? null : workflowRequired ? (choice && (choice.recordOnly || !policy.requireAssignedWarehouse || assignedWarehouse) ? {
     applicationService: choice.service, prepaid: choice.prepaid, legacySale: choice.legacySale,
-    legacyLine: choice.legacyLine, legacyReason, warehouse: warehouse || policy.defaultWarehouse, appointment: appointment || undefined,
+    legacyLine: choice.legacyLine, legacyReason, warehouse: consumptionWarehouse, appointment: appointment || undefined,
     recordOnly: choice.recordOnly, wasteOnly: choice.recordOnly ? false : wasteOnly, materials: choice.recordOnly ? [] : materials.filter((r) => r.product).map((r) => ({ kind: r.kind, index: r.index,
       product: r.product, quantityApplied: r.quantityApplied, quantityConsumed: r.quantityConsumed, coveredQuantity: r.coveredQuantity,
       source: r.source, reason: r.reason, lot: r.lot || '' })),
@@ -72,19 +85,24 @@ export default function CareApplicationEditor({ path, components, via, onChange 
       {!choice.prepaid && !choice.legacySale && <p className="text-xs text-amber-800">Sin una cortesía o canje autorizado para este servicio en la cita asociada, la aplicación queda pendiente de cobro.</p>}
       {choice.legacySale && <p className="text-xs text-amber-800">Revisa la venta anterior. Solo usa «Ya descontado en esa venta» para materiales respaldados por sus movimientos; el servidor verifica las cantidades.</p>}
       {choice.legacySale && <input className="input" aria-label="Revisión de venta anterior" placeholder="Explica cómo verificaste las sesiones y materiales de esta venta anterior" value={legacyReason} onChange={(e) => setLegacyReason(e.target.value)} />}
-      <label className="block text-xs">Bodega de consumo<select className="input" value={warehouse || policy.defaultWarehouse || ''} onChange={(e) => setWarehouse(e.target.value)}><option value="">Seleccionar bodega</option>{options.warehouses.map((w) => <option key={w._id} value={w._id}>{w.code} · {w.name}</option>)}</select></label>
-      <label className="block text-xs">Cita asociada, si corresponde<select className="input" value={appointment} onChange={(e) => setAppointment(e.target.value)}><option value="">Sin cita asociada</option>{options.appointments.map((a) => <option key={a._id} value={a._id}>{new Date(a.date).toLocaleDateString()} · {a.startTime} · {a.status}</option>)}</select></label>
+      <label className="block text-xs">Atención asignada por caja<select className="input" value={appointment} onChange={(e) => setAppointment(e.target.value)}><option value="">Selecciona la atención</option>{options.appointments.map((a) => <option key={a._id} value={a._id}>{new Date(a.date).toLocaleDateString()} · {a.startTime} · {a.status} · {a.applicationWarehouse?.name || 'Sin bodega asignada'}</option>)}</select></label>
+      {assignedWarehouse ? <p role="status" className="text-xs text-sky-900">Los materiales saldrán de {assignedWarehouse.name}, la bodega asignada por caja a esta atención.</p>
+        : policy.requireAssignedWarehouse ? <p className="text-xs text-amber-800">Selecciona una atención con bodega asignada. Si no aparece, caja debe volver a asignarla desde su punto de emisión.</p>
+        : <label className="block text-xs">Bodega de consumo<select className="input" value={consumptionWarehouse || ''} onChange={(e) => setWarehouse(e.target.value)}><option value="">Seleccionar bodega</option>{options.warehouses.map((w) => <option key={w._id} value={w._id}>{w.code} · {w.name}</option>)}</select></label>}
       {via !== 'directa' && (policy.baseProducts || []).length > 0 && <label className="block text-xs">Presentación de cloruro / solución base {policy.requireBase && '(obligatoria)'}<select className="input" value={base} onChange={(e) => { setBase(e.target.value); setRows((r) => ({ ...r, base: undefined })); }}><option value="">Seleccionar presentación física</option>{policy.baseProducts.map((pid) => <option key={pid} value={pid}>{productById(pid)?.name || 'Producto inactivo: revisar configuración'}</option>)}</select></label>}
       {materials.map((r) => <div key={r.key} className="bg-white border rounded p-2 space-y-2">
         <p className="text-xs font-semibold m-0">{r.label}</p>
         {r.kind === 'component' && presetComponents.length > 0 && <label className="block text-xs">Cantidad aplicada del componente habitual<NumericInput className="input" min={0} value={r.quantityApplied} onChange={(e) => update(r.key, { quantityApplied: e.target.value })} /></label>}
-        {r.kind === 'component' && <select aria-label={`Producto de ${r.label}`} className="input" value={r.product} onChange={(e) => update(r.key, { product: e.target.value })}><option value="">Vincular con inventario</option>{products.map((p) => <option key={p._id} value={p._id}>{p.code} · {p.name}</option>)}</select>}
+        {r.kind === 'component' && <select aria-label={`Producto de ${r.label}`} className="input" value={r.product} onChange={(e) => {
+          const covered = Math.min(Number(r.quantityConsumed), pendingUnits(productById(e.target.value)));
+          update(r.key, { product: e.target.value, source: covered > 0 ? 'patient_pending' : 'clinic', coveredQuantity: covered, lot: '' });
+        }}><option value="">Vincular con inventario</option>{products.map((p) => <option key={p._id} value={p._id}>{p.code} · {p.name}</option>)}</select>}
         <div className="grid sm:grid-cols-2 gap-2"><label className="text-xs">Unidades / envases consumidos<NumericInput className="input" min={0} value={r.quantityConsumed} onChange={(e) => update(r.key, { quantityConsumed: e.target.value })} /></label>
-          <label className="text-xs">Procedencia<select className="input" value={r.source} onChange={(e) => update(r.key, { source: e.target.value })}><option value="clinic">Inventario de la clínica</option><option value="patient_pending">Precancelado del paciente, dejado aquí</option><option value="patient_brought">Lo trajo el paciente</option>{choice.legacySale && <option value="billed">Ya descontado en esa venta</option>}</select></label></div>
+          <label className="text-xs">Procedencia<select className="input" value={r.source} onChange={(e) => update(r.key, { source: e.target.value, coveredQuantity: e.target.value === 'patient_pending' ? Math.min(Number(r.quantityConsumed), pendingUnits(productById(r.product))) : Number(r.quantityConsumed) })}><option value="clinic">Inventario de la clínica</option><option value="patient_pending">Precancelado del paciente, dejado aquí</option><option value="patient_brought">Lo trajo el paciente</option>{choice.legacySale && <option value="billed">Ya descontado en esa venta</option>}</select></label></div>
         {options.holdings.some((h) => sid(h.product) === sid(productById(r.product)?.holdingProduct || r.product) && h.mode === 'en_clinica') && <p className="text-xs text-sky-800">Pendiente a nombre del paciente: {options.holdings.filter((h) => sid(h.product) === sid(productById(r.product)?.holdingProduct || r.product) && h.mode === 'en_clinica').reduce((n, h) => n + h.remaining, 0) / (productById(r.product)?.holdingFactor || 1)} unidades de este producto. Selecciona su procedencia para usar ese saldo.</p>}
         {r.source === 'patient_brought' && <p className="text-xs text-sky-800">Registra el uso sin descontar inventario de la clínica.</p>}
         {r.source !== 'clinic' && <label className="block text-xs">De esas unidades, cuántas son del paciente / ya descontadas<NumericInput className="input" min={0} value={r.coveredQuantity ?? r.quantityConsumed} onChange={(e) => update(r.key, { coveredQuantity: e.target.value })} /><span>El resto lo aporta la clínica. Los precancelados dejados aquí también salen físicamente del inventario al utilizarse.</span></label>}
-        {['clinic', 'patient_pending'].includes(r.source) && <label className="block text-xs">Lote utilizado<select className="input" value={r.lot || ''} onChange={(e) => update(r.key, { lot: e.target.value })}><option value="">Automático por orden de ingreso</option>{(options.lots || []).filter((l) => sid(l.product) === sid(r.product) && sid(l.warehouse) === sid(warehouse || policy.defaultWarehouse)).filter((l, i, all) => all.findIndex((a) => a.lot === l.lot) === i).map((l) => <option key={l._id} value={l.lot}>{l.lot}{l.expiryDate ? ` · vence ${new Date(l.expiryDate).toLocaleDateString()}` : ''}</option>)}</select></label>}
+        {['clinic', 'patient_pending'].includes(r.source) && <label className="block text-xs">Lote utilizado<select className="input" value={r.lot || ''} onChange={(e) => update(r.key, { lot: e.target.value })}><option value="">Automático por orden de ingreso</option>{(options.lots || []).filter((l) => sid(l.product) === sid(r.product) && sid(l.warehouse) === sid(consumptionWarehouse)).filter((l, i, all) => all.findIndex((a) => a.lot === l.lot) === i).map((l) => <option key={l._id} value={l.lot}>{l.lot}{l.expiryDate ? ` · vence ${new Date(l.expiryDate).toLocaleDateString()}` : ''}</option>)}</select></label>}
         {productById(r.product)?.supplyProfile?.contentUnit && <p className="text-xs text-slate-500">Contenido por envase: {productById(r.product).supplyProfile.contentsPerUnit} {productById(r.product).supplyProfile.contentUnit}. La cantidad aplicada se registra por separado.</p>}
         <input aria-label={`Motivo de ${r.label}`} className="input text-xs" value={r.reason} placeholder="Motivo de omisión, variación, sustitución o desperdicio" onChange={(e) => update(r.key, { reason: e.target.value })} />
       </div>)}

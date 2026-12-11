@@ -2473,6 +2473,12 @@ exports.administerSerum = async (req, res) => {
       } });
     }
     const puestos = (item.administrations || []).length;
+    if (!req.body.applicationService && !req.body.prepaid && await require('../models/Product').exists({
+      clinic: { $in: allowedClinics }, category: 'servicio', active: { $ne: false }, disabled: { $ne: true },
+      'applicationConfig.mode': 'application', 'applicationConfig.requireAssignedWarehouse': true,
+    })) {
+      return res.status(400).json({ message: 'Selecciona la sesión o el servicio y confirma los materiales y la atención asignada por caja antes de aplicar.' });
+    }
     if (recetados && puestos >= recetados) {
       return res.status(409).json({
         message: `Ya se administraron los ${recetados} que recetó el doctor. Hace falta una receta nueva.`,

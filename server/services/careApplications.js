@@ -35,7 +35,9 @@ async function options(req) {
       status: 'activo', remaining: { $gt: 0 } }).select('product mode remaining').lean(),
     require('../models/Warehouse').find({ clinic: { $in: ctx.clinics }, active: { $ne: false } }).select('name code').lean(),
     require('../models/Appointment').find({ clinic: { $in: ctx.clinics }, patient: req.params.patientId,
-      status: { $in: ['pendiente', 'confirmada', 'asistida', 'completada'] } }).select('date startTime status isCanje isCortesia').sort({ date: -1 }).limit(50).lean(),
+      status: { $in: ['pendiente', 'confirmada', 'asistida', 'completada'] } })
+      .select('date startTime status isCanje isCortesia applicationWarehouse applicationWarehouseName autoSerumFollowUp turns.serumFollowUp turns.extraSerums.serumFollowUp')
+      .populate('applicationWarehouse', 'name code active').sort({ date: -1 }).limit(50).lean(),
   ]);
   const classes = await clasificarUsos(packages);
   const services = products.filter((p) => p.applicationConfig?.mode === 'application' && p.active !== false && !p.disabled).map((p) => ({
@@ -57,7 +59,10 @@ async function options(req) {
       applicationPolicy: services.find((s) => id(s) === id(line.service))?.policy || snapshot(products.find((s) => id(s) === id(line.service))) })));
   const lots = await require('../models/InventoryLayer').find({ warehouse: { $in: warehouses.map((w) => w._id) },
     qtyRemaining: { $gt: 0 }, lot: { $ne: '' } }).select('product warehouse lot expiryDate qtyRemaining').lean();
-  return { services, prepaid, legacySales, warehouses, holdings, appointments, lots,
+  return { services, prepaid, legacySales, warehouses, holdings, appointments: appointments.map((a) => ({ ...a,
+    matchesRecipe: [a.autoSerumFollowUp, ...(a.turns || []).flatMap((t) => [t.serumFollowUp, ...(t.extraSerums || []).map((s) => s.serumFollowUp)])].some((f) => id(f) === id(ctx.followUp)),
+    turns: undefined,
+  })), lots,
     products: products.filter((p) => p.category === 'insumo' && !p.unlimited).map((p) => ({
       _id: p._id, code: p.code, name: p.name, stock: p.stock, supplyProfile: p.supplyProfile,
       inventoryCategory: p.inventoryCategory,
@@ -75,12 +80,12 @@ async function costEntry(req, app, costRows, session) {
     const asset = category && await Chart.findById(category.assetAccount).session(session);
     if (!expense || !asset) fail(`Configura las cuentas de costo e inventario de ${product.name}.`);
     const copy = require('../utils/accountMap').copiarAlPlan;
-    lines.push({ account: (await copy(expense, req.clinicId, session))._id, debit: cost, credit: 0, description: `Aplicación: ${product.name}` });
-    lines.push({ account: (await copy(asset, req.clinicId, session))._id, debit: 0, credit: cost, description: `Consumo: ${product.name}` });
+    lines.push({ account: (await copy(expense, app.clinic, session))._id, debit: cost, credit: 0, description: `Aplicación: ${product.name}` });
+    lines.push({ account: (await copy(asset, app.clinic, session))._id, debit: 0, credit: cost, description: `Consumo: ${product.name}` });
   }
   if (!lines.length) return null;
   const warehouse = await require('../models/Warehouse').findById(app.warehouse).select('costCenter').session(session);
-  return createEntry({ clinicId: req.clinicId, date: new Date(), description: `Materiales utilizados en ${app.serviceName}`,
+  return createEntry({ clinicId: app.clinic, date: new Date(), description: `Materiales utilizados en ${app.serviceName}`,
     source: 'AJUSTE', sourceModel: 'CareApplication', sourceRef: app._id, sourceAction: 'CONSUME',
     lines, costCenter: warehouse?.costCenter || null, userId: req.user._id, session });
 }
@@ -153,6 +158,15 @@ async function confirm(req, requestedDose) {
     if (req.body.appointment) {
       appointment = await require('../models/Appointment').findOne({ _id: req.body.appointment, patient: record.patient, clinic: { $in: clinics } }).session(session);
       if (!appointment) fail('La cita no corresponde al paciente.');
+      if (policy.requireAssignedWarehouse) {
+        const associated = await require('../models/Appointment').find({ patient: record.patient, clinic: { $in: clinics },
+          status: { $in: ['pendiente', 'confirmada', 'asistida', 'completada'] },
+          $or: [{ autoSerumFollowUp: followUp._id }, { 'turns.serumFollowUp': followUp._id }, { 'turns.extraSerums.serumFollowUp': followUp._id }],
+        }).select('_id').session(session).lean();
+        if (associated.length && !associated.some((a) => id(a) === id(appointment))) fail('Selecciona la atención a la que caja asignó esta receta.');
+      }
+      // Serializa la aplicación con la cancelación o reasignación de la bodega.
+      await require('../models/Appointment').updateOne({ _id: appointment._id }, { $inc: { applicationRevision: 1 } }, { session });
       const refs = [appointment.serviceItem, ...(appointment.additionalServices || []).map((s) => s.serviceItem)].filter(Boolean);
       const matches = await require('../models/AppointmentServiceItem').find({ _id: { $in: refs }, product: service._id, clinic: { $in: clinics } }).select('_id').session(session);
       const exempt = matches.find((m) => appointment.isCortesia || appointment.isCanje || appointment.noChargeServices.some((s) => id(s.serviceItem) === id(m)));
@@ -161,12 +175,17 @@ async function confirm(req, requestedDose) {
     }
     if (noChargeAuthorization && prepaid) fail('Esta cita autoriza el servicio sin cobro. Selecciona el servicio sin usar una sesión prepagada.');
     if (!prepaid && !req.body.legacySale && !noChargeAuthorization && !policy.allowUnpaid) fail('Selecciona una sesión prepagada o una cita que autorice este servicio sin cobro.');
-    const warehouseId = req.body.warehouse || policy.defaultWarehouse;
+    if (policy.requireAssignedWarehouse && !appointment) fail('Selecciona la atención asignada por caja para utilizar su bodega.');
+    if (policy.requireAssignedWarehouse && !appointment.applicationWarehouse) fail('Esta atención no tiene una bodega de caja asignada. Pide a caja que vuelva a asignar la atención.');
+    if (appointment && ['cancelada', 'no_asistio'].includes(appointment.status)) fail('La cita ya no está disponible para una aplicación.');
+    // Con una atención asignada manda la bodega guardada por el servidor, incluso
+    // si el cliente intenta enviar otra o la compra fue realizada en otra sede.
+    const warehouseId = appointment?.applicationWarehouse || req.body.warehouse || policy.defaultWarehouse;
     if (!isValidObjectId(warehouseId)) fail('Selecciona una bodega activa de la empresa.');
     const warehouse = await require('../models/Warehouse').findOne({ _id: warehouseId,
       clinic: { $in: clinics }, active: { $ne: false } }).session(session);
     if (!warehouse) fail('Selecciona una bodega activa de la empresa.');
-    const app = new CareApplication({ clinic: req.clinicId, patient: record.patient, record: record._id,
+    const app = new CareApplication({ clinic: warehouse.clinic, patient: record.patient, record: record._id,
       followUp: followUp._id, item: item._id, operationId: req.body.operationId,
       service: service._id, serviceName: service.name, policy, warehouse: warehouse._id,
       prepaid: prepaid?._id || null, sale: prepaid?.sale || null, appointment: req.body.appointment || null,

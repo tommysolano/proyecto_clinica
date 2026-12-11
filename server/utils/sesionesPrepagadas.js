@@ -113,7 +113,8 @@ async function clasificarUsos(paquetes, session = null) {
       if (usadas.some((a) => a.application && idDe(a.appointment) === idDe(u.appointment))) continue;
       if (p.applicationPolicy?.mode === 'application') {
         if (usadas.some((a) => idDe(a.appointment) === idDe(u.appointment))) continue;
-        if (APARTA.has(cita.status)) apartadas.push({ ...u, cita });
+        // Asistir o cerrar la cita no libera la sesión pendiente de aplicación.
+        if (APARTA.has(cita.status) || ATENDIDA.has(cita.status)) apartadas.push({ ...u, cita });
         continue;
       }
       if (ATENDIDA.has(cita.status)) usadas.push({ ...u, cita });

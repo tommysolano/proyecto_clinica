@@ -32,6 +32,12 @@ const { auth, requireClinic, requireRole, requireSuperAdmin } = require('../midd
 
 router.use(auth, requireClinic);
 
+router.get('/application-warehouse', requireRole('admin', 'cajero', 'call_center', 'marketing'), async (req, res) => {
+  try {
+    res.json(await require('../services/applicationWarehouse').cashierWarehouse(req) || { warehouse: null });
+  } catch (e) { res.status(e.status || 500).json({ message: e.message }); }
+});
+
 router.get('/today', requireRole('admin', 'cajero', 'doctor', 'call_center', 'enfermero', 'marketing'), getTodayAppointments);
 router.get('/stats', requireRole('admin', 'cajero', 'doctor', 'call_center', 'enfermero', 'marketing'), getStats);
 /**

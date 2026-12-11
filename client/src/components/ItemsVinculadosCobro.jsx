@@ -25,7 +25,7 @@ import { totalIncluded, includedLimit, remainingIncluded, boundedIncludedQuantit
  *   hayPaciente la venta es de un paciente (sin él solo cabe «del inventario»)
  *   onChange(linked)
  */
-export default function ItemsVinculadosCobro({ item, guardados, hayPaciente, onChange }) {
+export default function ItemsVinculadosCobro({ item, guardados, hayPaciente, onChange, deferred = false }) {
   const opciones = item.linkOptions || [];
   const elegidos = item.linked || [];
   const limite = includedLimit(item);
@@ -69,8 +69,9 @@ export default function ItemsVinculadosCobro({ item, guardados, hayPaciente, onC
   return (
     <div className="mt-1.5 rounded-lg border border-cyan-200 bg-cyan-50/50 p-2 space-y-1.5 text-left">
       <p className="text-[11px] font-semibold text-cyan-800 m-0">
-        Ítems que se usan <span className="font-normal text-cyan-700">· no suman al precio</span>
+        {deferred ? 'Componentes para aplicar después' : 'Ítems que se usan'} <span className="font-normal text-cyan-700">· no suman al precio</span>
       </p>
+      {deferred && <p className="text-[11px] text-cyan-800 m-0">Del inventario: queda precancelado a su nombre. Lo que ya tiene o traerá se confirma en enfermería. No se descuenta stock al facturar.</p>}
       {limite != null && <p className="text-[11px] text-cyan-700 m-0">
         {totalIncluded(elegidos)} de {limite} unidades incluidas{restantes === 0 ? ' · Límite alcanzado' : ''}
       </p>}

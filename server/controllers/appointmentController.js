@@ -1398,8 +1398,16 @@ async function crearCita(req, res) {
     if (!atribucion.ok) return res.status(atribucion.status).json({ message: atribucion.message });
     delete cleanBody.bookedBy;
 
+    const { cashierWarehouse, assignWarehouse } = require('../services/applicationWarehouse');
+    const consumption = await cashierWarehouse(req, { required: pasos.some((p) => p.kind === 'enfermeria' && (p.serum || p.serumFollowUp || p.extraSerums?.length)) });
+    const applicationAssignment = {};
+    assignWarehouse(applicationAssignment, consumption, req.user._id);
     const appointment = await appointmentAdvances.createAppointment({
       ...cleanBody,
+      // Descarta cualquier bodega enviada por el navegador.
+      applicationWarehouse: null, applicationWarehouseName: '', applicationPoint: null,
+      applicationWarehouseAssignedBy: null, applicationWarehouseAssignedAt: null, applicationRevision: 0,
+      ...applicationAssignment,
       ...valorCita,
       date: localDate,
       services: servicesSnapshot,
@@ -1622,6 +1630,7 @@ exports.updateAppointment = async (req, res) => {
     }
 
     const update = { ...req.body };
+    for (const key of ['applicationWarehouse', 'applicationWarehouseName', 'applicationPoint', 'applicationWarehouseAssignedBy', 'applicationWarehouseAssignedAt', 'applicationRevision']) delete update[key];
     if (!puedeCambiarEstado(req, update.status) && update.status !== undefined) {
       if (update.status !== existing.status) return rechazarCambioEstado(res);
       delete update.status;
@@ -3882,6 +3891,11 @@ exports.assignDoctor = async (req, res) => {
         .map((x) => String(x.serumFollowUp))
     );
 
+    const { cashierWarehouse, assignWarehouse } = require('../services/applicationWarehouse');
+    if (pasos.some((p) => p.kind === 'enfermeria')) {
+      const consumption = await cashierWarehouse(req, { required: pasos.some((p) => p.kind === 'enfermeria' && (p.serum || p.serumFollowUp || p.extraSerums?.length)) });
+      assignWarehouse(apt, consumption, req.user._id);
+    }
     asignarTurnos(apt, { pasos, por: req.user._id });
 
     /**

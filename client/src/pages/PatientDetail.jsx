@@ -10,6 +10,7 @@ import { fmtDate, fmtDateTime, nowEcHHMM, todayEc } from '../utils/date';
 import TagEditor from '../components/TagEditor';
 import NumericInput from '../components/NumericInput';
 import CareApplicationHistory from '../components/CareApplicationHistory';
+import CareApplicationEditor from '../components/CareApplicationEditor';
 import Cie10Select from '../components/Cie10Select';
 import Odontograma from '../components/Odontograma';
 // La ficha del rol odontología neurofocal usa SU propio odontograma: filas con
@@ -5512,6 +5513,8 @@ const MOTIVOS_NO_APLICADO = [
 
 function SueroLinea({ item, patientId, followUpId, puedeAdministrar, onCambio }) {
   const [confirmar, setConfirmar] = useState(false);
+  const [applicationPayload, setApplicationPayload] = useState(null);
+  const [operationId, setOperationId] = useState('');
   const applicationPath = `/clinical-records/${patientId}/follow-ups/${followUpId}/receta/${item._id}`;
   const [nota, setNota] = useState('');
   const [busy, setBusy] = useState(false);
@@ -5558,6 +5561,8 @@ function SueroLinea({ item, patientId, followUpId, puedeAdministrar, onCambio })
   const [notaNo, setNotaNo] = useState('');
 
   const abrirConfirmacion = () => {
+    setApplicationPayload(null);
+    setOperationId(crypto.randomUUID());
     // Se rearma cada vez: la dosis de ayer no puede venir marcada a medias.
     setDosis(dosisInicial());
     setVolumen(item.serumBase?.volumeMl ?? '');
@@ -5612,11 +5617,14 @@ function SueroLinea({ item, patientId, followUpId, puedeAdministrar, onCambio })
   const omitidas = dosis.filter((c) => c.quantityApplied < c.quantityPrescribed);
 
   const registrar = async () => {
+    if (busy || !applicationPayload) return;
     setBusy(true);
     try {
       const { data } = await api.post(
         `/clinical-records/${patientId}/follow-ups/${followUpId}/receta/${item._id}/administer`,
         {
+          ...applicationPayload,
+          operationId,
           note: nota.trim(),
           // Inyectado directamente no lleva bolsa: el servidor deja el cloruro vacío.
           ...(modo === 'directa' ? { via: 'directa' } : volumen ? { baseVolumeMl: Number(volumen) } : {}),
@@ -5626,6 +5634,7 @@ function SueroLinea({ item, patientId, followUpId, puedeAdministrar, onCambio })
         }
       );
       onCambio(data);
+      for (const warning of data.application?.warnings || []) toast(warning, { icon: '⚠️', duration: 8000 });
       const que = modo === 'directa' ? 'Aplicación directa registrada' : 'Suero administrado';
       toast.success(
         faltan - 1 > 0
@@ -6037,6 +6046,7 @@ function SueroLinea({ item, patientId, followUpId, puedeAdministrar, onCambio })
             </p>
           )}
 
+          {confirmar && <CareApplicationEditor key={operationId} path={applicationPath} components={dosis} via={modo} onChange={setApplicationPayload} />}
           <label className="block text-sm">
             Nota <span className="text-slate-400 font-normal">(opcional)</span>
             <input
@@ -6058,7 +6068,7 @@ function SueroLinea({ item, patientId, followUpId, puedeAdministrar, onCambio })
             <button
               type="button"
               onClick={registrar}
-              disabled={busy}
+              disabled={busy || !applicationPayload}
               className="px-4 py-2 rounded-lg bg-sky-600 text-white text-sm font-medium border-none cursor-pointer disabled:opacity-50"
             >
               {busy ? 'Registrando…' : 'Sí, se administró'}

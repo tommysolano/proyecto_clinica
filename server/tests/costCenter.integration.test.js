@@ -38,6 +38,63 @@ const Company = require('../models/Company');
 const PurchaseInvoice = require('../models/PurchaseInvoice');
 const costCenters = require('../controllers/costCenterController');
 
+test('compras desde una sucursal acepta bodegas de la empresa con un centro elegido de otra sede', async () => {
+  const { clinicId, userId } = await H.seedClinic();
+  const company = await Company.create({ name: 'Empresa de la compra' });
+  await Clinic.create({ _id: clinicId, name: 'Central', company: company._id });
+  const extension = await Clinic.create({ name: 'Extensión', company: company._id, accountingDataClinic: clinicId });
+  const distribution = await Clinic.create({ name: 'Distribución', company: company._id });
+  const centralCenter = await CostCenter.create({ clinic: clinicId, code: 'CENTRAL', name: 'CC Central' });
+  const branchCenter = await CostCenter.create({ clinic: extension._id, code: 'EXT', name: 'CC Extensión' });
+  await Clinic.updateOne({ _id: extension._id }, { $set: { accountingCostCenter: branchCenter._id } });
+  const warehouse = await Warehouse.create({ clinic: distribution._id, code: 'DIST', name: 'Centro de distribución', costCenter: branchCenter._id });
+  const localWarehouse = await Warehouse.create({ clinic: clinicId, code: 'CENT', name: 'Bodega Central', costCenter: centralCenter._id });
+  const supplier = await H.makeSupplier(clinicId);
+  const product = await H.makeProduct(clinicId);
+  const request = (body, params = {}) => {
+    const req = H.mockReq(clinicId, userId, body, { params });
+    req.userClinicId = extension._id;
+    return req;
+  };
+  // La bodega local del archivo contable también es válida desde Extensión,
+  // aunque su centro predeterminado sea Central.
+  const local = ok(await run(purchase.create, request({ supplier: supplier._id, fechaEmision: H.docDate(),
+    serie: '001-001-000009901', costCenter: centralCenter._id,
+    items: [invLine(product._id, localWarehouse._id)] })));
+  assert.equal(idOf(local.items[0].warehouse), String(localWarehouse._id));
+  const invoice = ok(await run(purchase.create, request({ supplier: supplier._id, fechaEmision: H.docDate(),
+    serie: '001-001-000009902', costCenter: centralCenter._id, costCenterConfirmed: true,
+    items: [invLine(product._id, warehouse._id, { qty: 20 })] })));
+  assert.equal(idOf(invoice.items[0].warehouse), String(warehouse._id));
+  assert.equal(idOf(invoice.items[0].costCenter), String(centralCenter._id));
+  const movement = await InventoryMovement.findOne({ sourceRef: invoice._id, type: 'entrada' });
+  assert.equal(idOf(movement.warehouse), String(warehouse._id));
+  assert.equal(idOf(movement.costCenter), String(centralCenter._id));
+  const updated = ok(await run(purchase.update, request({ notes: 'Compra revisada desde Extensión', costCenterConfirmed: true }, { id: String(invoice._id) })));
+  assert.equal(idOf(updated.items[0].warehouse), String(warehouse._id));
+  assert.equal(idOf(updated.items[0].costCenter), String(centralCenter._id));
+  assert.ok((await H.assertLedgerBalanced(clinicId)).balanced);
+});
+
+test('compras rechaza bodegas ajenas o inactivas aunque el centro elegido sea válido', async () => {
+  const { clinicId, userId } = await H.seedClinic();
+  const company = await Company.create({ name: 'Empresa autorizada' });
+  const foreignCompany = await Company.create({ name: 'Empresa ajena' });
+  await Clinic.create({ _id: clinicId, name: 'Central', company: company._id });
+  const branch = await Clinic.create({ name: 'Sucursal', company: company._id });
+  const foreign = await Clinic.create({ name: 'Ajena', company: foreignCompany._id });
+  const center = await CostCenter.create({ clinic: clinicId, code: 'CC', name: 'Centro válido' });
+  const inactive = await Warehouse.create({ clinic: branch._id, code: 'OFF', name: 'Inactiva', active: false });
+  const other = await Warehouse.create({ clinic: foreign._id, code: 'EXT', name: 'Ajena' });
+  const supplier = await H.makeSupplier(clinicId); const product = await H.makeProduct(clinicId);
+  for (const warehouse of [inactive, other]) {
+    const result = await crearCompra(clinicId, userId, supplier, [invLine(product._id, warehouse._id)], { costCenter: center._id, costCenterConfirmed: true });
+    assert.equal(result.statusCode, 400, JSON.stringify(result.payload));
+  }
+  assert.equal(await PurchaseInvoice.countDocuments(), 0);
+  assert.equal(await InventoryMovement.countDocuments(), 0);
+});
+
 test.before(async () => { await H.startDb(); });
 test.after(async () => { await H.stopDb(); });
 test.beforeEach(async () => { await H.resetDb(); });
