@@ -19,6 +19,7 @@ import CincoElementos from '../components/CincoElementos';
 // Corregir los datos del paciente sin salir de aquí: el MISMO formulario que
 // el de la página de Pacientes y el de la agenda (ver components/PatientFields).
 import PatientEditModal from '../components/PatientEditModal';
+import PatientChatsButton from '../components/PatientChatsButton';
 import {
   ROLES_VEN_CEDULA,
   ROLES_VEN_CORREO,
@@ -782,6 +783,7 @@ export default function PatientDetail() {
                 Agendar cita
               </button>
             )}
+            <PatientChatsButton key={id} patientId={id} />
             <div className="mt-1.5 sm:mt-2">
               <TagEditor
                 value={patient.tags || []}

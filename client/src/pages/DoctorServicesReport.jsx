@@ -30,6 +30,7 @@ export default function DoctorServicesReport() {
   const [hasta, setHasta] = useState(hoyEc());
   const [doctor, setDoctor] = useState('');
   const [product, setProduct] = useState('');
+  const [productSort, setProductSort] = useState('date-desc');
   const [area, setArea] = useState('doctor');
   const [clinic, setClinic] = useState('all');
   const [clinics, setClinics] = useState([]);
@@ -51,22 +52,29 @@ export default function DoctorServicesReport() {
     return () => { active = false; };
   }, [area, clinic]);
 
-  const params = { startDate: desde, endDate: hasta, area, clinic, ...(doctor ? { doctor } : {}), ...(product ? { product } : {}) };
-  const consultar = async () => {
+  const params = { startDate: desde, endDate: hasta, area, clinic, productSort, ...(doctor ? { doctor } : {}), ...(product ? { product } : {}) };
+  const consultar = async (query = params) => {
     setCargando(true);
     try {
       const [{ data: d }, { data: a }] = await Promise.all([
-        api.get('/reports/doctor-services', { params }), api.get('/reports/professional-activity', { params }),
+        api.get('/reports/doctor-services', { params: query }), api.get('/reports/professional-activity', { params: query }),
       ]);
       setData(d);
       setActivity(a);
-      setApplied(params);
+      setApplied(query);
       setAbierto(d.doctores.length === 1 ? d.doctores[0].doctorId : null);
     } catch (e) {
       toast.error(e.response?.data?.message || 'No se pudo armar el reporte');
     } finally {
       setCargando(false);
     }
+  };
+  const filterPurchases = async (changes) => {
+    if (cargando) return;
+    if (changes.startDate) setDesde(changes.startDate);
+    if (changes.endDate) setHasta(changes.endDate);
+    if (changes.productSort) setProductSort(changes.productSort);
+    await consultar({ ...applied, ...changes });
   };
   const pageActivity = async (page) => {
     if (cargando) return;
@@ -88,7 +96,7 @@ export default function DoctorServicesReport() {
             <HiOutlineUserGroup className="w-6 h-6 text-emerald-600" /> Métricas por profesional
           </h1>
           <p className="text-sm text-slate-500">
-            Productos comprados de recetas, atenciones y recomendaciones por profesional.
+            Productos comprados, sueros aplicados y servicios realizados por profesional.
           </p>
         </div>
         <button type="button" onClick={excel} disabled={!data || cargando}
@@ -124,11 +132,11 @@ export default function DoctorServicesReport() {
             />
           </div>
         </div>
-        <div className="text-xs text-slate-500 min-w-[260px]">Producto comprado de receta
+        <div className="text-xs text-slate-500 min-w-[260px]">Producto o suero de receta
           <div className="mt-1"><SearchableSelect options={activity?.productSales?.products || []} value={product} onChange={(v) => { setProduct(v || ''); setTab('productSales'); }} placeholder="Todos los productos vendidos" allowClear wrapOptions /></div>
-          <span className="block mt-1">Aplica a Productos vendidos por receta.</span>
+          <span className="block mt-1">Filtra compras y sueros aplicados con producto identificado.</span>
         </div>
-        <button type="button" onClick={consultar} disabled={cargando}
+        <button type="button" onClick={() => consultar()} disabled={cargando}
           className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700 border-none cursor-pointer disabled:opacity-50">
           <HiOutlineMagnifyingGlass className="w-4 h-4" /> {cargando ? 'Consultando…' : 'Consultar'}
         </button>
@@ -147,10 +155,10 @@ export default function DoctorServicesReport() {
         {user?.isSuperAdmin && <Link className="text-sm text-emerald-700 underline" to={`/commissions?tab=${applied?.area === 'enfermeria' ? 'enfermeria' : 'doctores'}`}>Ver tarifas y pagos en Comisiones</Link>}
         {applied && JSON.stringify(params) !== JSON.stringify(applied) && <p className="text-sm text-amber-700">Hay filtros cambiados. Pulsa Consultar para actualizar los resultados y la exportación.</p>}
         <div className="flex gap-1 flex-wrap bg-emerald-50 p-1 rounded-xl w-fit">
-          {[['productSales', 'Productos vendidos por receta'], ['atenciones', 'Atenciones'], ['recipes', 'Recetas'], ['recommendations', 'Recomendaciones'], ...(activity.canSeeCommissions ? [['commissions', 'Comisiones por recomendación']] : [])].map(([key, label]) => <button type="button" key={key} onClick={() => setTab(key)} className={`px-4 py-2 rounded-lg text-sm border-none cursor-pointer ${tab === key ? 'bg-white text-emerald-700 shadow-sm' : 'bg-transparent text-slate-600'}`}>{label}</button>)}
+          {[['productSales', 'Productos, sueros y servicios'], ['atenciones', 'Atenciones'], ['recipes', 'Recetas'], ['recommendations', 'Recomendaciones'], ...(activity.canSeeCommissions ? [['commissions', 'Comisiones por recomendación']] : [])].map(([key, label]) => <button type="button" key={key} onClick={() => setTab(key)} className={`px-4 py-2 rounded-lg text-sm border-none cursor-pointer ${tab === key ? 'bg-white text-emerald-700 shadow-sm' : 'bg-transparent text-slate-600'}`}>{label}</button>)}
         </div>
       </>}
-      {tab === 'productSales' && <ProfessionalProductSales data={activity?.productSales} canSeeSales={activity?.canSeeCommissions} onPage={pageActivity} loading={cargando} />}
+      {tab === 'productSales' && <ProfessionalProductSales data={activity?.productSales} filters={applied} onFilters={filterPurchases} canSeeSales={activity?.canSeeCommissions} onPage={pageActivity} loading={cargando} />}
       {tab !== 'atenciones' && tab !== 'productSales' && <ProfessionalActivityReport data={activity} tab={tab} onPage={pageActivity} loading={cargando} />}
 
       {data && tab === 'atenciones' && (

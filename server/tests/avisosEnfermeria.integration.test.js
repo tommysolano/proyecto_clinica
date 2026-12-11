@@ -261,7 +261,7 @@ test('T-avisos) marcar no-show apaga el aviso de la cita', async () => {
 
   await H.runController(
     appt.markNoShow,
-    H.mockReq(clinicId, cajero._id, {}, { role: 'cajero', params: { id: String(cita._id) } }),
+    H.mockReq(clinicId, cajero._id, {}, { role: 'marketing', params: { id: String(cita._id) } }),
   );
   assert.equal(
     await Notification.countDocuments({ type: 'appointment_nursing' }), 0,

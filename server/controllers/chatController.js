@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const Conversation = require('../models/Conversation');
+require('../models/WhatsappAccount');
 const Message = require('../models/Message');
 const Patient = require('../models/Patient');
 const { patientIdentificationFilter, findPatientByAnyPhone, colaTelefono } = require('../utils/patientIdentity');
@@ -191,6 +192,27 @@ function skipMessage(reason, channel = 'whatsapp') {
 // Chats por página en la bandeja. Es lo que se pinta de entrada; el resto llega
 // con "Cargar más". Ver el comentario de paginación en listConversations.
 const DEFAULT_CHAT_PAGE = 15;
+
+exports.listPatientConversations = async (req, res) => {
+  try {
+    if (!req.user?.isSuperAdmin && !['admin', 'administrador', 'call_center', 'marketing'].includes(req.role)) {
+      return res.status(403).json({ message: 'No tienes permisos para consultar chats' });
+    }
+    const { patientId } = req.params;
+    if (!mongoose.isValidObjectId(patientId)) return res.status(400).json({ message: 'Paciente inválido' });
+    if (!await Patient.exists({ _id: patientId })) return res.status(404).json({ message: 'Paciente no encontrado' });
+    // Misma bandeja y visibilidad que al abrir el chat; no inferir vínculos por teléfono.
+    const items = await Conversation.find({ ...buildVisibilityFilter(req), patient: patientId })
+      .select('channel phone contactName externalUsername assignedTo assignedToName status lastMessageAt whatsappAccount lastInboundAccount')
+      .populate('assignedTo', 'name')
+      .populate('whatsappAccount', 'label displayPhone connectedPhone')
+      .populate('lastInboundAccount', 'label displayPhone connectedPhone')
+      .sort({ lastMessageAt: -1, _id: -1 }).lean();
+    res.json({ items });
+  } catch (error) {
+    res.status(500).json({ message: 'No se pudieron consultar los chats del paciente' });
+  }
+};
 
 exports.listConversations = async (req, res) => {
   try {

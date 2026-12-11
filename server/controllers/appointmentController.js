@@ -62,6 +62,11 @@ const {
 const { coversClinic } = require('../utils/companies');
 const { esPrimeraVisita } = require('../utils/firstVisit');
 const { registrarLlegada } = require('../utils/appointmentArrival');
+const puedeCambiarEstado = (req) => !!req.user?.isSuperAdmin || ['admin', 'administrador', 'marketing'].includes(req.role);
+const rechazarCambioEstado = (res) => res.status(403).json({
+  message: 'Solo administración, el director general, superadmin y marketing pueden cambiar el estado de una cita.',
+  code: 'APPOINTMENT_STATUS_FORBIDDEN',
+});
 const { resolverAgendadoPor } = require('../utils/appointmentBooker');
 
 /**
@@ -1149,6 +1154,7 @@ exports.createAppointment = (req, res) =>
 
 async function crearCita(req, res) {
   try {
+    if (!puedeCambiarEstado(req) && req.body.status !== undefined && req.body.status !== 'pendiente') return rechazarCambioEstado(res);
     const { doctor, date, startTime, endTime, patient, services } = req.body;
 
     // El servicio del INVENTARIO dejó de ser obligatorio: la agenda tiene su
@@ -1615,6 +1621,10 @@ exports.updateAppointment = async (req, res) => {
     }
 
     const update = { ...req.body };
+    if (!puedeCambiarEstado(req) && update.status !== undefined) {
+      if (update.status !== existing.status) return rechazarCambioEstado(res);
+      delete update.status;
+    }
     delete update.advancePaymentRef;
     for (const key of ['advanceReportedAt', 'advanceNeedsReview', 'advanceVerifiedAt', 'advanceVerifiedBy', 'advanceVerifiedConversation', 'conversation', 'createdAt']) delete update[key];
     // La API recibe campos de formulario; los operadores los construye el
@@ -2014,6 +2024,7 @@ exports.updateAppointment = async (req, res) => {
      * puntual. Se calcula sobre `existing`, que es la cita ANTES del guardado, y
      * solo si todavía no la tenía. Ver utils/appointmentArrival.js.
      */
+    if (update.status && update.status !== existing.status && !puedeCambiarEstado(req)) return rechazarCambioEstado(res);
     if (update.status === 'asistida' && !existing.arrivedAt) {
       const sello = { date: existing.date, startTime: update.startTime || existing.startTime };
       registrarLlegada(sello);
@@ -2890,6 +2901,7 @@ exports.getStats = async (req, res) => {
  */
 exports.markAttended = async (req, res) => {
   try {
+    if (!puedeCambiarEstado(req)) return rechazarCambioEstado(res);
     const apt = await Appointment.findOne({ _id: req.params.id, ...filtroSucursalCita(req) });
     if (!apt) return res.status(404).json({ message: 'Cita no encontrada' });
     /**
@@ -4237,6 +4249,7 @@ async function notificarAsignacion(req, apt, { doctores, enfermeria, anteriores 
  */
 exports.markNoShow = async (req, res) => {
   try {
+    if (!puedeCambiarEstado(req)) return rechazarCambioEstado(res);
     const apt = await Appointment.findOne({ _id: req.params.id, ...filtroSucursalCita(req) });
     if (!apt) return res.status(404).json({ message: 'Cita no encontrada' });
     // Idempotente: un doble clic no debe re-emitir el evento (y con él, otro
@@ -4262,6 +4275,7 @@ exports.markNoShow = async (req, res) => {
  */
 exports.markConfirmed = async (req, res) => {
   try {
+    if (!puedeCambiarEstado(req)) return rechazarCambioEstado(res);
     const apt = await Appointment.findOne({ _id: req.params.id, ...filtroSucursalCita(req) });
     if (!apt) return res.status(404).json({ message: 'Cita no encontrada' });
     // Idempotente: confirmar dos veces no re-dispara la automatización.

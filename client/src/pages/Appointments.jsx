@@ -640,6 +640,7 @@ export default function Appointments() {
   // como mostrador, igual que ya editaba y borraba.
   const canWrite = hasRole('admin', 'cajero', 'call_center', 'marketing', 'odontologia', 'odontologia_neurofocal');
   const isAdmin = hasRole('admin') || user?.isSuperAdmin;
+  const canChangeStatus = !!user?.isSuperAdmin || hasRole('admin', 'marketing');
   // 'optica' no se expande desde 'doctor' en el cliente, por eso va aparte.
   const isDoctor = roleSatisfies(role, ['doctor']) || role === 'optica';
   /**
@@ -1717,6 +1718,7 @@ export default function Appointments() {
       delete basePayload.attendant;
       delete basePayload.nursing;
       delete basePayload.serum;
+      if (!canChangeStatus) delete basePayload.status;
       // El servidor aplica la misma guardia; evitar mandar estos campos desde
       // roles que no trabajan con valores de mostrador.
       /**
@@ -4184,6 +4186,7 @@ export default function Appointments() {
                   name="status"
                   value={form.status}
                   onChange={handleChange}
+                  disabled={!canChangeStatus}
                   className="w-full px-4 py-2.5 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 bg-slate-50/50"
                 >
                   {Object.entries(statusLabels).map(([k, v]) => (
@@ -4952,11 +4955,11 @@ export default function Appointments() {
                 </ul>
               </div>
             )}
-            {hasRole('admin', 'cajero', 'enfermero') && detailModal.status !== 'completada' && (
+            {(canChangeStatus || canCharge) && detailModal.status !== 'completada' && (
               <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
-                <p className="text-xs font-medium text-slate-600 uppercase tracking-wide">Cambiar estado</p>
+                <p className="text-xs font-medium text-slate-600 uppercase tracking-wide">{canChangeStatus ? 'Cambiar estado' : 'Asignar atención'}</p>
                 <div className="flex flex-wrap gap-2">
-                  {detailModal.status !== 'confirmada' && detailModal.status !== 'asistida' && detailModal.status !== 'no_asistio' && (
+                  {canChangeStatus && detailModal.status !== 'confirmada' && detailModal.status !== 'asistida' && detailModal.status !== 'no_asistio' && (
                     <button
                       type="button"
                       onClick={async () => {
@@ -4978,7 +4981,7 @@ export default function Appointments() {
                     que a lo mejor no era el suyo. El estado de la cita y quién la
                     atiende son dos cosas distintas y aquí se separan.
                   */}
-                  {detailModal.status !== 'asistida' && (
+                  {canChangeStatus && detailModal.status !== 'asistida' && (
                     <button
                       type="button"
                       onClick={async () => {
@@ -5007,7 +5010,7 @@ export default function Appointments() {
                       className="px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-100 text-emerald-700 hover:bg-emerald-200 border-none cursor-pointer"
                     >Asignar atención</button>
                   )}
-                  {detailModal.status !== 'no_asistio' && (
+                  {canChangeStatus && detailModal.status !== 'no_asistio' && (
                     <button
                       type="button"
                       onClick={async () => {

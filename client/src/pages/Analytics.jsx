@@ -29,7 +29,7 @@ import { fmtDate, fmtDateTime, todayEc } from '../utils/date';
  *     inventario), lo que se gasta en publicidad al día, los anuncios que los
  *     promocionan —escogidos en bloque desde las automatizaciones— y los
  *     servicios del inventario que se agendan para ellos.
- *   · RESULTADOS: las citas creadas desde el chat por programa, cómo terminaron
+ *   · RESULTADOS: las citas desde chat o de toda la agenda por programa, cómo terminaron
  *     y cuánto dejaron. Las cuentas las hace el servidor (/ad-programs/analytics).
  */
 
@@ -83,9 +83,7 @@ export default function Analytics() {
   };
 
   useEffect(() => {
-    // Sin programas todavía, se empieza por configurarlos: los resultados
-    // saldrían vacíos.
-    cargarProgramas().then((lista) => { if (!lista.length) setTab('programas'); });
+    cargarProgramas();
   }, []);
 
   const botonTab = (id, Icon, label) => (
@@ -108,7 +106,7 @@ export default function Analytics() {
             <HiOutlinePresentationChartLine className="text-emerald-600 shrink-0" /> Analíticas
           </h1>
           <p className="text-sm text-slate-500">
-            Lo que se gasta en publicidad por programa y las citas que salen del chat.
+            Publicidad por programa y resultados de citas desde chat o de toda la agenda.
           </p>
         </div>
         <div className="flex gap-1 bg-slate-100 rounded-xl p-1">
@@ -602,6 +600,7 @@ function PestanaResultados({ programas, onCambio, irAProgramas }) {
   const [desde, setDesde] = useState(`${hoy.slice(0, 7)}-01`);
   const [hasta, setHasta] = useState(hoy);
   const [por, setPor] = useState('creacion');
+  const [origen, setOrigen] = useState('chat');
   // '' = todos los programas; un id = la vista completa de ese programa.
   const [programaId, setProgramaId] = useState('');
   // El resultado recuerda de qué consulta es: mientras no llegue el de la
@@ -609,33 +608,36 @@ function PestanaResultados({ programas, onCambio, irAProgramas }) {
   const [resultado, setResultado] = useState({ clave: '', data: null });
   const [abierto, setAbierto] = useState(null);
   const [recarga, setRecarga] = useState(0);
-  const clave = `${desde}|${hasta}|${por}|${recarga}`;
+  const clave = `${desde}|${hasta}|${por}|${origen}|${recarga}`;
   const cargando = !!desde && !!hasta && resultado.clave !== clave;
-  const data = resultado.data;
+  const data = resultado.clave === clave ? resultado.data : null;
 
   useEffect(() => {
     if (!desde || !hasta) return undefined;
     let vivo = true;
-    const miClave = `${desde}|${hasta}|${por}|${recarga}`;
-    api.get('/ad-programs/analytics', { params: { from: desde, to: hasta, por } })
+    const miClave = `${desde}|${hasta}|${por}|${origen}|${recarga}`;
+    api.get('/ad-programs/analytics', { params: { from: desde, to: hasta, por, origen } })
       .then(({ data: d }) => { if (vivo) setResultado({ clave: miClave, data: d }); })
       .catch((err) => {
         if (!vivo) return;
         toast.error(err.response?.data?.message || 'No se pudieron calcular las analíticas');
-        setResultado((r) => ({ ...r, clave: miClave }));
+        setResultado({ clave: miClave, data: null });
       });
     return () => { vivo = false; };
-  }, [desde, hasta, por, recarga]);
+  }, [desde, hasta, por, origen, recarga]);
 
   const filas = useMemo(() => data?.programas || [], [data]);
   const elegido = programaId ? filas.find((p) => String(p._id) === programaId) : null;
-  const total = useMemo(() => filas.reduce((t, p) => ({
+  const totalProgramas = useMemo(() => filas.reduce((t, p) => ({
     gasto: t.gasto + p.gasto,
     chats: t.chats + (p.chats || 0),
     citas: t.citas + p.citas,
     efectivas: t.efectivas + p.efectivas,
     ingresos: t.ingresos + p.ingresos,
   }), { gasto: 0, chats: 0, citas: 0, efectivas: 0, ingresos: 0 }), [filas]);
+  const total = origen === 'todas' && data?.totales ? { ...totalProgramas, ...data.totales } : totalProgramas;
+  const filasEstado = origen === 'todas' && data?.sinPrograma?.citas
+    ? [...filas, { ...data.sinPrograma, _id: 'sin-programa', name: 'Sin programa' }] : filas;
 
   /** Un anuncio sin programa → al programa escogido (sin salir de los resultados). */
   const asignarAnuncio = async (adId, destinoId) => {
@@ -651,21 +653,17 @@ function PestanaResultados({ programas, onCambio, irAProgramas }) {
     }
   };
 
-  if (!programas.length) {
-    return (
-      <div className="bg-white border border-dashed border-slate-300 rounded-xl p-6 text-center text-sm text-slate-500">
-        Primero define tus programas en la pestaña{' '}
-        <button type="button" onClick={irAProgramas} className="text-emerald-700 font-semibold underline bg-transparent border-none cursor-pointer p-0">Programas</button>.
-      </div>
-    );
-  }
-
   const subGasto = data?.diasDelGasto
     ? `proporcional a ${data.diasDelGasto} día(s) transcurrido(s)`
     : 'sin gasto en los días del rango';
 
   return (
     <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Origen de las citas">
+        {[['chat', 'Solo desde chat'], ['todas', 'Todas las citas']].map(([value, label]) => <button type="button" key={value} aria-pressed={origen === value} onClick={() => { setOrigen(value); setAbierto(null); }} className={`rounded-xl px-4 py-2 text-sm font-medium cursor-pointer ${origen === value ? 'bg-emerald-600 text-white border border-emerald-600' : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'}`}>{label}</button>)}
+      </div>
+      <p className="text-xs text-slate-500">{origen === 'todas' ? 'Incluye todas las citas de la agenda a las que tienes acceso, con o sin chat y con o sin programa. Los datos de chats y la inversión siguen correspondiendo al CRM.' : 'Incluye únicamente citas con un chat vinculado a este CRM, independientemente del rol de quien las agendó.'}</p>
+      {!programas.length && <p className="text-sm text-slate-500">No hay programas configurados. Las citas se muestran en “Sin programa”. Puedes configurar uno en <button type="button" onClick={irAProgramas} className="text-emerald-700 underline bg-transparent border-none cursor-pointer p-0">Programas</button>.</p>}
       <div className="bg-white rounded-xl border border-slate-200 p-3 flex flex-wrap gap-3 items-end">
         <label className="text-sm">Programa
           <select value={programaId} onChange={(e) => setProgramaId(e.target.value)} className="block mt-1 border border-slate-200 rounded-xl px-2 py-1.5 text-sm min-w-[180px]">
@@ -714,10 +712,10 @@ function PestanaResultados({ programas, onCambio, irAProgramas }) {
               valor={data?.chatsAnuncios?.total ?? total.chats}
               sub={`${total.chats} de los programas · ${data?.chatsAnuncios?.conCita ?? 0} agendaron`}
             />
-            <Kpi label="Citas desde chat" valor={total.citas} sub={`${total.efectivas} asistieron`} />
+            <Kpi label={origen === 'todas' ? 'Todas las citas' : 'Citas desde chat de programas'} valor={total.citas} sub={`${total.efectivas} asistieron`} />
             <Kpi label="Ingresos" valor={money(total.ingresos)} sub="de citas efectivas" />
             <Kpi
-              label="Retorno (ROI)"
+              label={origen === 'todas' ? 'Balance frente a publicidad' : 'Retorno (ROI)'}
               valor={pct(total.gasto ? (total.ingresos - total.gasto) / total.gasto : null)}
               sub={total.gasto && total.efectivas ? `costo por efectiva ${money(total.gasto / total.efectivas)}` : 'sin gasto registrado'}
             />
@@ -738,7 +736,7 @@ function PestanaResultados({ programas, onCambio, irAProgramas }) {
                 sub={`${data.seriePorMes ? 'Por mes' : 'Por día'} · chats de todos los anuncios; citas ${por === 'cita' ? 'por fecha de la cita' : 'por fecha en que se agendaron'}`}
               />
               {filas.length > 0 && <GraficoInversion programas={filas} />}
-              {filas.length > 0 && <GraficoEstados programas={filas} />}
+              {filasEstado.length > 0 && <GraficoEstados programas={filasEstado} />}
             </div>
           )}
 
@@ -782,7 +780,7 @@ function PestanaResultados({ programas, onCambio, irAProgramas }) {
                       <tr
                         className="border-t border-slate-200 text-slate-500 cursor-pointer hover:bg-slate-50"
                         onClick={() => setAbierto(abierto === 'sin' ? null : 'sin')}
-                        title="Citas desde chat que no son de ningún programa"
+                        title="Citas que no corresponden a ningún programa"
                       >
                         <td className="px-3 py-2 italic">
                           {abierto === 'sin' ? <HiOutlineChevronDown className="inline w-4 h-4 mr-1" /> : <HiOutlineChevronRight className="inline w-4 h-4 mr-1" />}
@@ -798,6 +796,7 @@ function PestanaResultados({ programas, onCambio, irAProgramas }) {
                               programas={programas}
                               onAsignar={asignarAnuncio}
                             />
+                            <div className="mt-3"><DetalleCitas citas={data.sinPrograma.citasDetalle || []} /></div>
                           </td>
                         </tr>
                       )}
@@ -815,6 +814,7 @@ function PestanaResultados({ programas, onCambio, irAProgramas }) {
       )}
 
       <p className="text-[11px] text-slate-400 m-0">
+        {origen === 'todas' && <><b>Todas las citas</b> incluye los ingresos de la agenda y de “Sin programa”; el balance frente a publicidad compara ese ingreso total con el gasto, sin atribuir todas esas citas a los anuncios. </>}
         <b>Efectivas</b> = asistidas o completadas. <b>Ingresos</b> = lo facturado en las citas efectivas (si la cita no tiene factura, el valor escrito en ella),
         sin canjes y cortesías no facturados ni servicios marcados «no genera ingresos». <b>Publicidad / ingresos</b> = inversión × 100 / ingresos: qué
         parte de lo que entró se gastó en anuncios (cuanto más bajo, mejor). La <b>inversión</b> suma, día por día, el gasto vigente en cada fecha, y solo cuentan los días ya
@@ -1178,7 +1178,7 @@ function ListaChats({ desde, hasta, adId = '' }) {
 /** Los anuncios que trajeron citas sin ser de ningún programa, para asignarlos ahí mismo. */
 function AnunciosSinPrograma({ anuncios, programas, onAsignar }) {
   if (!anuncios.length) {
-    return <p className="m-0 text-sm text-slate-400">Estas citas vinieron de chats sin anuncio.</p>;
+    return <p className="m-0 text-sm text-slate-400">No hay anuncios pendientes de asignar a un programa.</p>;
   }
   return (
     <div className="space-y-2">
@@ -1240,6 +1240,7 @@ function DetalleCitas({ citas }) {
             <th className="text-left px-2 py-1">Estado</th>
             <th className="text-right px-2 py-1">Valor</th>
             <th className="text-left px-2 py-1">Por</th>
+            <th className="text-left px-2 py-1">Origen</th>
             <th />
           </tr>
         </thead>
@@ -1276,7 +1277,8 @@ function DetalleCitas({ citas }) {
                   </span>
                 ))}
               </td>
-              <td className="px-2 py-1.5 text-slate-500">{c.atribucion === 'anuncio' ? 'Anuncio' : 'Servicio'}</td>
+              <td className="px-2 py-1.5 text-slate-500">{c.atribucion === 'anuncio' ? 'Anuncio' : c.atribucion === 'servicio' ? 'Servicio' : 'Sin programa'}</td>
+              <td className="px-2 py-1.5 text-slate-500">{c.origen === 'agenda' ? 'Agenda' : 'Chat'}</td>
               <td className="px-2 py-1.5">
                 {c.conversation && (
                   <Link to={`/chats?chat=${c.conversation}`} target="_blank" rel="noopener" title="Abrir el chat"

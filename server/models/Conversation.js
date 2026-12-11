@@ -232,6 +232,7 @@ const conversationSchema = new mongoose.Schema(
 
 conversationSchema.index({ clinic: 1, phone: 1 }, { unique: true });
 conversationSchema.index({ clinic: 1, lastMessageAt: -1 });
+conversationSchema.index({ clinic: 1, patient: 1, lastMessageAt: -1 });
 // Bandeja privada por asesor: evita escanear todos los chats para resolver
 // "libres + asignados a mí" y mantener el orden por actividad.
 conversationSchema.index({ clinic: 1, assignedTo: 1, lastMessageAt: -1 });

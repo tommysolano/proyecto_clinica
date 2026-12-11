@@ -119,6 +119,7 @@ router.get('/accounts', requireRole(...CALL_CENTER_ROLES), ctrl.listChatAccounts
 router.get('/unread-counts', requireRole(...CALL_CENTER_ROLES), ctrl.unreadCounts);
 
 router.get('/', requireRole(...CALL_CENTER_ROLES), ctrl.listConversations);
+router.get('/patient/:patientId', requireRole(...CALL_CENTER_ROLES), ctrl.listPatientConversations);
 router.post('/', requireRole(...CALL_CENTER_ROLES), ctrl.createConversation);
 router.post('/simulate', requireRole('admin', 'marketing'), ctrl.simulateIncoming);
 

@@ -55,9 +55,9 @@ test('el paquete de 5 sesiones: cada cita vale su sesión y la primera dice lo q
     items: [{ product: String(s.suero._id), quantity: 5, prepaid: true }],
   }));
   assert.equal(v.statusCode, 201, JSON.stringify(v.payload));
-  await H.runController(appt.markAttended, s.req({}, { params: { id: String(c1._id) } }));
+  await H.runController(appt.markAttended, s.req({}, { role: 'marketing', params: { id: String(c1._id) } }));
   const c2 = await s.nuevaCita({ startTime: '11:00' });
-  await H.runController(appt.markAttended, s.req({}, { params: { id: String(c2._id) } }));
+  await H.runController(appt.markAttended, s.req({}, { role: 'marketing', params: { id: String(c2._id) } }));
 
   const citas = await Appointment.find({ _id: { $in: [c1._id, c2._id] } }).sort({ startTime: 1 }).lean();
   await anotarValorAtendido(citas);

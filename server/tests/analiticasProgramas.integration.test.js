@@ -17,10 +17,11 @@ const Patient = require('../models/Patient');
 const Workflow = require('../models/Workflow');
 require('../models/Clinic');
 const ctrl = require('../controllers/adProgramController');
+const { invalidateCompanyCache } = require('../utils/companies');
 
 test.before(async () => { await H.startDb(); });
-test.after(async () => { await H.stopDb(); });
-test.beforeEach(async () => { await H.resetDb(); });
+test.after(async () => { await H.stopDb(); invalidateCompanyCache(); });
+test.beforeEach(async () => { await H.resetDb(); invalidateCompanyCache(); });
 
 const ok = (r) => { assert.ok(r.statusCode < 400, JSON.stringify(r.payload)); return r.payload; };
 const hoy = () => {
@@ -125,6 +126,69 @@ test('citas por programa: estados, ingresos, canjes y servicios sin ingreso', as
   assert.equal(p.chats, 1);
   assert.equal(p.citasDetalle.filter((d) => d.atribucion === 'servicio').length, 1);
   assert.equal(r.sinPrograma.citas, 1);
+});
+
+test('Todas las citas incluye agenda y sin programa sin duplicar las del chat ni atribuirlas a anuncios', async () => {
+  const s = await seed();
+  ok(await H.runController(ctrl.create, pedir(s.clinicId, s.userId, { name: 'Detox', anuncios: [{ adId: 'AD1' }], servicios: [{ serviceItem: String(s.detox._id), name: s.detox.name }] })));
+  const conv = await chat(s.clinicId, s.patient, 'AD1');
+  await cita(s.clinicId, s.patient, conv, s.detox, { status: 'completada', agreedValue: 80, createdByRole: 'marketing' });
+  await cita(s.clinicId, s.patient, conv, s.detox, { conversation: null, status: 'asistida', agreedValue: 30, createdByRole: 'call_center' });
+  await cita(s.clinicId, s.patient, conv, s.detox, { conversation: null, status: 'cancelada', agreedValue: 60, createdByRole: 'cajero' });
+  const unassigned = await cita(s.clinicId, s.patient, conv, s.otro, { conversation: null, status: 'completada', agreedValue: 40 });
+  const query = { from: hoy(), to: hoy() };
+  const crm = ok(await H.runController(ctrl.analytics, pedir(s.clinicId, s.userId, {}, { query })));
+  assert.equal(crm.origen, 'chat');
+  assert.equal(crm.totales.citas, 1, 'el filtro real es el vínculo al chat, no el rol del creador');
+  const all = ok(await H.runController(ctrl.analytics, pedir(s.clinicId, s.userId, {}, { query: { ...query, origen: 'todas' } })));
+  assert.equal(all.totales.citas, 4);
+  assert.equal(all.totales.efectivas, 3);
+  assert.equal(all.totales.canceladas, 1);
+  assert.equal(all.totales.ingresos, 150, 'incluye ingresos de las citas sin programa, excluye canceladas');
+  assert.equal(all.programas[0].citas, 3);
+  assert.equal(all.programas[0].anuncios.find((a) => a.adId === 'AD1').citas, 1);
+  assert.equal(all.programas[0].anuncios.find((a) => a.porServicio).citas, 2);
+  assert.equal(all.sinPrograma.citas, 1);
+  assert.equal(String(all.sinPrograma.citasDetalle[0]._id), String(unassigned._id));
+  assert.equal(all.sinPrograma.citasDetalle[0].conversation, null);
+  assert.equal(all.sinPrograma.citasDetalle[0].origen, 'agenda');
+  assert.equal(all.serie.reduce((n, d) => n + d.citas, 0), 4);
+  assert.equal(all.serie.reduce((n, d) => n + d.efectivas, 0), 3);
+  assert.deepEqual(all.chatsAnuncios, crm.chatsAnuncios);
+  assert.equal(all.programas[0].gasto, crm.programas[0].gasto);
+});
+
+test('Todas las citas funciona sin programas y respeta fecha de creación o fecha de cita', async () => {
+  const s = await seed();
+  await Appointment.create({ clinic: s.clinicId, patient: s.patient._id, date: new Date(), createdAt: new Date('2001-01-01'), startTime: '10:00', status: 'completada', agreedValue: 15 });
+  const query = { from: hoy(), to: hoy(), origen: 'todas' };
+  const creation = ok(await H.runController(ctrl.analytics, pedir(s.clinicId, s.userId, {}, { query })));
+  assert.equal(creation.totales.citas, 0);
+  const scheduled = ok(await H.runController(ctrl.analytics, pedir(s.clinicId, s.userId, {}, { query: { ...query, por: 'cita' } })));
+  assert.equal(scheduled.totales.citas, 1);
+  assert.equal(scheduled.programas.length, 0);
+  assert.equal(scheduled.sinPrograma.citas, 1);
+  assert.equal(scheduled.totales.ingresos, 15);
+  assert.equal(scheduled.serie.reduce((n, d) => n + d.citas, 0), 1);
+  const invalid = await H.runController(ctrl.analytics, pedir(s.clinicId, s.userId, {}, { query: { ...query, origen: 'desconocido' } }));
+  assert.equal(invalid.statusCode, 400);
+});
+
+test('Todas las citas usa el alcance de la agenda y la sucursal real, aunque el CRM cambie la activa', async () => {
+  const s = await seed();
+  const Clinic = require('../models/Clinic');
+  const companyA = new H.mongoose.Types.ObjectId(); const companyB = new H.mongoose.Types.ObjectId();
+  await Clinic.create({ _id: s.clinicId, name: 'Ancla CRM', company: companyA });
+  const branch = await Clinic.create({ name: 'Sucursal activa', company: companyB });
+  const sister = await Clinic.create({ name: 'Sucursal hermana', company: companyB });
+  for (const clinic of [s.clinicId, branch._id, sister._id]) await Appointment.create({ clinic, patient: s.patient._id, date: new Date(), startTime: '10:00' });
+  const query = { from: hoy(), to: hoy(), origen: 'todas' };
+  const req = pedir(s.clinicId, s.userId, {}, { query });
+  req.userClinicId = branch._id;
+  const admin = ok(await H.runController(ctrl.analytics, req));
+  assert.equal(admin.totales.citas, 2, 'cuenta la empresa de la sede real, no solo el ancla CRM');
+  const marketing = ok(await H.runController(ctrl.analytics, { ...req, role: 'marketing' }));
+  assert.equal(marketing.totales.citas, 3, 'marketing tiene alcance de todas las empresas como en la agenda');
 });
 
 test('el gasto del mes se reparte por día y solo cuentan los días ya transcurridos', () => {

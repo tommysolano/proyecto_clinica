@@ -67,7 +67,7 @@ const cobrar = (s, cita, items, extra = {}) => H.runController(sales.createSale,
   items,
 }));
 
-const asistio = (s, cita) => H.runController(appt.markAttended, comoCajero(s.clinicId, s.cajero, {}, { params: { id: String(cita._id) } }));
+const asistio = (s, cita) => H.runController(appt.markAttended, comoCajero(s.clinicId, s.cajero, {}, { role: 'marketing', params: { id: String(cita._id) } }));
 const leerCita = (s, cita) => H.runController(appt.getAppointment, comoCajero(s.clinicId, s.cajero, {}, { params: { id: String(cita._id) } }));
 
 const usos = (r) => (r.payload.sesiones || []).map((x) => (x.apartada ? 'apartada' : `${x.n} de ${x.total}`));

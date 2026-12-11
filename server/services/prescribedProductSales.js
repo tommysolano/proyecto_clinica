@@ -2,6 +2,7 @@ const Sale = require('../models/Sale');
 const Product = require('../models/Product');
 const ClinicalRecord = require('../models/ClinicalRecord');
 const Patient = require('../models/Patient');
+const Appointment = require('../models/Appointment');
 const { invoiceNumbers } = require('../utils/invoiceNumbers');
 const { importesDeVenta } = require('../utils/valorAtendido');
 const id = (v) => String(v?._id || v || '');
@@ -49,6 +50,13 @@ module.exports = async function prescribedProductSales(req, { s, allowed, select
       if (['servicio', 'programa'].includes(item.category || catalog.get(productId)?.category)) continue;
       const quantity = Number(item.quantity) || 0;
       let recipe = recipeById.get(id(sale.receta?.followUp));
+      // La venta de un suero no es otra dosis: se cuenta desde administrations.
+      const serumMatches = (f) => (f.recetaItems || []).some((i) => i.isSerum && (i.product ? id(i.product) === productId : key(i.name) && key(i.name) === key(item.productName)));
+      if (recipe && (!sale.patient || id(recipe.patient) === id(sale.patient)) && serumMatches(recipe)) continue;
+      if (!sale.receta?.followUp && (byPatient.get(id(sale.patient)) || []).some((f) => {
+        const age = new Date(`${day(date)}T12:00:00Z`) - new Date(`${day(f.fecha)}T12:00:00Z`);
+        return age >= 0 && age <= 60 * 86400000 && serumMatches(f);
+      })) continue;
       let source = 'Receta vinculada';
       if (recipe && (!sale.patient || id(recipe.patient) === id(sale.patient)) && matches(recipe, item)) {
         // El enlace explícito prevalece, aunque otra persona haya recomendado o cobrado.
@@ -88,6 +96,27 @@ module.exports = async function prescribedProductSales(req, { s, allowed, select
   }
   const options = [...new Map(rows.map((r) => [r.productId, { _id: r.productId, name: r.product }])).values()].sort((a, b) => a.name.localeCompare(b.name));
   const filtered = rows.filter((r) => !productFilter || r.productId === productFilter);
+  // Pacientes únicos con atención completada; no contar asignaciones pendientes.
+  const appointments = await Appointment.find({ ...s.clinicFilter, date: { $gte: s.start, $lte: s.end },
+    status: { $nin: ['cancelada', 'no_asistio'] },
+    $or: [{ 'turns.user': { $in: [...selected] } }, { 'serviceAttendants.doctors': { $in: [...selected] } }, { doctor: { $in: [...selected] } }, { attendedByNurse: { $in: [...selected] } }],
+  }).select('patient doctor attendedByNurse serviceAttendants status turns.kind turns.user turns.status').lean();
+  const attended = new Map();
+  for (const appointment of appointments) {
+    const kind = s.area === 'enfermeria' ? 'enfermeria' : 'doctor';
+    const turns = (appointment.turns || []).filter((t) => t.kind === kind);
+    const legacyProfessionals = kind === 'doctor' && appointment.serviceAttendants?.length
+      ? appointment.serviceAttendants.filter((a) => a.kind === 'doctor').flatMap((a) => a.doctors || [])
+      : [kind === 'doctor' ? appointment.doctor : appointment.attendedByNurse];
+    const professionals = turns.length ? turns.filter((t) => t.status === 'completado').map((t) => t.user)
+      : ['asistida', 'completada'].includes(appointment.status) ? legacyProfessionals : [];
+    for (const professional of professionals) {
+      const doctorId = id(professional);
+      if (!selected.has(doctorId) || !appointment.patient) continue;
+      if (!attended.has(doctorId)) attended.set(doctorId, new Set());
+      attended.get(doctorId).add(id(appointment.patient));
+    }
+  }
   const aggregate = (getId, getName) => {
     const groups = new Map();
     for (const row of filtered) {
@@ -102,7 +131,14 @@ module.exports = async function prescribedProductSales(req, { s, allowed, select
     return [...groups.values()].map((v) => ({ ...v, total: round(v.total), invoices: v.invoices.size, patients: v.patients.size }))
       .sort((a, b) => b.quantity - a.quantity || b.total - a.total || a.name.localeCompare(b.name));
   };
-  return { rows: filtered, products: options, byDoctor: aggregate((r) => r.professionalId, (r) => r.professional),
+  const doctors = new Map(aggregate((r) => r.professionalId, (r) => r.professional).map((r) => [r.id, r]));
+  for (const doctorId of attended.keys()) if (!doctors.has(doctorId)) doctors.set(doctorId, {
+    id: doctorId, name: allowed.get(doctorId)?.name || 'Profesional', quantity: 0, total: 0, invoices: 0, patients: 0,
+  });
+  const byDoctor = [...doctors.values()].map((r) => ({ ...r, attendedPatients: attended.get(r.id)?.size || 0,
+    attendedBuyers: new Set(filtered.filter((v) => v.professionalId === r.id && attended.get(r.id)?.has(v.patientId)).map((v) => v.patientId)).size,
+  })).sort((a, b) => b.quantity - a.quantity || b.total - a.total || a.name.localeCompare(b.name));
+  return { rows: filtered, products: options, byDoctor,
     byProduct: aggregate((r) => r.productId, (r) => r.product),
     trend: aggregate((r) => day(r.date), (r) => day(r.date)).sort((a, b) => a.id.localeCompare(b.id)),
     summary: { quantity: filtered.reduce((sum, r) => sum + r.quantity, 0), total: round(filtered.reduce((sum, r) => sum + r.total, 0)),

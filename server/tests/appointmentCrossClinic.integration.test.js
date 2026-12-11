@@ -171,13 +171,13 @@ test('el resto de botones de la cita también dejan de dar 404', async () => {
 
   const confirmar = await H.runController(
     appt.markConfirmed,
-    reqCajero(sedeCajero, userId, {}, { params: { id: String(cita._id) } })
+    reqCajero(sedeCajero, userId, {}, { role: 'marketing', params: { id: String(cita._id) } })
   );
   assert.equal(confirmar.statusCode, 200, JSON.stringify(confirmar.payload));
 
   const ausente = await H.runController(
     appt.markNoShow,
-    reqCajero(sedeCajero, userId, {}, { params: { id: String(cita._id) } })
+    reqCajero(sedeCajero, userId, {}, { role: 'marketing', params: { id: String(cita._id) } })
   );
   assert.equal(ausente.statusCode, 200, JSON.stringify(ausente.payload));
 

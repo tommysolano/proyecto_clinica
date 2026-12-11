@@ -428,12 +428,21 @@ exports.analytics = async (req, res) => {
     }
     // 'creacion' (por defecto): cuándo se agendó desde el chat. 'cita': el día de la cita.
     const por = req.query.por === 'cita' ? 'cita' : 'creacion';
+    const origen = req.query.origen || 'chat';
+    if (!['chat', 'todas'].includes(origen)) return res.status(400).json({ message: 'Origen de citas inválido.' });
+    let alcanceCitas = { conversation: { $ne: null } };
+    if (origen === 'todas') {
+      await require('../utils/companies').ensureCompanyCache();
+      // callCenterScope cambia la sede a la del CRM; la agenda usa la sede real del usuario.
+      const sedes = require('../utils/clinicScope').sucursalesVisibles({ ...req, clinicId: req.userClinicId || req.clinicId });
+      alcanceCitas = sedes === null ? {} : { clinic: { $in: sedes } };
+    }
 
     const programas = await AdProgram.find(TODOS_LOS_PROGRAMAS).sort({ name: 1 }).lean();
 
-    // Citas creadas desde un chat de ESTE CRM (la cita puede ser de cualquier sucursal).
+    // Por defecto, citas desde chat; la vista completa usa el alcance de la agenda.
     const citas = await Appointment.find({
-      conversation: { $ne: null },
+      ...alcanceCitas,
       [por === 'cita' ? 'date' : 'createdAt']: { $gte: desde, $lte: hasta },
     })
       .select('patient conversation date startTime createdAt status serviceItem serviceName additionalServices agreedValue advancePayment advanceAmount isCanje isCortesia clinic')
@@ -445,7 +454,7 @@ exports.analytics = async (req, res) => {
     // cuentan en la cita donde se usan, no todas en la que se pagaron.
     await require('../utils/valorAtendido').anotarValorAtendido(citas);
 
-    const convIds = [...new Set(citas.map((c) => String(c.conversation)))];
+    const convIds = [...new Set(citas.filter((c) => c.conversation).map((c) => String(c.conversation)))];
     const convs = convIds.length
       ? await Conversation.find({ _id: { $in: convIds }, clinic: req.clinicId })
         .select('phone contactName attribution opportunity.appointment opportunity.attribution opportunities.appointment opportunities.attribution')
@@ -535,7 +544,8 @@ exports.analytics = async (req, res) => {
 
     const resumen = new Map(programas.map((p) => [String(p._id), vacio()]));
     const detalle = new Map(programas.map((p) => [String(p._id), []]));
-    const sinPrograma = { ...vacio(), conAnuncio: 0 };
+    const sinPrograma = { ...vacio(), conAnuncio: 0, citasDetalle: [] };
+    const totales = vacio();
     // Por anuncio dentro de cada programa: `${programa}|${idConfigurado}` (o '|servicio').
     const porAnuncio = new Map();
     // Los anuncios que trajeron citas y no son de ningún programa, para asignarlos.
@@ -557,7 +567,7 @@ exports.analytics = async (req, res) => {
 
     for (const c of citas) {
       const conv = convPorId.get(String(c.conversation));
-      if (!conv) continue; // chat de otro CRM
+      if (!conv && origen === 'chat') continue; // chat de otro CRM
 
       const adId = anuncioDeLaCita(c, conv);
       let programaId = adId ? programaDeAnuncio.get(adId) : null;
@@ -588,7 +598,28 @@ exports.analytics = async (req, res) => {
         facturada: c._facturado?.ventas > 0 || (c._atendido?.sesionesPrepagadas || []).length > 0,
       };
       sumar(programaId ? resumen.get(programaId) : sinPrograma, datosCita);
+      sumar(totales, datosCita);
+      const fechaSerie = por === 'cita' ? c.date : c.createdAt;
+      if (origen === 'todas') {
+        enSerie(serie, fechaSerie, 'citas');
+        if (grupo === 'efectivas') enSerie(serie, fechaSerie, 'efectivas');
+      }
+      const detalleCita = {
+        _id: c._id,
+        paciente: c.patient ? `${c.patient.firstName || ''} ${c.patient.lastName || ''}`.trim() : '',
+        patientId: c.patient?._id || null,
+        contacto: conv?.contactName || conv?.phone || '',
+        conversation: conv?._id || null,
+        origen: c.conversation ? 'chat' : 'agenda',
+        fecha: c.date, hora: c.startTime, creada: c.createdAt,
+        sucursal: c.clinic?.nombreComercial || c.clinic?.name || '', servicio: c.serviceName || '',
+        estado: c.status, grupo, valor: valorCita,
+        prepagoDejado: c._atendido?.prepagoDejado || [], sesionesPrepagadas: c._atendido?.sesionesPrepagadas || [],
+        canje: !!c.isCanje, cortesia: !!c.isCortesia, generaIngresos,
+        atribucion, adId: atribucion === 'anuncio' ? anuncioConfigurado.get(adId) || adId : adId,
+      };
       if (!programaId) {
+        sinPrograma.citasDetalle.push(detalleCita);
         if (adId) {
           sinPrograma.conAnuncio += 1;
           if (!sueltos.has(adId)) sueltos.set(adId, { adId, titular: '', ...vacio() });
@@ -606,35 +637,12 @@ exports.analytics = async (req, res) => {
       if (!pa.titular && atribucion === 'anuncio' && conv.attribution?.campaign) pa.titular = conv.attribution.campaign;
 
       // Gráficos: la cita cae en el día por el que se está contando.
-      const fechaSerie = por === 'cita' ? c.date : c.createdAt;
-      for (const mapa of [serie, seriePorPrograma.get(programaId)]) {
+      for (const mapa of [origen === 'chat' ? serie : null, seriePorPrograma.get(programaId)]) {
         enSerie(mapa, fechaSerie, 'citas');
         if (grupo === 'efectivas') enSerie(mapa, fechaSerie, 'efectivas');
       }
 
-      detalle.get(programaId).push({
-        _id: c._id,
-        paciente: c.patient ? `${c.patient.firstName || ''} ${c.patient.lastName || ''}`.trim() : '',
-        patientId: c.patient?._id || null,
-        contacto: conv.contactName || conv.phone || '',
-        conversation: conv._id,
-        fecha: c.date,
-        hora: c.startTime,
-        creada: c.createdAt,
-        sucursal: c.clinic?.nombreComercial || c.clinic?.name || '',
-        servicio: c.serviceName || '',
-        estado: c.status,
-        grupo,
-        valor: valorCita,
-        // Sesiones prepagadas (dic-2026): lo que dejó pagado aquí y las que usó de otra visita.
-        prepagoDejado: c._atendido?.prepagoDejado || [],
-        sesionesPrepagadas: c._atendido?.sesionesPrepagadas || [],
-        canje: !!c.isCanje,
-        cortesia: !!c.isCortesia,
-        generaIngresos,
-        atribucion,
-        adId: idConfigurado || adId,
-      });
+      detalle.get(programaId).push(detalleCita);
     }
 
     let diasDelGasto = 0;
@@ -686,6 +694,8 @@ exports.analytics = async (req, res) => {
       desde: req.query.from,
       hasta: req.query.to,
       por,
+      origen,
+      totales,
       diasDelGasto,
       programas: filas,
       sinPrograma,

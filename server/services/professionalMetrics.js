@@ -86,6 +86,19 @@ async function activity(req, { all = false } = {}) {
   const ids = (s.professional ? [s.professional] : [...allowed.keys()]).map((v) => new mongoose.Types.ObjectId(v));
   const selected = new Set(ids.map(String));
   const productSales = await require('./prescribedProductSales')(req, { s, allowed, selected });
+  const serumApplications = await require('./prescribedSerumApplications')(req, { s, allowed, selected });
+  const performedServices = await require('./professionalPerformedServices')({ s, allowed, selected });
+  const serumDoctors = new Map(serumApplications.byDoctor.map((r) => [r.id, r]));
+  for (const r of serumApplications.byDoctor) if (!productSales.byDoctor.some((d) => d.id === r.id)) {
+    productSales.byDoctor.push({ id: r.id, name: r.name, quantity: 0, total: 0, invoices: 0, patients: 0, attendedPatients: 0, attendedBuyers: 0 });
+  }
+  productSales.byDoctor = productSales.byDoctor.map((r) => ({ ...r, serumApplications: serumDoctors.get(r.id)?.count || 0, serumPatients: serumDoctors.get(r.id)?.patients || 0 }));
+  const serviceDoctors = new Map(performedServices.byDoctor.map((r) => [r.id, r]));
+  for (const r of performedServices.byDoctor) if (!productSales.byDoctor.some((d) => d.id === r.id)) {
+    productSales.byDoctor.push({ id: r.id, name: r.name, quantity: 0, total: 0, invoices: 0, patients: 0, attendedPatients: 0, attendedBuyers: 0, serumApplications: 0, serumPatients: 0 });
+  }
+  productSales.byDoctor = productSales.byDoctor.map((r) => ({ ...r, performedServices: serviceDoctors.get(r.id)?.count || 0 }));
+  productSales.products = [...new Map([...productSales.products, ...serumApplications.rows.filter((r) => r.productId).map((r) => ({ _id: r.productId, name: r.product }))].map((r) => [id(r._id), r])).values()].sort((a, b) => a.name.localeCompare(b.name));
   const clinicDocs = await Clinic.find(s.clinics === null ? {} : { _id: { $in: s.clinics } }).select('name nombreComercial').lean();
   const clinicNames = new Map(clinicDocs.map((c) => [id(c), c.nombreComercial || c.name]));
 
@@ -175,14 +188,17 @@ async function activity(req, { all = false } = {}) {
   }));
   const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
   const limit = 50;
-  const paginate = (rows, dateKey = 'date') => {
-    rows.sort((a, b) => new Date(b[dateKey]) - new Date(a[dateKey]) || id(a.id).localeCompare(id(b.id)));
+  const paginate = (rows, dateKey = 'date', sort = 'date-desc') => {
+    const [field, direction] = ['date-desc', 'date-asc', 'quantity-desc', 'quantity-asc', 'total-desc', 'total-asc'].includes(sort) ? sort.split('-') : ['date', 'desc'];
+    rows.sort((a, b) => (direction === 'asc' ? 1 : -1) * (field === 'date' ? new Date(a[dateKey]) - new Date(b[dateKey]) : a[field] - b[field]) || id(a.id).localeCompare(id(b.id)));
     const pages = Math.max(1, Math.ceil(rows.length / limit));
     const actualPage = Math.min(page, pages);
     return { items: all ? rows : rows.slice((actualPage - 1) * limit, actualPage * limit), total: rows.length, page: actualPage, pages };
   };
   return {
-    productSales: { ...productSales, rows: undefined, ...paginate(productSales.rows) },
+    productSales: { ...productSales, rows: undefined, ...paginate(productSales.rows, 'date', req.query.productSort),
+      serums: { ...paginate(serumApplications.rows), count: serumApplications.count, patients: serumApplications.patients, unscoped: serumApplications.unscoped, trend: serumApplications.trend },
+      services: { ...paginate(performedServices.rows), count: performedServices.count, patients: performedServices.patients, trend: performedServices.trend } },
     summary: { recipes: recipes.length, soldRecipes: recipes.filter((r) => r.hasSale).length, paidRecipes: recipes.filter((r) => r.status === 'Pagada').length,
       pendingRecipes: recipes.filter((r) => !r.hasSale).length, recommendations: recommendations.length,
       recommendedSales: round(recommendations.reduce((sum, v) => sum + Number(v.total || 0), 0)),

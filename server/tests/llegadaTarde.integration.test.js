@@ -92,7 +92,7 @@ test('«Asistió» deja escrita la hora a la que entró el paciente', async () =
   const cita = await citaDeHoy(clinicId, patient);
 
   ok(await H.runController(appointments.markAttended, H.mockReq(clinicId, userId, {}, {
-    role: 'cajero', params: { id: String(cita._id) },
+    role: 'marketing', params: { id: String(cita._id) },
   })));
 
   const guardada = await Appointment.findById(cita._id).lean();
@@ -104,7 +104,7 @@ test('«Asistió» deja escrita la hora a la que entró el paciente', async () =
 test('volver a marcar asistencia NO corre la hora de llegada', async () => {
   const { clinicId, userId, patient } = await seed();
   const cita = await citaDeHoy(clinicId, patient);
-  const req = () => H.mockReq(clinicId, userId, {}, { role: 'cajero', params: { id: String(cita._id) } });
+  const req = () => H.mockReq(clinicId, userId, {}, { role: 'marketing', params: { id: String(cita._id) } });
 
   ok(await H.runController(appointments.markAttended, req()));
   const primera = (await Appointment.findById(cita._id).lean()).arrivedAt;
@@ -138,7 +138,7 @@ test('marcar «asistida» desde el formulario de edición sella igual', async ()
 
   ok(await H.runController(appointments.updateAppointment, H.mockReq(clinicId, userId, {
     status: 'asistida',
-  }, { role: 'cajero', params: { id: String(cita._id) } })));
+  }, { role: 'marketing', params: { id: String(cita._id) } })));
 
   const guardada = await Appointment.findById(cita._id).lean();
   assert.ok(guardada.arrivedAt, 'la cuarta puerta no se puede quedar sin sellar');
