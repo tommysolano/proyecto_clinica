@@ -640,7 +640,8 @@ export default function Appointments() {
   // como mostrador, igual que ya editaba y borraba.
   const canWrite = hasRole('admin', 'cajero', 'call_center', 'marketing', 'odontologia', 'odontologia_neurofocal');
   const isAdmin = hasRole('admin') || user?.isSuperAdmin;
-  const canChangeStatus = !!user?.isSuperAdmin || hasRole('admin', 'marketing');
+  const canMarkAttended = !!user?.isSuperAdmin || hasRole('admin', 'marketing');
+  const canChangeStatus = canMarkAttended || hasRole('call_center');
   // 'optica' no se expande desde 'doctor' en el cliente, por eso va aparte.
   const isDoctor = roleSatisfies(role, ['doctor']) || role === 'optica';
   /**
@@ -1718,7 +1719,7 @@ export default function Appointments() {
       delete basePayload.attendant;
       delete basePayload.nursing;
       delete basePayload.serum;
-      if (!canChangeStatus) delete basePayload.status;
+      if (!canChangeStatus || (!canMarkAttended && ['asistida', 'completada'].includes(basePayload.status))) delete basePayload.status;
       // El servidor aplica la misma guardia; evitar mandar estos campos desde
       // roles que no trabajan con valores de mostrador.
       /**
@@ -4190,7 +4191,7 @@ export default function Appointments() {
                   className="w-full px-4 py-2.5 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 bg-slate-50/50"
                 >
                   {Object.entries(statusLabels).map(([k, v]) => (
-                    <option key={k} value={k}>
+                    <option key={k} value={k} disabled={!canMarkAttended && ['asistida', 'completada'].includes(k)}>
                       {v}
                     </option>
                   ))}
@@ -4981,7 +4982,7 @@ export default function Appointments() {
                     que a lo mejor no era el suyo. El estado de la cita y quién la
                     atiende son dos cosas distintas y aquí se separan.
                   */}
-                  {canChangeStatus && detailModal.status !== 'asistida' && (
+                  {canMarkAttended && detailModal.status !== 'asistida' && (
                     <button
                       type="button"
                       onClick={async () => {

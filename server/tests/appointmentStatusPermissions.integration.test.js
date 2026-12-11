@@ -26,7 +26,7 @@ async function seed() {
   return { appointment, req };
 }
 
-test('las rutas de estado permiten administración y marketing; rechazan call center y otros roles', () => {
+test('call center puede confirmar y marcar ausencia; solo administración y marketing marcan asistencia', () => {
   for (const path of ['/:id/confirm', '/:id/attended', '/:id/no-show']) {
     const route = router.stack.find((l) => l.route?.path === path && l.route.methods.post).route;
     const guard = route.stack[0].handle;
@@ -35,7 +35,7 @@ test('las rutas de estado permiten administración y marketing; rechazan call ce
       let status;
       const res = { status(c) { status = c; return this; }, json() {} };
       guard({ role, user: {} }, res, () => { allowed = true; });
-      assert.equal(allowed, ['admin', 'administrador', 'marketing'].includes(role), `${path}: ${role}`);
+      assert.equal(allowed, ['admin', 'administrador', 'marketing'].includes(role) || (role === 'call_center' && path !== '/:id/attended'), `${path}: ${role}`);
       if (!allowed) assert.equal(status, 403);
     }
     let superAllowed = false;
@@ -47,7 +47,7 @@ test('las rutas de estado permiten administración y marketing; rechazan call ce
 test('los controladores también impiden cambiar estado sin permiso, sin modificar la cita', async () => {
   const { appointment, req } = await seed();
   for (const role of ['call_center', 'cajero', 'enfermero', 'doctor']) {
-    for (const method of [ctrl.markConfirmed, ctrl.markAttended, ctrl.markNoShow]) {
+    for (const method of role === 'call_center' ? [ctrl.markAttended] : [ctrl.markConfirmed, ctrl.markAttended, ctrl.markNoShow]) {
       const response = await H.runController(method, req(role));
       assert.equal(response.statusCode, 403, `${role}: ${JSON.stringify(response.payload)}`);
       assert.equal(response.payload.code, 'APPOINTMENT_STATUS_FORBIDDEN');
@@ -70,10 +70,10 @@ test('administrador, director general, marketing y superadmin pueden confirmar, 
   }
 });
 
-test('PUT no permite cambiar estado, pero call center puede editar otros datos y reenviar el mismo estado', async () => {
+test('PUT impide a call center marcar asistida o completada y conserva edición de otros datos', async () => {
   const { appointment, req } = await seed();
   for (const role of ['call_center', 'cajero']) {
-    for (const status of ['confirmada', 'asistida', 'completada', 'cancelada', 'no_asistio']) {
+    for (const status of role === 'call_center' ? ['asistida', 'completada'] : ['confirmada', 'asistida', 'completada', 'cancelada', 'no_asistio']) {
       const response = await H.runController(ctrl.updateAppointment, req(role, { status, reason: 'Cambio rechazado' }));
       assert.equal(response.statusCode, 403, JSON.stringify(response.payload));
       assert.equal(response.payload.code, 'APPOINTMENT_STATUS_FORBIDDEN');
@@ -96,21 +96,48 @@ test('PUT permite cambiar estado a los roles autorizados', async () => {
   }
 });
 
-test('call center no puede eludir el permiso al crear una cita con estado distinto de pendiente', async () => {
+test('call center no puede eludir el permiso al crear una cita como completada', async () => {
   const { req } = await seed();
   const response = await H.runController(ctrl.createAppointment, req('call_center', { status: 'completada' }));
   assert.equal(response.statusCode, 403);
   assert.equal(response.payload.code, 'APPOINTMENT_STATUS_FORBIDDEN');
 });
 
-test('reagendar una cancelada requiere permiso para reabrir su estado', async () => {
+test('call center puede reagendar citas canceladas o ausentes y reabrirlas como pendientes', async () => {
   const { appointment, req } = await seed();
   const tomorrow = new Date(Date.now() + 86400000).toLocaleDateString('en-CA', { timeZone: 'America/Guayaquil' });
-  await Appointment.updateOne({ _id: appointment._id }, { $set: { status: 'cancelada' } });
-  const response = await H.runController(ctrl.updateAppointment, req('call_center', { date: tomorrow, startTime: '12:00' }));
-  assert.equal(response.statusCode, 403, JSON.stringify(response.payload));
-  assert.equal(response.payload.code, 'APPOINTMENT_STATUS_FORBIDDEN');
+  for (const status of ['cancelada', 'no_asistio']) {
+    await Appointment.updateOne({ _id: appointment._id }, { $set: { status, date: appointment.date, startTime: '10:00' } });
+    const response = await H.runController(ctrl.updateAppointment, req('call_center', { date: tomorrow, startTime: '12:00' }));
+    assert.equal(response.statusCode, 200, JSON.stringify(response.payload));
+    const saved = await Appointment.findById(appointment._id);
+    assert.equal(saved.status, 'pendiente');
+    assert.equal(saved.startTime, '12:00');
+  }
+});
+
+test('call center puede cambiar a pendiente, confirmada, cancelada y no asistió desde la edición', async () => {
+  const { appointment, req } = await seed();
+  for (const status of ['confirmada', 'cancelada', 'no_asistio', 'pendiente']) {
+    const response = await H.runController(ctrl.updateAppointment, req('call_center', { status, reason: 'Control' }));
+    assert.equal(response.statusCode, 200, JSON.stringify(response.payload));
+    assert.equal((await Appointment.findById(appointment._id)).status, status);
+  }
+  for (const [method, status] of [[ctrl.markConfirmed, 'confirmada'], [ctrl.markNoShow, 'no_asistio']]) {
+    const response = await H.runController(method, req('call_center'));
+    assert.equal(response.statusCode, 200, JSON.stringify(response.payload));
+    assert.equal((await Appointment.findById(appointment._id)).status, status);
+  }
+});
+
+test('call center puede editar una cita ya asistida sin cambiar su estado ni la hora de llegada', async () => {
+  const { appointment, req } = await seed();
+  const arrivedAt = new Date();
+  await Appointment.updateOne({ _id: appointment._id }, { $set: { status: 'asistida', arrivedAt } });
+  const response = await H.runController(ctrl.updateAppointment, req('call_center', { status: 'asistida', reason: 'Corrección del motivo' }));
+  assert.equal(response.statusCode, 200, JSON.stringify(response.payload));
   const saved = await Appointment.findById(appointment._id);
-  assert.equal(saved.status, 'cancelada');
-  assert.equal(saved.startTime, '10:00');
+  assert.equal(saved.status, 'asistida');
+  assert.equal(saved.reason, 'Corrección del motivo');
+  assert.equal(saved.arrivedAt.getTime(), arrivedAt.getTime());
 });
