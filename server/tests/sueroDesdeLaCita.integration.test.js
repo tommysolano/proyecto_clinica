@@ -39,6 +39,24 @@ const ok = (r) => { assert.ok(r.statusCode < 400, JSON.stringify(r.payload)); re
 // porque sin él la ampolla no se encuentra en el inventario al aplicarla.
 const DETOX = { code: 'NOVDE01', name: 'SUEROTERAPIA DETOX PLUS' };
 
+test('crear una cita no hereda la bodega del creador; solo asignar enfermería fija la bodega de caja', async () => {
+  const { clinicId, userId, patient, enfermera } = await seed();
+  const warehouse = await H.defaultWarehouse(clinicId);
+  const point = await require('../models/PuntoEmision').create({ clinic: clinicId, usuario: userId,
+    establecimiento: '001', codigo: '001', bodega: warehouse._id });
+  const ordinary = ok(await agendar(clinicId, userId, { patient: patient._id, date: manana(), startTime: '11:00',
+    applicationWarehouse: warehouse._id, applicationPoint: point._id }));
+  const saved = await Appointment.findById(ordinary._id);
+  assert.equal(saved.applicationWarehouse, null);
+  assert.equal(saved.applicationPoint, null);
+  assert.equal(saved.applicationWarehouseAssignedBy, null);
+  const assignedAtCreation = ok(await agendar(clinicId, userId, { patient: patient._id, date: manana(), startTime: '12:00',
+    steps: [{ kind: 'enfermeria', user: enfermera._id, nurseInstructions: 'Control de signos' }] }));
+  const assigned = await Appointment.findById(assignedAtCreation._id);
+  assert.equal(String(assigned.applicationWarehouse), String(warehouse._id));
+  assert.equal(String(assigned.applicationWarehouseAssignedBy), String(userId));
+});
+
 async function seed() {
   const { clinicId, userId } = await H.seedClinic();
   await Clinic.create({ _id: clinicId, name: 'Central' });

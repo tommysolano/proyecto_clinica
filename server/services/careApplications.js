@@ -177,6 +177,10 @@ async function confirm(req, requestedDose) {
     if (!prepaid && !req.body.legacySale && !noChargeAuthorization && !policy.allowUnpaid) fail('Selecciona una sesión prepagada o una cita que autorice este servicio sin cobro.');
     if (policy.requireAssignedWarehouse && !appointment) fail('Selecciona la atención asignada por caja para utilizar su bodega.');
     if (policy.requireAssignedWarehouse && !appointment.applicationWarehouse) fail('Esta atención no tiene una bodega de caja asignada. Pide a caja que vuelva a asignar la atención.');
+    if (policy.requireAssignedWarehouse && (!appointment.applicationWarehouseAssignedBy || !(appointment.turns || []).some((t) =>
+      t.kind === 'enfermeria' && id(t.assignedBy) === id(appointment.applicationWarehouseAssignedBy)))) {
+      fail('La bodega de esta atención no corresponde a quien asignó enfermería. Pide a caja que vuelva a asignar la atención desde su punto de emisión.');
+    }
     if (appointment && ['cancelada', 'no_asistio'].includes(appointment.status)) fail('La cita ya no está disponible para una aplicación.');
     // Con una atención asignada manda la bodega guardada por el servidor, incluso
     // si el cliente intenta enviar otra o la compra fue realizada en otra sede.

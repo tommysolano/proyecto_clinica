@@ -1399,9 +1399,13 @@ async function crearCita(req, res) {
     delete cleanBody.bookedBy;
 
     const { cashierWarehouse, assignWarehouse } = require('../services/applicationWarehouse');
-    const consumption = await cashierWarehouse(req, { required: pasos.some((p) => p.kind === 'enfermeria' && (p.serum || p.serumFollowUp || p.extraSerums?.length)) });
     const applicationAssignment = {};
-    assignWarehouse(applicationAssignment, consumption, req.user._id);
+    // Crear la cita no decide la bodega. Solo se fija aquí si este mismo
+    // gesto también asigna un turno de enfermería.
+    if (pasos.some((p) => p.kind === 'enfermeria')) {
+      const consumption = await cashierWarehouse(req, { required: pasos.some((p) => p.kind === 'enfermeria' && (p.serum || p.serumFollowUp || p.extraSerums?.length)) });
+      assignWarehouse(applicationAssignment, consumption, req.user._id);
+    }
     const appointment = await appointmentAdvances.createAppointment({
       ...cleanBody,
       // Descarta cualquier bodega enviada por el navegador.

@@ -22,7 +22,7 @@ La migración es idempotente y afecta únicamente al servicio activo `STSU01` (S
 ## Operación
 
 - Facturar componentes incluidos con origen «Del inventario» crea productos precancelados a nombre del paciente; no descuenta stock. Los componentes que ya pertenecen al paciente no crean un segundo saldo.
-- Asignar enfermería guarda la bodega activa del punto de emisión del cajero. El comunicado identifica esa bodega. El navegador no puede imponer otra mediante el cuerpo de la petición.
+- Crear la cita por sí solo no fija una bodega de consumo. Asignar enfermería guarda la bodega activa del punto de emisión del cajero que hace esa asignación, aunque sea distinto del creador de la cita o de quien facturó. Si se asigna enfermería al crear la cita, ese mismo gesto determina la bodega. El comunicado identifica esa bodega. El navegador no puede imponer otra mediante el cuerpo de la petición.
 - Al administrar, enfermería selecciona la sesión o servicio, la atención asignada y los materiales realmente consumidos. Se propone utilizar los precancelados disponibles. La bodega de la atención prevalece sobre una selección manual y sobre cambios posteriores en el punto de emisión.
 - Confirmar consume las unidades del paciente, emite la salida de inventario y consume la sesión en una transacción. Reintentar la misma operación no duplica el consumo.
 - Las sesiones de una cita pendiente de aplicación siguen apartadas aunque la cita figure asistida o completada. Cancelar sin aplicación las libera.

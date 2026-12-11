@@ -14,7 +14,16 @@ async function cashierWarehouse(req, { required = false } = {}) {
 }
 
 function assignWarehouse(appointment, resolved, userId) {
-  if (!resolved) return;
+  if (!resolved) {
+    // Una reasignación sin bodega válida no hereda la del creador ni la de
+    // otro cajero. La aplicación exigirá que caja complete la asignación.
+    appointment.applicationWarehouse = null;
+    appointment.applicationWarehouseName = '';
+    appointment.applicationPoint = null;
+    appointment.applicationWarehouseAssignedBy = null;
+    appointment.applicationWarehouseAssignedAt = null;
+    return;
+  }
   appointment.applicationWarehouse = resolved.warehouse._id;
   appointment.applicationWarehouseName = resolved.warehouse.name;
   appointment.applicationPoint = resolved.point;

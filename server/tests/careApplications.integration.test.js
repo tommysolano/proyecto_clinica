@@ -56,8 +56,12 @@ test('la bodega de caja queda guardada al asignar y prevalece sobre la enviada p
     product: p._id, warehouse: warehouse._id, quantity: 5, unitCost: 2 });
   const point = await require('../models/PuntoEmision').create({ clinic: s.clinicId, usuario: s.userId,
     establecimiento: '001', codigo: '001', bodega: warehouse._id });
+  const creator = new mongoose.Types.ObjectId();
+  const creatorPoint = await require('../models/PuntoEmision').create({ clinic: s.clinicId, usuario: creator,
+    establecimiento: '001', codigo: '002', bodega: s.warehouse._id });
   const apt = await Appointment.create({ clinic: s.clinicId, patient: s.patient._id,
-    date: H.docDate(), startTime: '09:00', endTime: '10:00', createdBy: s.userId });
+    date: H.docDate(), startTime: '09:00', endTime: '10:00', createdBy: creator,
+    applicationWarehouse: s.warehouse._id, applicationPoint: creatorPoint._id, applicationWarehouseAssignedBy: creator });
   const assigned = await H.runController(require('../controllers/appointmentController').assignDoctor,
     H.mockReq(s.clinicId, s.userId, { applicationWarehouse: s.warehouse._id,
       steps: [{ kind: 'enfermeria', serviceName: 'Aplicación', serumFollowUp: s.params.followUpId }] },
@@ -66,6 +70,7 @@ test('la bodega de caja queda guardada al asignar y prevalece sobre la enviada p
   const saved = await Appointment.findById(apt._id);
   assert.equal(String(saved.applicationWarehouse), String(warehouse._id));
   assert.equal(String(saved.applicationPoint), String(point._id));
+  assert.equal(String(saved.applicationWarehouseAssignedBy), String(s.userId));
   const opts = await care.options(s.req());
   assert.equal(opts.appointments.find((a) => String(a._id) === String(apt._id)).applicationWarehouse.name, warehouse.name);
   // Cambiar después la configuración de la caja tampoco cambia la atención ya asignada.
@@ -78,6 +83,12 @@ test('la bodega de caja queda guardada al asignar y prevalece sobre la enviada p
       steps: [{ kind: 'enfermeria', serviceName: 'Aplicación', serumFollowUp: s.params.followUpId }] },
     { role: 'cajero', params: { id: String(wrong._id) } }));
   assert.equal(unassigned.statusCode, 400);
+  const withoutMaterials = await H.runController(require('../controllers/appointmentController').assignDoctor,
+    H.mockReq(s.clinicId, new mongoose.Types.ObjectId(), {
+      steps: [{ kind: 'enfermeria', nurseInstructions: 'Tomar signos' }] },
+    { role: 'cajero', params: { id: String(wrong._id) } }));
+  ok(withoutMaterials);
+  assert.equal((await Appointment.findById(wrong._id)).applicationWarehouse, null);
   const b = s.body({ appointment: String(apt._id), warehouse: String(s.warehouse._id) });
   b.materials[0].source = 'patient_pending';
   ok(await s.confirm(b));
@@ -116,6 +127,11 @@ test('la sueroterapia con bodega de caja obligatoria rechaza omitir la atención
   assert.equal((await s.confirm({})).statusCode, 400);
   const apt = await require('../models/Appointment').create({ clinic: s.clinicId, patient: s.patient._id,
     date: H.docDate(), startTime: '09:00', endTime: '10:00', createdBy: s.userId });
+  assert.equal((await s.confirm(s.body({ appointment: String(apt._id) }))).statusCode, 400);
+  // Una bodega guardada por el mero creador tampoco es una asignación válida.
+  await require('../models/Appointment').updateOne({ _id: apt._id }, { $set: {
+    applicationWarehouse: s.warehouse._id, applicationWarehouseAssignedBy: s.userId,
+  } });
   assert.equal((await s.confirm(s.body({ appointment: String(apt._id) }))).statusCode, 400);
   assert.equal(await s.stock(), 10); assert.equal(await CareApplication.countDocuments(), 0);
 });
