@@ -146,6 +146,8 @@ const commissionRuleSchema = new mongoose.Schema(
      * sucursales y con cualquier doctor. Solo aplica a las reglas por servicio.
      */
     firstTimeOnly: { type: Boolean, default: false },
+    // Historical appointments without service assignments: this doctor must be absent.
+    legacyAbsentDoctor: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     // Tarifas por horario (ver timeBandSchema). Vacío = el mismo valor todo el día.
     timeBands: { type: [timeBandSchema], default: [] },
     /**

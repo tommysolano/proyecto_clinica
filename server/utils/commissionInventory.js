@@ -119,4 +119,11 @@ function servicesForDoctor(appt, doctorId, services, { nursing = false, catalog,
   return [];
 }
 
-module.exports = { priceHistoryPlugin, inventoryBase, serviceInstant, servicesForDoctor };
+function legacyServiceAllowed(appt, rule) {
+  if (!rule?.legacyAbsentDoctor || appt.serviceAttendants?.length) return true;
+  const participants = [appt.doctor, ...(appt.turns || [])
+    .filter((t) => t.kind === 'doctor' && t.status !== 'omitido').map((t) => t.user)];
+  return !participants.some((doctor) => id(doctor) === id(rule.legacyAbsentDoctor));
+}
+
+module.exports = { priceHistoryPlugin, inventoryBase, serviceInstant, servicesForDoctor, legacyServiceAllowed };

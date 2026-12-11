@@ -10,7 +10,7 @@ const Appointment = require('../models/Appointment');
 const Rule = require('../models/CommissionRule');
 const Referral = require('../models/Referral');
 const ctrl = require('../controllers/commissionController');
-const { inventoryBase, servicesForDoctor } = require('../utils/commissionInventory');
+const { inventoryBase, servicesForDoctor, legacyServiceAllowed } = require('../utils/commissionInventory');
 
 test.before(H.startDb); test.after(H.stopDb); test.beforeEach(H.resetDb);
 const id = (v) => String(v._id || v);
@@ -359,4 +359,83 @@ test('editing a legacy service rate without scope updates the existing rule inst
   assert.equal(result.rules[0].amount, 9);
   assert.equal(await Rule.countDocuments({ doctorServiceDoctor: s.a._id, appointmentService: s.service._id }), 1);
   assert.equal(id(result.rules[0]), id(rule));
+});
+
+test('absence condition limits six historical procedures to two, while explicit service assignments prevail', async () => {
+  const s = await setup();
+  await s.rule(s.a, 'service', { legacyAbsentDoctor: s.b._id });
+  await s.rule(s.a, 'patient', { amount: 3 });
+  const allowed = [];
+  for (let i = 0; i < 6; i++) {
+    const appt = await s.appointment({ serviceAttendants: [], turns: [
+      { kind: 'doctor', user: s.a._id, status: 'completado' },
+      ...(i < 4 ? [{ kind: 'doctor', user: s.b._id, status: 'completado' }] : []),
+    ] });
+    if (i >= 4) allowed.push(id(appt));
+  }
+  const params = { ...s.params, doctor: id(s.a) };
+  let calc = await ctrl._calcularComisionesDoctores(s.clinic._id, params);
+  assert.deepEqual(calc.lineas.map((l) => l.apptId).sort(), allowed.sort());
+  assert.ok(calc.lineas.every((l) => l.kind === 'servicio' && l.amount === 7), 'excluded services never fall back to a patient commission');
+  const summary = ok(await H.runController(ctrl.doctorSummary, H.mockReq(s.clinic._id, s.a._id, {}, { query: params })));
+  const rate = summary.doctors[0].services.find((v) => v.serviceId === id(s.service));
+  assert.equal(rate.count, 2);
+  assert.equal(rate.commission.earned, 14);
+  assert.equal(rate.commission.legacyAbsentDoctor, id(s.b));
+  const puppeteer = require('puppeteer');
+  const launch = puppeteer.launch;
+  let html = '';
+  puppeteer.launch = async () => ({ newPage: async () => ({
+    setContent: async (value) => { html = value; }, pdf: async () => Buffer.from('pdf'),
+  }), close: async () => {} });
+  try {
+    await ctrl.doctorReportPdf(H.mockReq(s.clinic._id, s.a._id, {}, { query: params }), {
+      setHeader() {}, end() {}, status(n) { return { json(v) { throw Error(`${n}: ${JSON.stringify(v)}`); } }; },
+    });
+    assert.equal((html.match(/Shared pack/g) || []).length, 2, 'PDF contains exactly the two eligible service lines');
+    assert.match(html, /\$14\.00/);
+  } finally { puppeteer.launch = launch; }
+  const explicit = await s.appointment();
+  calc = await ctrl._calcularComisionesDoctores(s.clinic._id, params);
+  assert.equal(calc.lineas.length, 3);
+  assert.ok(calc.lineas.some((l) => l.apptId === id(explicit)), 'a service explicitly assigned to A pays even when B participates');
+  const payout = ok(await H.runController(ctrl.createPayouts, H.mockReq(s.clinic._id, s.a._id,
+    { start: params.start, end: params.end, doctors: [id(s.a)], clinic: 'all' })));
+  assert.equal(payout.created[0].amount, 21);
+});
+
+test('absence condition checks the primary doctor and non-omitted doctor turns, including populated ids', () => {
+  const rule = { legacyAbsentDoctor: { _id: 'B' } };
+  assert.equal(legacyServiceAllowed({ doctor: { _id: 'B' } }, rule), false);
+  assert.equal(legacyServiceAllowed({ doctor: 'A', turns: [{ kind: 'doctor', user: { _id: 'B' }, status: 'pendiente' }] }, rule), false);
+  assert.equal(legacyServiceAllowed({ doctor: 'A', turns: [{ kind: 'doctor', user: 'B', status: 'omitido' }] }, rule), true);
+  assert.equal(legacyServiceAllowed({ doctor: 'A', turns: [{ kind: 'enfermeria', user: 'B' }] }, rule), true);
+  assert.equal(legacyServiceAllowed({ doctor: 'B', serviceAttendants: [{ serviceItem: 'pack', doctors: ['A'] }] }, rule), true);
+  assert.equal(legacyServiceAllowed({ doctor: 'B' }, {}), true);
+});
+
+test('saving and clearing absence conditions validates the selected doctor', async () => {
+  const s = await setup();
+  const body = { doctor: id(s.a), service: id(s.service), value: 7, amountType: 'fixed', legacyAbsentDoctor: id(s.b) };
+  const save = (patch = {}) => H.runController(ctrl.saveDoctorServiceRule, H.mockReq(s.clinic._id, s.a._id, { ...body, ...patch }));
+  const result = ok(await save());
+  assert.equal(id(result.rules[0].legacyAbsentDoctor), id(s.b));
+  for (const value of [id(s.a), 'invalid', '000000000000000000000001']) assert.equal((await save({ legacyAbsentDoctor: value })).statusCode, 400);
+  assert.equal(ok(await save({ legacyAbsentDoctor: null })).rules[0].legacyAbsentDoctor, null);
+});
+
+test('calendar service filters include additional services and historical snapshots for single and multiple selections', async () => {
+  const s = await setup();
+  const main = await Service.create({ clinic: s.clinic._id, name: 'Main procedure', slug: 'main procedure' });
+  await s.appointment({ serviceItem: main._id, serviceName: main.name,
+    additionalServices: [{ serviceItem: s.service._id, name: s.service.name }] });
+  await s.appointment({ serviceItem: null, serviceName: s.service.name, additionalServices: [] });
+  await s.appointment({ serviceItem: main._id, serviceName: main.name, additionalServices: [] });
+  const apptCtrl = require('../controllers/appointmentController');
+  for (const service of [id(s.service), `${id(s.service)},${id(s.nursing)}`]) {
+    const result = ok(await H.runController(apptCtrl.getCalendarSummary, H.mockReq(s.clinic._id, s.a._id, {}, {
+      query: { startDate: s.params.start, endDate: s.params.end, doctor: id(s.a), service },
+    })));
+    assert.equal(result.reduce((n, day) => n + day.total, 0), 2);
+  }
 });

@@ -383,12 +383,11 @@ async function construirQueryAgenda(req, {
      * y cualquiera de ellas casa.
      */
     const servicios = String(service).split(',').map((s) => s.trim()).filter(Boolean);
-    const nombres = servicios.length > 1
-      ? await AppointmentServiceItem.find({ _id: { $in: servicios } }).select('name').lean()
-      : [];
+    const nombres = await AppointmentServiceItem.find({ _id: { $in: servicios } }).select('name').lean();
     const nombreDe = new Map(nombres.map((n) => [String(n._id), n.name]));
     query.$or = servicios.flatMap((id) => [
       { serviceItem: id },
+      { 'additionalServices.serviceItem': id },
       // El nombre guardado como snapshot cubre las citas viejas cuyo catálogo
       // se renombró o borró después (mismo respaldo que el filtro de uno).
       ...(nombreDe.has(id) ? [{ serviceName: nombreDe.get(id) }] : []),

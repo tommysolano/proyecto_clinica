@@ -14,7 +14,7 @@ const PrepaidService = require('../models/PrepaidService');
 const CommissionPrepaidAllocation = require('../models/CommissionPrepaidAllocation');
 const CommissionBaseOverride = require('../models/CommissionBaseOverride');
 const Product = require('../models/Product');
-const { inventoryBase, serviceInstant, servicesForDoctor } = require('../utils/commissionInventory');
+const { inventoryBase, serviceInstant, servicesForDoctor, legacyServiceAllowed } = require('../utils/commissionInventory');
 const Referral = require('../models/Referral');
 const Conversation = require('../models/Conversation');
 const Patient = require('../models/Patient');
@@ -180,6 +180,13 @@ const saveManagedDoctorRule = async (req, res, scope) => {
     }
     // «Solo la primera vez» es de las tarifas por servicio atendido.
     const firstTimeOnly = scope === 'service' && req.body?.firstTimeOnly === true;
+    const legacyAbsentDoctor = scope === 'service' ? req.body?.legacyAbsentDoctor || null : null;
+    if (legacyAbsentDoctor && (!mongoose.isValidObjectId(legacyAbsentDoctor) || String(legacyAbsentDoctor) === String(doctor))) {
+      return res.status(400).json({ message: 'Selecciona otro doctor para la condición de ausencia.' });
+    }
+    if (legacyAbsentDoctor && !await User.exists({ _id: legacyAbsentDoctor, 'clinics.role': { $in: DOCTOR_LIKE_ROLES } })) {
+      return res.status(400).json({ message: 'El doctor de la condición de ausencia no existe.' });
+    }
     // Porcentaje sobre el valor SIN IVA (solo cambia algo en las tarifas por porcentaje).
     const percentWithoutVat = req.body?.percentWithoutVat === true;
     const rawValue = req.body?.value;
@@ -307,6 +314,7 @@ const saveManagedDoctorRule = async (req, res, scope) => {
             managedFromDoctorCommissions: true,
             doctorCommissionScope: scope,
             firstTimeOnly,
+            legacyAbsentDoctor,
             timeBands,
             minStartTime,
             percentWithoutVat,
@@ -326,7 +334,7 @@ const saveManagedDoctorRule = async (req, res, scope) => {
       await CommissionRule.deleteMany({ ...compatibleIdentity, clinic: clinicId, _id: { $ne: rule._id } });
       saved.push(rule);
     }
-    res.json({ active: true, amountType, value, firstTimeOnly, timeBands, minStartTime, percentWithoutVat, clinics: clinicIds, rules: saved });
+    res.json({ active: true, amountType, value, firstTimeOnly, legacyAbsentDoctor, timeBands, minStartTime, percentWithoutVat, clinics: clinicIds, rules: saved });
   } catch (e) {
     const status = e?.code === 11000 ? 409 : 500;
     res.status(status).json({
@@ -694,6 +702,7 @@ async function computeCommissions(clinicId, startDate, endDate, { recommendation
             const rosi = esRosiEcheverria(performer);
             if (!isCompleted && !rosi) continue;
             if (!rosi && rule.patientScope === 'new' && !appt.isFirstVisit) continue;
+            if (!legacyServiceAllowed(appt, rule)) continue;
             if (appt.isCortesia || (svc.appointmentService && tipoSinCobroDelServicio(appt, svc.appointmentService) === 'cortesia')) continue;
             if (!rosi && (!inSchedule(rule, appt) || (rule.firstTimeOnly && !esPrimeraVez(appt, svc.normalizedName || normalizeServiceName(svc.name))))) continue;
             const performerRole = roleFor(performer);
@@ -1821,6 +1830,7 @@ async function calcularComisionesDoctores(clinicIdSesion, params = {}) {
         const rule = reglaServicioParaCita(doctorId, clinicId, svc);
         if (!rule) { sinTarifa.push(svc); continue; }
         cubierta = true;
+        if (!legacyServiceAllowed(appt, rule)) continue;
         const repetida = !rosi && !!rule.firstTimeOnly && !esPrimeraVez(appt, svc.key);
         // «Gana desde»: atendido antes de esa hora, la tarifa no paga (y la cita sigue
         // cubierta: la base por paciente no la reemplaza).
@@ -1978,7 +1988,7 @@ const resumenTarifa = (configs, earned, totalClinics, extra = {}) => {
     amountType: b.amountType || 'fixed',
     value: b.amountType === 'percent' ? num(b.percent) : num(b.amount),
   }));
-  const firma = (r) => `${r.amountType}:${r.amountType === 'percent' ? num(r.percent) : num(r.amount)}:${!!r.firstTimeOnly}:${r.minStartTime || ''}:${!!r.percentWithoutVat}:${JSON.stringify(bandas(r))}`;
+  const firma = (r) => `${r.amountType}:${r.amountType === 'percent' ? num(r.percent) : num(r.amount)}:${!!r.firstTimeOnly}:${r.legacyAbsentDoctor || ''}:${r.minStartTime || ''}:${!!r.percentWithoutVat}:${JSON.stringify(bandas(r))}`;
   const base = { earned: +num(earned).toFixed(2), configuredClinics: configs.length, totalClinics, ...extra };
   if (new Set(configs.map(firma)).size > 1) return { mixed: true, ...base };
   const first = configs[0];
@@ -1987,6 +1997,7 @@ const resumenTarifa = (configs, earned, totalClinics, extra = {}) => {
     amountType: first.amountType || 'fixed',
     value: first.amountType === 'percent' ? num(first.percent) : num(first.amount),
     firstTimeOnly: !!first.firstTimeOnly,
+    legacyAbsentDoctor: idDe(first.legacyAbsentDoctor) || null,
     minStartTime: first.minStartTime || '',
     percentWithoutVat: !!first.percentWithoutVat,
     timeBands: bandas(first),
@@ -2089,6 +2100,7 @@ exports.doctorSummary = async (req, res) => {
           // Match the same rule as the calculator: old catalog ids can resolve
           // to a configured service by name, and equal names can have distinct ids.
           const matchedRule = reglaServicioParaCita(String(doc._id), clinicId, s);
+          if (!legacyServiceAllowed(appt, matchedRule)) continue;
           const serviceId = matchedRule?.appointmentService ? String(matchedRule.appointmentService) : s.id;
           let svc = fila.services.find((x) => serviceId ? x.serviceId === serviceId : !x.serviceId && x.key === s.key);
           if (!svc) {

@@ -139,8 +139,9 @@ export default function Commissions() {
   const [versionTarifas, setVersionTarifas] = useState(0);
   const [loading, setLoading] = useState(false);
   const [commissionEditor, setCommissionEditor] = useState(null);
+  const [legacyDoctors, setLegacyDoctors] = useState([]);
   const [serviceToRemove, setServiceToRemove] = useState(null);
-  const [commissionForm, setCommissionForm] = useState({ amountType: 'fixed', value: '', firstTimeOnly: false, minStartTime: '', percentWithoutVat: false, timeBands: [] });
+  const [commissionForm, setCommissionForm] = useState({ amountType: 'fixed', value: '', firstTimeOnly: false, legacyAbsentDoctor: '', minStartTime: '', percentWithoutVat: false, timeBands: [] });
   const [savingCommission, setSavingCommission] = useState(false);
   const [addServiceFor, setAddServiceFor] = useState(null);
   const [serviceSearch, setServiceSearch] = useState('');
@@ -158,6 +159,15 @@ export default function Commissions() {
   const [payoutPreview, setPayoutPreview] = useState(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [savingPayout, setSavingPayout] = useState(false);
+
+  useEffect(() => {
+    if (commissionEditor?.scope !== 'service' || area !== 'doctor') return;
+    let cancelled = false;
+    api.get('/commissions/doctors', { params: { clinic: 'all' } })
+      .then((r) => { if (!cancelled) setLegacyDoctors(r.data || []); })
+      .catch(() => { if (!cancelled) toast.error('No se pudieron cargar los doctores de la condición de ausencia'); });
+    return () => { cancelled = true; };
+  }, [commissionEditor?.scope, area]);
   const summaryRequest = useRef(null);
   useEffect(() => () => summaryRequest.current?.abort(), []);
   useEffect(() => {
@@ -364,6 +374,7 @@ export default function Commissions() {
       amountType: fixedPatient ? 'fixed' : !current?.mixed && current?.amountType ? current.amountType : 'fixed',
       value: fixedPatient && current?.amountType === 'percent' ? '' : !current?.mixed && current?.value != null ? String(current.value) : '',
       firstTimeOnly: !!current?.firstTimeOnly,
+      legacyAbsentDoctor: !current?.mixed ? current?.legacyAbsentDoctor || '' : '',
       minStartTime: !current?.mixed ? current?.minStartTime || '' : '',
       percentWithoutVat: !current?.mixed && !!current?.percentWithoutVat,
       timeBands: fixedPatient && current?.amountType === 'percent' ? [] : !current?.mixed
@@ -424,7 +435,7 @@ export default function Commissions() {
         // Solo tiene sentido si algún valor es porcentaje; con montos fijos se guarda apagado.
         percentWithoutVat: usaPorcentaje(commissionForm, timeBands) && commissionForm.percentWithoutVat,
         ...(commissionEditor.scope !== 'referral' ? { minStartTime: commissionForm.minStartTime || '' } : {}),
-        ...(commissionEditor.scope === 'service' ? { firstTimeOnly: commissionForm.firstTimeOnly } : {}),
+        ...(commissionEditor.scope === 'service' ? { firstTimeOnly: commissionForm.firstTimeOnly, legacyAbsentDoctor: commissionForm.legacyAbsentDoctor || null } : {}),
       });
       toast.success('Comisión guardada');
       setCommissionEditor(null);
@@ -1581,6 +1592,25 @@ export default function Commissions() {
                   <span className="block text-xs text-slate-500 mt-0.5">
                     Si el paciente vuelve a hacérselo (con cualquier profesional o en cualquier sucursal), el {T.persona} ya no gana comisión por esa cita.
                   </span>
+                </span>
+              </label>
+            )}
+
+            {commissionEditor.scope === 'service' && area === 'doctor' && (
+              <label className="block rounded-xl border border-slate-200 p-3 text-sm text-slate-700">
+                <span className="font-medium">En citas antiguas, solo contar si este doctor no participa</span>
+                <select
+                  value={commissionForm.legacyAbsentDoctor}
+                  onChange={(e) => setCommissionForm({ ...commissionForm, legacyAbsentDoctor: e.target.value })}
+                  className="mt-2 block w-full rounded-xl border border-slate-200 px-3 py-2"
+                >
+                  <option value="">Sin condición de ausencia</option>
+                  {legacyDoctors.filter((doctor) => String(doctor._id) !== String(commissionEditor.doctor.doctorId)).map((doctor) => (
+                    <option key={doctor._id} value={doctor._id}>{doctor.name}</option>
+                  ))}
+                </select>
+                <span className="mt-2 block text-xs text-slate-500">
+                  Aplica a citas sin asignación de doctor por servicio. Si cada servicio ya tiene su doctor asignado, se respeta esa asignación.
                 </span>
               </label>
             )}
