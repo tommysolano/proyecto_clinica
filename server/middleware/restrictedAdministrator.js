@@ -12,6 +12,12 @@ function restrictedAdministratorApi(url, method = 'GET') {
   if (path === '/api/reports/sales-by-item.xlsx') return true;
   if (/^\/api\/journal-entries\/(ledger|trial-balance)(\.xlsx)?$/.test(path) || path === '/api/dashboard/accounting') return true;
   if (['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase())) return false;
+  // El administrador puede completar el inventario físico. Esta excepción no
+  // habilita movimientos manuales, traslados ni mantenimiento de bodegas.
+  const verb = method.toUpperCase();
+  if ((verb === 'POST' && path === '/api/inventory-advanced/counts')
+    || (['PUT', 'DELETE'].includes(verb) && /^\/api\/inventory-advanced\/counts\/[^/]+$/.test(path))
+    || (verb === 'POST' && /^\/api\/inventory-advanced\/counts\/[^/]+\/(refresh|sheet|confirm)$/.test(path))) return false;
   if (['/api/products', '/api/inventory', '/api/inventory-advanced'].some(under)) return true;
   if (/^\/api\/transfer-requests\/[^/]+\/(approve|dispatch)$/.test(path)) return true;
   if (/^\/api\/invoices\/[^/]+\/anular$/.test(path) || /^\/api\/sales\/[^/]+\/cancel$/.test(path)) return true;

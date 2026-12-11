@@ -106,7 +106,7 @@ const { DOCTOR_LIKE_ROLES: DOCTOR_LIKE } = require('../constants/roles');
 function can(role, cap, { isSuperAdmin = false } = {}) {
   if (isSuperAdmin) return true;
   if (role === 'administrador') {
-    return !['inventory.modify', 'count.start', 'count.edit', 'count.confirm', 'warehouse.manage',
+    return !['inventory.modify', 'warehouse.manage',
       'invoices.cancel', 'accounting.reports'].includes(cap);
   }
   if (role === 'asistente_contable' && ['cashflow.view', 'cashflow.manage'].includes(cap)) return false;
