@@ -953,10 +953,78 @@ async function postPurchaseJournal(inv, req, session, sourceAction = 'POST') {
 }
 
 /**
- * Procesa la entrada de inventario para cada ítem de la factura que apunte a un
- * producto físico: actualiza stock, recalcula costo promedio ponderado y registra
- * un InventoryMovement de tipo entrada. Idempotente por (sourceModel, sourceRef).
+ * Corrige las entradas de una compra sin borrar las capas consumidas ni sus
+ * movimientos. Cada diferencia queda como ajuste firmado en el mismo kardex.
  */
+async function reconcileInventoryEntries(inv, req, session) {
+  const InventoryLayer = require('../models/InventoryLayer');
+  const id = (v) => String(v?._id || v || '');
+  const key = (v) => JSON.stringify([id(v.product), id(v.warehouse), id(v.costCenter),
+    v.lot || '', v.expiryDate ? new Date(v.expiryDate).toISOString() : '',
+    kardex.round4(v.unitCost), new Date(v.date).toISOString()]);
+  const groups = new Map();
+  const group = (data) => {
+    const k = key(data);
+    if (!groups.has(k)) groups.set(k, { data, layers: [], desired: 0 });
+    return groups.get(k);
+  };
+  const layers = await InventoryLayer.find({ clinic: req.clinicId,
+    sourceModel: 'PurchaseInvoice', sourceRef: inv._id }).session(session);
+  for (const layer of layers) group(layer.toObject()).layers.push(layer);
+  for (const it of inv.items || []) {
+    if (!it.product || !(Number(it.quantity) > 0)) continue;
+    const prod = await Product.findOne({ _id: it.product,
+      clinic: require('../utils/catalogoEmpresa').filtroCatalogo(req.clinicId) }).session(session);
+    if (!prod || prod.unlimited || prod.category === 'servicio') continue;
+    if (!it.warehouse) throw Object.assign(new Error(`Selecciona la bodega de destino para "${prod.name}".`), { status: 400 });
+    const data = { product: prod._id, warehouse: it.warehouse,
+      costCenter: it.costCenter || inv.costCenter || null, lot: it.lot || '',
+      expiryDate: it.expiryDate || null, unitCost: Number(it.unitPrice) || 0, date: inv.fechaEmision };
+    const g = group(data);
+    g.desired = kardex.round4(g.desired + Number(it.quantity));
+    if (data.unitCost > 0) await Product.updateOne({ _id: prod._id },
+      { $set: { purchasePrice: data.unitCost } }, { session });
+  }
+  for (const { data, layers: receipts, desired } of groups.values()) {
+    const initial = receipts.reduce((sum, l) => sum + l.qtyInitial, 0);
+    const delta = kardex.round4(desired - initial);
+    if (Math.abs(delta) < 0.00001) continue;
+    if (delta > 0) {
+      await kardex.receiveStock({ ...data, clinicId: req.clinicId, quantity: delta,
+        sourceModel: 'PurchaseInvoice', sourceRef: inv._id, userId: req.user._id }, session);
+    } else {
+      // Conservar los IDs permite anular posteriormente una venta/traslado contra
+      // sus capas originales. Se corrige solo la entrada, nunca sus consumos.
+      // Si la cantidad corregida ya se consumió, el faltante queda explícito.
+      let remove = -delta;
+      receipts.sort((a, b) => b.qtyRemaining - a.qtyRemaining);
+      for (const layer of receipts) {
+        const qty = Math.min(remove, layer.qtyInitial);
+        if (qty <= 0) continue;
+        layer.qtyInitial = kardex.round4(layer.qtyInitial - qty);
+        layer.qtyRemaining = kardex.round4(layer.qtyRemaining - qty);
+        layer.exhausted = layer.qtyRemaining <= 0;
+        await layer.save({ session });
+        remove = kardex.round4(remove - qty);
+        if (remove <= 0.00001) break;
+      }
+    }
+    await syncProductStock(data.product, session);
+    const balance = await kardex.currentStock({ clinicId: req.clinicId,
+      product: data.product, warehouse: data.warehouse }, session);
+    // El movimiento original y cada corrección permanecen en el kardex.
+    await InventoryMovement.create([{ clinic: req.clinicId, product: data.product,
+      warehouse: data.warehouse, costCenter: data.costCenter, lot: data.lot,
+      expiryDate: data.expiryDate, type: 'ajuste', quantity: delta,
+      unitCost: data.unitCost, totalCost: kardex.round2(delta * data.unitCost),
+      balanceAfter: balance.qty, movementDate: data.date, dateSource: 'DOCUMENTO',
+      reason: `Corrección de compra ${inv.serie || ''}`.trim(), reference: inv.serie || '',
+      sourceModel: 'PurchaseInvoice', sourceRef: inv._id, journalEntry: inv.journalEntry,
+      createdBy: req.user._id }], { session });
+  }
+}
+
+/** Registra las entradas de inventario al contabilizar inicialmente la compra. */
 async function postInventoryEntries(inv, req, session) {
   // Evita duplicar entradas si ya fueron registradas (p.ej. en una edición)
   await InventoryMovement.deleteMany({
@@ -1134,7 +1202,6 @@ exports.update = async (req, res) => {
         if (await guardSriTotals(inv, req, session)) inv.sriMismatchAccepted = true;
         const avisosCC = await applyCostCenterPolicy(inv, req, session);
         const inventoryChanged = previousInventory !== inventorySignature(inv);
-        if (inventoryChanged) await revertInventoryEntries(inv, req, session);
         await auditarDiferencias(avisosCC, {
           clinicId: req.clinicId, req, entity: 'purchase-invoices', entityId: inv._id, session,
         });
@@ -1142,7 +1209,7 @@ exports.update = async (req, res) => {
         aplicarAbonado(inv, abonado);
         await inv.save({ session });
         await postPurchaseJournal(inv, req, session, `UPDATE:${Date.now()}`);
-        if (inventoryChanged) await postInventoryEntries(inv, req, session);
+        if (inventoryChanged) await reconcileInventoryEntries(inv, req, session);
         else await InventoryMovement.updateMany({ clinic: req.clinicId,
           sourceModel: 'PurchaseInvoice', sourceRef: inv._id },
         { $set: { journalEntry: inv.journalEntry, reference: inv.serie || '' } }, { session });

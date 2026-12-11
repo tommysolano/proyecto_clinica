@@ -227,7 +227,7 @@ export default function PurchaseInvoices() {
       setPendingTotal(r.data?.total ?? 0);
     } catch { /* sin bloquear la vista */ }
   };
-  // Catálogo de productos físicos (con su categoría contable poblada para mostrar la cuenta).
+  // Los históricos resuelven nombre/categoría al editar; el selector solo ofrece habilitados.
   const loadProducts = () =>
     api.get('/products', { params: { includeDisabled: 'true' } })
       .then((r) => setProducts((r.data?.items || r.data || []).filter((p) => !p.unlimited && p.category !== 'servicio')))
@@ -1337,7 +1337,7 @@ export default function PurchaseInvoices() {
                             <div className="flex items-center gap-1.5">
                               {/* menuMinWidth generoso: la celda es estrecha y el panel heredaba
                                   su ancho, así que los nombres largos salían cortados. */}
-                              <div className="flex-1 min-w-0"><SearchableSelect options={products} value={it.product} onChange={(v) => onPickProduct(it._uid, v)} getLabel={(p) => p.name} getSearchText={(p) => `${p.name} ${p.code || ''}`} renderOption={(p) => (<span className="block">{p.name}{p.code ? <span className="block text-[11px] text-slate-400 font-mono">{p.code}</span> : null}</span>)} placeholder="Selecciona producto…" searchPlaceholder="Buscar producto…" allowClear size="sm" menuMinWidth={460} wrapOptions /></div>
+                              <div className="flex-1 min-w-0"><SearchableSelect options={products.filter((p) => p.active !== false && !p.disabled)} fallbackLabel={prod?.name || it.description} value={it.product} onChange={(v) => onPickProduct(it._uid, v)} getLabel={(p) => p.name} getSearchText={(p) => `${p.name} ${p.code || ''}`} renderOption={(p) => (<span className="block">{p.name}{p.code ? <span className="block text-[11px] text-slate-400 font-mono">{p.code}</span> : null}</span>)} placeholder="Selecciona producto…" searchPlaceholder="Buscar producto…" allowClear size="sm" menuMinWidth={460} wrapOptions /></div>
                               <button type="button" onClick={() => setNewProductItemUid(it._uid)} title="Crear producto nuevo" className="shrink-0 p-1.5 rounded-lg border border-emerald-200 text-emerald-700 hover:bg-emerald-50 bg-white"><HiOutlinePlus className="w-4 h-4" /></button>
                             </div>
                             {missing && <div className="text-[11px] text-rose-600 flex items-center gap-1 mt-1"><HiOutlineExclamationTriangle className="w-3.5 h-3.5" /> {cat ? 'La categoría del producto no tiene cuenta de inventario' : 'El producto no tiene categoría contable'}</div>}

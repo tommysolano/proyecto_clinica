@@ -35,7 +35,7 @@ export default function ProfessionalProductSales({ data, canSeeSales, onPage, on
   const summary = data.summary;
   return <div className="space-y-4" aria-busy={loading}>
     <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-      {[["Unidades compradas de recetas", summary.quantity], ['Importe de productos comprados', money(summary.total)], ['Pacientes compradores', summary.patients], ['Profesionales con compras', summary.doctors]].map(([title, value]) => <div className={box} key={title}><p className="text-xs text-slate-500">{title}</p><p className="text-2xl font-semibold text-slate-800">{value}</p></div>)}
+      {[["Unidades compradas de recetas", summary.quantity], ['Importe de productos comprados', money(summary.total)], ['Compradores totales del período', summary.patients], ['Profesionales con compras', summary.doctors]].map(([title, value]) => <div className={box} key={title}><p className="text-xs text-slate-500">{title}</p><p className="text-2xl font-semibold text-slate-800">{value}</p>{title === 'Compradores totales del período' && <p className="text-xs text-slate-500 mt-1">Incluye pacientes atendidos antes del período.</p>}</div>)}
     </div>
     <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
       <div className={box}><p className="text-xs text-slate-500">Sueros aplicados de recetas</p><p className="text-2xl font-semibold text-slate-800">{data.serums.count}</p></div>
@@ -60,10 +60,36 @@ export default function ProfessionalProductSales({ data, canSeeSales, onPage, on
         <ResponsiveContainer width="100%" height={300}><LineChart data={trend} margin={{ left: 5, right: 20, bottom: 15 }}><CartesianGrid strokeDasharray="3 3" /><XAxis dataKey="name" tickFormatter={(v) => v.slice(5)} tick={{ fontSize: 11 }} /><YAxis allowDecimals={measure === 'total'} /><Tooltip formatter={(v) => [measure === 'total' ? money(v) : v, label]} /><Line type="monotone" dataKey={measure} stroke="#059669" strokeWidth={2} dot={{ r: 3 }} /></LineChart></ResponsiveContainer>
       </div></div>
     </div>}
-    <div className={`${box} overflow-x-auto`}><h2 className="font-semibold text-slate-800 mb-2">Ranking por profesional</h2><table className="w-full text-sm"><thead className="text-xs text-slate-500"><tr><th className="p-3 text-left">Profesional</th><th className="p-3 text-right">Unidades compradas</th><th className="p-3 text-right">Importe vendido</th><th className="p-3 text-right">Ventas</th><th className="p-3 text-right">Pacientes compradores</th><th className="p-3 text-right">Pacientes atendidos</th><th className="p-3 text-right">Atendidos que compraron</th><th className="p-3 text-right">Sueros aplicados</th><th className="p-3 text-right">Pacientes con suero aplicado</th><th className="p-3 text-right">Servicios realizados</th></tr></thead><tbody>
-      {!ranking.length && <tr><td colSpan={10} className="p-6 text-center text-slate-400">No hay atenciones, compras ni sueros aplicados para estos filtros.</td></tr>}
-      {ranking.map((r, i) => <tr key={r.id}><td className={cell}>{i + 1}. {r.name}</td><td className={`${cell} text-right font-semibold`}>{r.quantity}</td><td className={`${cell} text-right`}>{money(r.total)}</td><td className={`${cell} text-right`}>{r.invoices}</td><td className={`${cell} text-right`}>{r.patients}</td><td className={`${cell} text-right`}>{r.attendedPatients}</td><td className={`${cell} text-right`}>{r.attendedBuyers}</td><td className={`${cell} text-right`}>{r.serumApplications}</td><td className={`${cell} text-right`}>{r.serumPatients}</td><td className={`${cell} text-right`}>{r.performedServices}</td></tr>)}
-    </tbody></table><p className="text-xs text-slate-500 mt-3">Pacientes atendidos: personas únicas con atención completada en las fechas y sucursales consultadas, aunque no hayan comprado. Atendidos que compraron: de ese grupo, quienes compraron productos de recetas del profesional en el mismo período. Una compra puede ser parcial. Los compradores totales también incluyen pacientes atendidos antes del período. El filtro de producto afecta las compras y los sueros aplicados, y conserva la base de pacientes atendidos.</p></div>
+    <div className={`${box} overflow-x-auto`}>
+      <h2 className="font-semibold text-slate-800 mb-2">Ranking por profesional</h2>
+      <table className="w-full text-sm">
+        <thead className="text-xs text-slate-500"><tr>
+          <th className="p-3 text-left">Profesional</th>
+          <th className="p-3 text-right">Pacientes atendidos</th>
+          <th className="p-3 text-right">De ellos, compraron</th>
+          <th className="p-3 text-right">Unidades compradas</th>
+          <th className="p-3 text-right">Importe vendido</th>
+          <th className="p-3 text-right">Ventas</th>
+          <th className="p-3 text-right">Sueros aplicados</th>
+          <th className="p-3 text-right">Servicios realizados</th>
+        </tr></thead>
+        <tbody>
+          {!ranking.length && <tr><td colSpan={8} className="p-6 text-center text-slate-400">No hay atenciones, compras ni sueros aplicados para estos filtros.</td></tr>}
+          {ranking.map((r, i) => <tr key={r.id}>
+            <td className={cell}>{i + 1}. {r.name}</td>
+            <td className={`${cell} text-right font-semibold`}>{r.attendedPatients}</td>
+            <td className={`${cell} text-right`}>{r.attendedBuyers}</td>
+            <td className={`${cell} text-right`}>{r.quantity}</td>
+            <td className={`${cell} text-right`}>{money(r.total)}</td>
+            <td className={`${cell} text-right`}>{r.invoices}</td>
+            <td className={`${cell} text-right`}>{r.serumApplications}</td>
+            <td className={`${cell} text-right`}>{r.performedServices}</td>
+          </tr>)}
+        </tbody>
+      </table>
+      <p className="text-xs text-slate-500 mt-3">“De ellos, compraron” cuenta a los pacientes atendidos que compraron productos de sus recetas en el mismo período, aunque sea parcialmente. “Sueros aplicados” cuenta dosis, no personas. Un paciente puede recibir varios servicios.</p>
+      <p className="text-xs text-slate-500 mt-1">Las unidades, importes y ventas incluyen todas las compras del período, también las de pacientes atendidos antes. El filtro de producto afecta compras y sueros, y conserva la base de pacientes atendidos.</p>
+    </div>
     {data.byProduct.length > 0 && <details className={box}><summary className="cursor-pointer font-semibold text-slate-800">Productos comprados ({data.byProduct.length})</summary><div className="overflow-x-auto mt-3"><table className="w-full text-sm"><thead className="text-slate-500 text-xs"><tr><th className="p-3 text-left">Producto</th><th className="p-3 text-right">Unidades compradas</th><th className="p-3 text-right">Importe vendido</th></tr></thead><tbody>{data.byProduct.map((r) => <tr key={r.id}><td className={cell}>{r.name}</td><td className={`${cell} text-right`}>{r.quantity}</td><td className={`${cell} text-right`}>{money(r.total)}</td></tr>)}</tbody></table></div></details>}
     <div className={`${box} overflow-x-auto`}><h2 className="font-semibold text-slate-800 mb-2">Compras de recetas · detalle</h2>
     <div className="flex flex-wrap items-end gap-3 mb-3">

@@ -33,17 +33,54 @@ async function setup() {
   return { clinicId, userId, warehouse, product, patient, run, buy, sell };
 }
 
-test('editar notas de una compra consumida conserva las siete unidades; cambiar su inventario o anularla se rechaza sin efectos parciales', async () => {
+test('editar una compra consumida ajusta solo la diferencia, conserva consumos y permite anular la venta después', async () => {
   const s = await setup(); const invoice = ok(await s.buy()); ok(await s.sell(3));
   const extra = { params: { id: String(invoice._id) } };
   ok(await s.run(purchase.update, { notes: 'Corrección sin movimiento físico' }, extra));
   assert.equal((await Product.findById(s.product._id)).stock, 7);
   assert.equal(await InventoryLayer.countDocuments({ sourceRef: invoice._id }), 1);
-  const changed = await s.run(purchase.update, { items: invoice.items.map((i) => ({ ...i.toObject(), quantity: 12 })) }, extra);
-  assert.equal(changed.statusCode, 409, JSON.stringify(changed.payload));
-  assert.equal((await Product.findById(s.product._id)).stock, 7);
+  const items = invoice.items.map((i) => ({ ...i.toObject(), quantity: 12 }));
+  ok(await s.run(purchase.update, { items }, extra));
+  assert.equal((await Product.findById(s.product._id)).stock, 9);
+  const movementCount = await InventoryMovement.countDocuments({ sourceRef: invoice._id });
+  ok(await s.run(purchase.update, { items }, extra));
+  assert.equal((await Product.findById(s.product._id)).stock, 9);
+  assert.equal(await InventoryMovement.countDocuments({ sourceRef: invoice._id }), movementCount);
   const cancel = await s.run(purchase.void, {}, extra);
   assert.equal(cancel.statusCode, 409);
+  const sale = await require('../models/Sale').findOne({ clinic: s.clinicId });
+  ok(await s.run(sales.cancelSale, {}, { params: { id: String(sale._id) } }));
+  assert.equal((await Product.findById(s.product._id)).stock, 12);
+  assert.ok((await H.assertLedgerBalanced(s.clinicId)).balanced);
+});
+
+test('corregir costo y cantidad por debajo del consumo conserva el faltante, el valor y la reversibilidad', async () => {
+  const s = await setup(); const invoice = ok(await s.buy()); const sale = ok(await s.sell(3));
+  const extra = { params: { id: String(invoice._id) } };
+  const items = invoice.items.map((i) => ({ ...i.toObject(), quantity: 2, unitPrice: 5 }));
+  ok(await s.run(purchase.update, { items }, extra));
+  let stock = await kardex.currentStock({ clinicId: s.clinicId, product: s.product._id, warehouse: s.warehouse._id });
+  assert.equal(stock.qty, -1);
+  assert.equal(stock.value, 4); // compra corregida 10 menos costo histórico vendido 6
+  ok(await s.run(purchase.update, { items }, extra));
+  assert.equal((await Product.findById(s.product._id)).stock, -1);
+  ok(await s.run(sales.cancelSale, {}, { params: { id: String(sale._id) } }));
+  stock = await kardex.currentStock({ clinicId: s.clinicId, product: s.product._id, warehouse: s.warehouse._id });
+  assert.equal(stock.qty, 2); assert.equal(stock.value, 10);
+  assert.ok((await H.assertLedgerBalanced(s.clinicId)).balanced);
+});
+
+test('corregir una compra trasladada no repone lo que ya está en la otra bodega', async () => {
+  const s = await setup(); const invoice = ok(await s.buy());
+  const other = await require('../models/Warehouse').create({ clinic: s.clinicId, code: 'OTRA', name: 'Otra' });
+  ok(await s.run(require('../controllers/inventoryAdvancedController').transferStock, {
+    product: s.product._id, fromWarehouse: s.warehouse._id, toWarehouse: other._id, quantity: 4,
+  }));
+  ok(await s.run(purchase.update, { items: invoice.items.map((i) => ({ ...i.toObject(), quantity: 12 })) },
+    { params: { id: String(invoice._id) } }));
+  assert.equal((await kardex.currentStock({ clinicId: s.clinicId, product: s.product._id, warehouse: s.warehouse._id })).qty, 8);
+  assert.equal((await kardex.currentStock({ clinicId: s.clinicId, product: s.product._id, warehouse: other._id })).qty, 4);
+  assert.equal((await Product.findById(s.product._id)).stock, 12);
   assert.ok((await H.assertLedgerBalanced(s.clinicId)).balanced);
 });
 

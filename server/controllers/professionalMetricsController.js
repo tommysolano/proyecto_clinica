@@ -30,11 +30,12 @@ exports.excel = async (req, res) => {
     notes: ['Ventas completadas del período. Se excluyen servicios, anulaciones y compras sin prescriptor identificable.', 'Se usa la receta vinculada; para compras antiguas sin enlace, se exige un único prescriptor del producto en los 60 días anteriores.', `${p.summary.unattributedUnits} unidades sin atribuir; de ellas ${p.summary.ambiguousUnits} con prescriptores ambiguos.`] });
     const rankingColumns = [{ header: 'Nombre', key: 'name', width: 45 }, { header: 'Unidades compradas', key: 'quantity', number: true }, { header: 'Importe vendido', key: 'total', money: true }, { header: 'Ventas', key: 'invoices', number: true }, { header: 'Pacientes', key: 'patients', number: true }];
     XL.addSheet(wb, { title: 'Ranking productos por doctor', meta: productMeta, autoTotals: false,
-      columns: [...rankingColumns.map((c) => c.key === 'patients' ? { ...c, header: 'Pacientes compradores' } : c),
-        { header: 'Pacientes atendidos', key: 'attendedPatients', number: true }, { header: 'Atendidos que compraron', key: 'attendedBuyers', number: true },
-        { header: 'Sueros aplicados', key: 'serumApplications', number: true }, { header: 'Pacientes con suero aplicado', key: 'serumPatients', number: true },
+      columns: [rankingColumns[0],
+        { header: 'Pacientes atendidos', key: 'attendedPatients', number: true }, { header: 'De ellos, compraron', key: 'attendedBuyers', number: true },
+        ...rankingColumns.filter((c) => !['name', 'patients'].includes(c.key)),
+        { header: 'Sueros aplicados', key: 'serumApplications', number: true },
         { header: 'Servicios realizados', key: 'performedServices', number: true }], rows: p.byDoctor,
-      notes: ['Pacientes únicos con atención completada en las fechas y sucursales consultadas. El filtro de producto afecta compras y sueros aplicados, y conserva la base de pacientes atendidos.', 'Atendidos que compraron: pacientes de ese grupo con compras de recetas del profesional en el mismo período; incluye compras parciales. Los compradores totales pueden incluir atenciones anteriores.'] });
+      notes: ['Pacientes atendidos: personas únicas con atención completada en las fechas y sucursales consultadas. De ellos, compraron: pacientes de ese grupo con compras de recetas del profesional en el mismo período; incluye compras parciales.', 'Sueros aplicados: dosis, no personas. Un paciente puede recibir varios servicios. Las unidades, importes y ventas incluyen todas las compras del período, también las de pacientes atendidos antes.', 'El filtro de producto afecta compras y sueros aplicados, y conserva la base de pacientes atendidos.'] });
     XL.addSheet(wb, { title: 'Resumen por producto', meta: productMeta, autoTotals: false, columns: rankingColumns, rows: p.byProduct });
     XL.addSheet(wb, { title: 'Compras por día', meta: productMeta, autoTotals: false, columns: rankingColumns, rows: p.trend });
     XL.addSheet(wb, { title: 'Sueros aplicados', meta, autoTotals: false, columns: [
