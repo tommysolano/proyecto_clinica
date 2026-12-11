@@ -3348,7 +3348,9 @@ exports.postCommissions = async (req, res) => {
 
     const { rules, detail } = await computeCommissions(req.clinicId, startDate, endDate);
     if (!rules.length) return res.status(400).json({ message: 'No hay reglas de comisión activas' });
-    const oldPatientRules = rules.filter((r) => r.managedFromDoctorCommissions && r.doctorCommissionScope === 'patient' && r.amountType === 'percent');
+    const oldPatientRules = rules.filter((r) => r.managedFromDoctorCommissions && r.doctorCommissionScope === 'patient' && r.amountType === 'percent'
+      && !rules.some((s) => s.managedFromDoctorCommissions && (s.doctorCommissionScope || 'service') === 'service'
+        && s.appointmentService && idDe(s.doctorServiceDoctor) === idDe(r.doctorServiceDoctor)));
     if (oldPatientRules.length) {
       const professionals = await User.find({ _id: { $in: oldPatientRules.map((r) => r.doctorServiceDoctor) } }).select('name clinics').lean();
       if (professionals.some((u) => !esRosiEcheverria(u) && !(u.clinics || []).some((c) => c.role === NURSE_ROLE))) {
@@ -3515,7 +3517,9 @@ exports.createPayouts = async (req, res) => {
       start, end, clinic: porSucursal ? String(clinic) : 'all', doctor: doctors.join(','), area: areaDe(req.body?.area),
     });
     const globalPercentages = calc.reglas.filter((r) => r.doctorCommissionScope === 'patient' && r.amountType === 'percent'
-      && !esRosiEcheverria(calc.doctores.get(String(r.doctorServiceDoctor))) && calc.area === AREA_DOCTOR);
+      && !esRosiEcheverria(calc.doctores.get(String(r.doctorServiceDoctor))) && calc.area === AREA_DOCTOR
+      && !calc.reglas.some((s) => (s.doctorCommissionScope || 'service') === 'service' && s.appointmentService
+        && idDe(s.doctorServiceDoctor) === idDe(r.doctorServiceDoctor)));
     if (globalPercentages.length) return res.status(409).json({
       message: 'Configura los servicios de la antigua comisión porcentual y reemplaza o elimina la base porcentual antes de pagar.',
       code: 'COMMISSION_SERVICE_CONFIGURATION_REQUIRED',

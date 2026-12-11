@@ -206,6 +206,20 @@ test('performed services with missing historical prices retain their counts and 
   assert.equal(service.commission.earned, 0, 'missing prices are not invented');
 });
 
+test('configured service rates can be paid while an ignored old percentage base remains stored', async () => {
+  const s = await setup();
+  await s.rule(s.a, 'patient', { amountType: 'percent', percent: 10 });
+  await s.rule(s.a, 'service', { amount: 7 });
+  await s.appointment();
+  const calc = await ctrl._calcularComisionesDoctores(s.clinic._id, s.params);
+  assert.equal(calc.lineas.length, 1);
+  assert.equal(calc.lineas[0].kind, 'servicio');
+  assert.equal(calc.lineas[0].amount, 7);
+  const payout = ok(await H.runController(ctrl.createPayouts, H.mockReq(s.clinic._id, s.a._id,
+    { start: s.params.start, end: s.params.end, doctors: [id(s.a)], clinic: 'all' })));
+  assert.equal(payout.created[0].amount, 7);
+});
+
 test('confirmed legacy inventory prices preserve their provenance when later inventory prices change', async () => {
   const s = await setup();
   const verifiedAt = new Date('2026-06-20T12:00:00Z');
