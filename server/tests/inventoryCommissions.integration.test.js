@@ -144,6 +144,86 @@ test('historical fallback preserves explicit assignments and never guesses betwe
   assert.deepEqual(servicesForDoctor({ ...appt, turns: [{ kind: 'doctor', user: 'A', status: 'omitido' }] }, 'A', services, { catalog }), []);
 });
 
+test('historical multi-doctor visits pay each doctor only their configured services; explicit assignments still win', async () => {
+  const s = await setup();
+  const other = await Service.create({ clinic: s.clinic._id, product: s.product._id, name: 'Other procedure', slug: 'other procedure' });
+  await s.rule(s.a, 'service', { amount: 4 });
+  await s.rule(s.b, 'service', { appointmentService: other._id, amount: 6 });
+  await s.rule(s.a, 'service', { appointmentService: s.nursing._id, amount: 999 });
+  const legacy = await s.appointment({ serviceAttendants: [], additionalServices: [
+    { serviceItem: other._id, name: other.name }, { serviceItem: s.nursing._id, name: s.nursing.name },
+  ] });
+  let calc = await ctrl._calcularComisionesDoctores(s.clinic._id, s.params);
+  assert.deepEqual(calc.lineas.map((l) => [l.doctorId, l.serviceName, l.amount]).sort(), [
+    [id(s.a), s.service.name, 4], [id(s.b), other.name, 6],
+  ].sort());
+  const summary = ok(await H.runController(ctrl.doctorSummary, H.mockReq(s.clinic._id, s.a._id, {}, { query: s.params })));
+  for (const did of [id(s.a), id(s.b)]) {
+    assert.equal(summary.doctors.find((d) => d.doctorId === did).services.filter((v) => v.count > 0).length, 1);
+  }
+  await s.rule(s.b, 'service', { amount: 3 });
+  calc = await ctrl._calcularComisionesDoctores(s.clinic._id, s.params);
+  assert.equal(calc.lineas.filter((l) => l.apptId === id(legacy)).length, 3, 'a shared configured service pays both doctors independently');
+  const explicit = await s.appointment({ serviceAttendants: [{ serviceItem: s.service._id, kind: 'doctor', doctors: [s.a._id] }] });
+  calc = await ctrl._calcularComisionesDoctores(s.clinic._id, s.params);
+  assert.deepEqual(calc.lineas.filter((l) => l.apptId === id(explicit)).map((l) => l.doctorId), [id(s.a)]);
+});
+
+test('summary uses the effective rule for historical catalog aliases and keeps equal-name service ids separate', async () => {
+  const s = await setup();
+  const companyA = new H.mongoose.Types.ObjectId();
+  const companyB = new H.mongoose.Types.ObjectId();
+  await Service.updateOne({ _id: s.service._id }, { company: companyA });
+  const duplicate = await Service.create({ clinic: s.clinic._id, company: companyB,
+    product: s.product._id, name: s.service.name.toUpperCase(), slug: s.service.slug });
+  await s.rule(s.a, 'service', { amount: 4 });
+  await s.appointment({ serviceAttendants: [], turns: [{ kind: 'doctor', user: s.a._id, status: 'completado' }] });
+  await s.appointment({ serviceItem: duplicate._id, serviceName: duplicate.name,
+    serviceAttendants: [], turns: [{ kind: 'doctor', user: s.a._id, status: 'completado' }] });
+  let summary = ok(await H.runController(ctrl.doctorSummary, H.mockReq(s.clinic._id, s.a._id, {}, { query: s.params })));
+  let doctor = summary.doctors.find((d) => d.doctorId === id(s.a));
+  assert.equal(doctor.services.find((v) => v.serviceId === id(s.service)).count, 2, 'name fallback matches the same effective rule as the calculator');
+  assert.equal(doctor.commissionTotal, 8);
+  await s.rule(s.a, 'service', { appointmentService: duplicate._id, amount: 9 });
+  summary = ok(await H.runController(ctrl.doctorSummary, H.mockReq(s.clinic._id, s.a._id, {}, { query: s.params })));
+  doctor = summary.doctors.find((d) => d.doctorId === id(s.a));
+  assert.equal(doctor.services.find((v) => v.serviceId === id(s.service)).count, 1);
+  assert.equal(doctor.services.find((v) => v.serviceId === id(duplicate)).count, 1);
+  assert.equal(doctor.services.find((v) => v.serviceId === id(s.service)).commission.earned, 4);
+  assert.equal(doctor.services.find((v) => v.serviceId === id(duplicate)).commission.earned, 9);
+});
+
+test('performed services with missing historical prices retain their counts and report pending calculation separately', async () => {
+  const s = await setup();
+  await s.rule(s.a, 'service', { amountType: 'percent', percent: 10 });
+  await Product.updateOne({ _id: s.product._id }, { commissionPriceHistory: [], updatedAt: new Date('2026-07-01') }, { timestamps: false });
+  for (let i = 0; i < 7; i++) await s.appointment();
+  const summary = ok(await H.runController(ctrl.doctorSummary, H.mockReq(s.clinic._id, s.a._id, {}, { query: s.params })));
+  const service = summary.doctors.find((d) => d.doctorId === id(s.a)).services.find((v) => v.serviceId === id(s.service));
+  assert.equal(service.count, 7);
+  assert.equal(service.commission.value, 10);
+  assert.equal(service.commission.pendingCount, 7);
+  assert.equal(service.commission.earned, 0, 'missing prices are not invented');
+});
+
+test('confirmed legacy inventory prices preserve their provenance when later inventory prices change', async () => {
+  const s = await setup();
+  const verifiedAt = new Date('2026-06-20T12:00:00Z');
+  await Product.updateOne({ _id: s.product._id }, { commissionPriceHistory: [{
+    validFrom: new Date('2026-06-01T05:00:00Z'), salePrice: 115, taxRate: 15,
+    taxCategory: 'IVA_15', priceIncludesVat: true,
+    source: 'user_confirmed_current_price_for_legacy_period', verifiedAt,
+  }] });
+  const product = await Product.findById(s.product._id);
+  product.salePrice = 172.5;
+  await product.save();
+  const saved = await Product.findById(s.product._id).lean();
+  assert.equal(saved.commissionPriceHistory[0].source, 'user_confirmed_current_price_for_legacy_period');
+  assert.equal(+saved.commissionPriceHistory[0].verifiedAt, +verifiedAt);
+  assert.equal(inventoryBase(saved, new Date('2026-06-10'), true).base, 100);
+  assert.equal(inventoryBase(saved, new Date(Date.now() + 1000), true).base, 150);
+});
+
 test('history preserves the price at service time after a 50% inventory increase and respects both VAT conventions', async () => {
   const s = await setup();
   await Product.findOneAndUpdate({ _id: s.product._id }, { salePrice: 172.5 });
@@ -219,7 +299,7 @@ test('spreadsheet bulk updates and document edits preserve the inventory price t
   assert.equal(inserted.commissionPriceHistory.length, 1);
 });
 
-test('unassigned services do not block payment and PDF includes only commissionable work', async () => {
+test('configured historical services are included in payment and PDF without assignment warnings', async () => {
   const s = await setup(); await s.rule(s.a, 'service', { amountType: 'percent', percent: 20, percentWithoutVat: true });
   await s.appointment();
   await s.appointment({ isCanje: true });
@@ -234,11 +314,11 @@ test('unassigned services do not block payment and PDF includes only commissiona
   } finally { puppeteer.launch = original; }
   const unassigned = await s.appointment({ serviceAttendants: [] });
   const calc = await ctrl._calcularComisionesDoctores(s.clinic._id, s.params);
-  assert.ok(!calc.lineas.some((l) => l.apptId === id(unassigned)), 'unassigned services must not generate commission lines');
+  assert.equal(calc.lineas.find((l) => l.apptId === id(unassigned))?.amount, 20, 'historical service belongs to the doctor who configured it');
   assert.ok(!calc.lineas.some((l) => l.pendingBase));
   const payout = ok(await H.runController(ctrl.createPayouts, H.mockReq(s.clinic._id, s.a._id,
     { start: s.params.start, end: s.params.end, doctors: [id(s.a)], clinic: 'all' })));
-  assert.equal(payout.created[0].amount, 20, 'assigned services remain payable');
+  assert.equal(payout.created[0].amount, 40, 'explicit and configured historical services remain payable');
 });
 
 test('paid commissions keep their saved base and amount after changes to prices or rates', async () => {

@@ -1813,7 +1813,9 @@ async function calcularComisionesDoctores(clinicIdSesion, params = {}) {
       let cubierta = false;
       const sinTarifa = [];
       const servicios = serviciosDeCita(appt, catalogo, { soloCobrables: true });
-      const propios = area === 'doctor' && !rosi ? servicesForDoctor(appt, doctorId, servicios, { catalog: catalogo }) : servicios;
+      const propios = area === 'doctor' && !rosi ? servicesForDoctor(appt, doctorId, servicios, {
+        catalog: catalogo, hasServiceRule: (svc) => !!reglaServicioParaCita(doctorId, clinicId, svc),
+      }) : servicios;
       const permitidos = area === 'doctor' && !rosi ? propios.filter((svc) => !servicioExcluido(svc, catalogo, doctorId)) : propios;
       for (const svc of permitidos) {
         const rule = reglaServicioParaCita(doctorId, clinicId, svc);
@@ -1962,7 +1964,7 @@ async function calcularComisionesDoctores(clinicIdSesion, params = {}) {
 
   return {
     area, query, estados, startDate, endDate, catalogo, doctoresFiltro,
-    appts, derivadas, doctores, reglas, reglasDe, reglaDeServicio,
+    appts, derivadas, doctores, reglas, reglasDe, reglaDeServicio, reglaServicioParaCita,
     lineas, ajustesPorDoctor, pagosPorDoctor,
   };
 }
@@ -2015,7 +2017,7 @@ exports.doctorSummary = async (req, res) => {
     if (page && !page.ids.length) return res.json({ doctors: [], totals: { total: 0, byStatus: {}, generated: 0, commissions: 0, paid: 0, pending: 0 },
       pagination: { page: page.page, limit: page.limit, total: page.total, pages: page.pages }, appointmentsTotals: [], totalsScope: 'page' });
     const calc = await calcularComisionesDoctores(req.clinicId, page ? { ...req.query, doctor: page.ids.join(',') } : req.query);
-    const { area, appts, derivadas, doctores, reglas, reglaDeServicio, lineas, ajustesPorDoctor, pagosPorDoctor, catalogo, estados, doctoresFiltro } = calc;
+    const { area, appts, derivadas, doctores, reglas, reglaServicioParaCita, lineas, ajustesPorDoctor, pagosPorDoctor, catalogo, estados, doctoresFiltro } = calc;
     const ESTADOS = ESTADOS_CITA;
 
     const byDoctor = new Map();
@@ -2080,11 +2082,17 @@ exports.doctorSummary = async (req, res) => {
 
         const allServices = serviciosDeCita(appt, catalogo);
         const ownServices = area === 'doctor' && !esRosiEcheverria(doc)
-          ? servicesForDoctor(appt, String(doc._id), allServices, { catalog: catalogo }) : allServices;
+          ? servicesForDoctor(appt, String(doc._id), allServices, {
+            catalog: catalogo, hasServiceRule: (svc) => !!reglaServicioParaCita(String(doc._id), clinicId, svc),
+          }) : allServices;
         for (const s of ownServices) {
-          let svc = fila.services.find((x) => x.key === s.key);
+          // Match the same rule as the calculator: old catalog ids can resolve
+          // to a configured service by name, and equal names can have distinct ids.
+          const matchedRule = reglaServicioParaCita(String(doc._id), clinicId, s);
+          const serviceId = matchedRule?.appointmentService ? String(matchedRule.appointmentService) : s.id;
+          let svc = fila.services.find((x) => serviceId ? x.serviceId === serviceId : !x.serviceId && x.key === s.key);
           if (!svc) {
-            svc = { name: s.name, key: s.key, serviceId: s.id, count: 0, byStatus: {}, clinicIds: new Set() };
+            svc = { name: catalogo.nombrePorId.get(serviceId) || s.name, key: s.key, serviceId, count: 0, byStatus: {}, clinicIds: new Set() };
             fila.services.push(svc);
           }
           if (!svc.serviceId && s.id) svc.serviceId = s.id;
@@ -2176,7 +2184,7 @@ exports.doctorSummary = async (req, res) => {
 
       const services = f.services.map((s) => {
         const clinicSet = new Set(s.clinicIds);
-        const configs = efectivas('service', clinicSet, (r) => !!reglaDeServicio([r], { id: s.serviceId, key: s.key }));
+        const configs = efectivas('service', clinicSet, (r) => String(r.appointmentService) === s.serviceId);
         const ruleIds = new Set(configs.map((r) => String(r._id)));
         const suyas = misLineas.filter((l) => l.kind === 'servicio' && ruleIds.has(l.ruleId));
         return {
@@ -2189,6 +2197,7 @@ exports.doctorSummary = async (req, res) => {
             ? resumenTarifa(configs, sumar(suyas), clinicSet.size, {
               repeated: suyas.filter((l) => l.repetida).length,
               beforeTime: suyas.filter((l) => l.antesDeHora).length,
+              pendingCount: suyas.filter((l) => l.pendingBase).length,
             })
             : null,
         };
@@ -2211,14 +2220,16 @@ exports.doctorSummary = async (req, res) => {
       );
       const referralServices = f.referralServices.map((s) => {
         const set = new Set(s.clinicIds.size ? s.clinicIds : f.referralClinicIds);
-        const configs = efectivas('referral', set, (r) => !!r.appointmentService && !!reglaDeServicio([r], { id: s.serviceId, key: s.key }));
+        const configs = efectivas('referral', set, (r) => String(r.appointmentService) === s.serviceId);
         return {
           name: s.name,
           serviceId: s.serviceId,
           realizadas: s.realizadas,
           clinicIds: [...set],
           commission: s.serviceId
-            ? resumenTarifa(configs, sumar(derivLineas.filter((l) => l.porServicio && configs.some((r) => String(r._id) === l.ruleId))), set.size)
+            ? resumenTarifa(configs, sumar(derivLineas.filter((l) => l.porServicio && configs.some((r) => String(r._id) === l.ruleId))), set.size, {
+              pendingCount: derivLineas.filter((l) => l.pendingBase && configs.some((r) => String(r._id) === l.ruleId)).length,
+            })
             : null,
         };
       });

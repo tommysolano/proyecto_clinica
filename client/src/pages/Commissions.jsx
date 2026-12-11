@@ -454,7 +454,9 @@ export default function Commissions() {
 
   const commissionLabel = (commission) => {
     if (!commission) return 'Definir comisión';
-    const ganado = `ganó ${money(commission.earned)}`;
+    const pendiente = commission.pendingCount > 0 ? `${commission.pendingCount} pendiente(s) de cálculo` : '';
+    const ganado = pendiente && !commission.earned ? pendiente
+      : `ganó ${money(commission.earned)}${pendiente ? ` · ${pendiente}` : ''}`;
     if (commission.mixed) return `Valores distintos · ${ganado}`;
     const label = commission.amountType === 'percent'
       ? `${Number(commission.value).toFixed(2)}%`

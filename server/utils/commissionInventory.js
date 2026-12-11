@@ -14,7 +14,7 @@ function priceVersion(product, validFrom) {
 function priceHistoryPlugin(schema) {
   schema.add({ commissionPriceHistory: { type: [{
     validFrom: { type: Date, required: true }, salePrice: Number, taxRate: Number,
-    taxCategory: String, priceIncludesVat: Boolean, _id: false,
+    taxCategory: String, priceIncludesVat: Boolean, source: String, verifiedAt: Date, _id: false,
   }], default: [] } });
   schema.pre('save', async function () {
     const now = new Date();
@@ -100,9 +100,9 @@ function inventoryBase(product, instant, withoutVat = false) {
 }
 
 // Explicit service assignments take priority. Historical visits without them
-// belong to their sole doctor, excluding nursing services; multiple doctors
-// still require an explicit assignment rather than paying each for every service.
-function servicesForDoctor(appt, doctorId, services, { nursing = false, catalog } = {}) {
+// belong to their sole doctor. With several doctors, each doctor's configured
+// service list determines their services. Nursing never enters this fallback.
+function servicesForDoctor(appt, doctorId, services, { nursing = false, catalog, hasServiceRule } = {}) {
   const assignments = appt.serviceAttendants || [];
   const ownTurns = (appt.turns || []).filter((t) => t.kind === 'doctor' && id(t.user) === id(doctorId));
   if (!nursing && ownTurns.length && !ownTurns.some((t) => t.status === 'completado' || (t.status !== 'omitido' && t.startedAt))) return [];
@@ -112,6 +112,9 @@ function servicesForDoctor(appt, doctorId, services, { nursing = false, catalog 
   const doctors = new Set([appt.doctor, ...(appt.turns || []).filter((t) => t.kind === 'doctor' && t.status !== 'omitido').map((t) => t.user)].map(id).filter(Boolean));
   if (doctors.size === 1 && doctors.has(id(doctorId))) {
     return services.filter((s) => !catalog?.nursingById?.get(s.id));
+  }
+  if (doctors.has(id(doctorId)) && hasServiceRule) {
+    return services.filter((s) => !catalog?.nursingById?.get(s.id) && hasServiceRule(s));
   }
   return [];
 }
