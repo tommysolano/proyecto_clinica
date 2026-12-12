@@ -427,6 +427,9 @@ else
 fi
 
 echo "==> 6/6 Tareas de UNA SOLA VEZ que exigen el codigo NUEVO ya corriendo"
+# La confirmacion habitual de enfermeria ya resuelve los materiales en el servidor.
+# Activar solo DESPUES de publicar y reiniciar; conserva ventas y saldos anteriores.
+( cd "$APP_DIR/server" && node scripts/activarSueroterapiaPorAplicacion.js --apply )
 # Las facturas históricas se encolan una vez; la cola existente realiza los envíos.
 if ! ( cd "$APP_DIR/server" && node scripts/encolarFacturasHistoricasOnce.js --commit ); then
   echo "ADVERTENCIA: no se pudo encolar el histórico de facturas; revisar Gmail y reintentar en el siguiente despliegue."

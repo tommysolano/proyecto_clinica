@@ -20,7 +20,7 @@ import CederAPacienteModal from './CederAPacienteModal';
  */
 export default function ItemsDelPacientePanel({ patientId }) {
   const { hasRole, activeClinic } = useAuth();
-  const puedeVer = hasRole('admin', 'cajero', 'contabilidad', 'enfermero');
+  const puedeVer = hasRole('admin', 'cajero', 'contabilidad') && !hasRole('doctor', 'enfermero');
   const puedeAplicar = hasRole('admin', 'enfermero');
   // Ceder a otro paciente (nov-2026): es plata del paciente, lo hace caja o administración.
   const puedeCeder = hasRole('admin', 'cajero');

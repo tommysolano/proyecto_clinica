@@ -2,7 +2,7 @@
 
 ## Publicación
 
-La activación en la base remota se realizará al publicar esta versión, por decisión del usuario. No ejecutar la migración con la aplicación anterior publicada.
+La activación en la base remota se realiza desde `deploy.sh`, después de publicar y reiniciar el servidor. No ejecutar la migración con la aplicación anterior publicada. Para otros despliegues, los pasos manuales son:
 
 1. Publicar el cliente y el servidor de esta versión y reiniciar el servidor. Las pantallas abiertas deben recargarse.
 2. Desde `server`, revisar el cambio de configuración sin escribir datos:
@@ -23,11 +23,13 @@ La migración es idempotente y afecta únicamente al servicio activo `STSU01` (S
 
 - Facturar componentes incluidos con origen «Del inventario» crea productos precancelados a nombre del paciente; no descuenta stock. Los componentes que ya pertenecen al paciente no crean un segundo saldo.
 - Crear la cita por sí solo no fija una bodega de consumo. Asignar enfermería guarda la bodega activa del punto de emisión del cajero que hace esa asignación, aunque sea distinto del creador de la cita o de quien facturó. Si se asigna enfermería al crear la cita, ese mismo gesto determina la bodega. El comunicado identifica esa bodega. El navegador no puede imponer otra mediante el cuerpo de la petición.
-- Al administrar, enfermería selecciona la sesión o servicio, la atención asignada y los materiales realmente consumidos. Se propone utilizar los precancelados disponibles. La bodega de la atención prevalece sobre una selección manual y sobre cambios posteriores en el punto de emisión.
+- Enfermería conserva el formulario habitual: vía, volumen, componentes aplicados y nota. No elige sesiones, ventas, bodegas, productos de inventario ni procedencias. El servidor resuelve esos datos desde la atención abierta y su receta dentro de la transacción de confirmación. Un prepago de otro servicio no participa ni bloquea la aplicación.
+- Se consumen primero los pendientes de productos guardados en la clínica y se descuenta físicamente lo utilizado de la bodega asignada por caja. Los componentes omitidos no consumen pendientes ni stock. La vía directa no consume cloruro ni materiales exclusivos de infusión; el volumen seleccionado determina la presentación física de cloruro.
+- Lo traído se toma de la procedencia registrada por caja en la venta asociada; no se presume que un producto llevado a casa volvió a la clínica. Si una venta anterior ya descontó materiales vinculados, se conserva ese respaldo para evitar otra salida.
 - Confirmar consume las unidades del paciente, emite la salida de inventario y consume la sesión en una transacción. Reintentar la misma operación no duplica el consumo.
 - Las sesiones de una cita pendiente de aplicación siguen apartadas aunque la cita figure asistida o completada. Cancelar sin aplicación las libera.
 - Para una atención anterior que no tenga bodega, caja debe volver a asignarla desde su punto antes de confirmar una aplicación nueva.
-- Las compras anteriores conservan su política. El registro de sus aplicaciones requiere revisar la venta histórica y la procedencia de los materiales para conservar las salidas ya contabilizadas.
+- Las compras anteriores conservan su política. La vinculación con su venta y sus movimientos se resuelve automáticamente. Las configuraciones incompletas o ambiguas se corrigen desde caja o administración; no abren nuevos selectores para enfermería.
 - Corregir una aplicación conserva la trazabilidad; los materiales consumidos quedan como merma salvo devolución física confirmada por administración.
 
 ## Comprobación después de activar

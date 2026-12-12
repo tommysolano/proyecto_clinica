@@ -37,6 +37,125 @@ test('los componentes incluidos quedan precancelados al facturar y solo salen al
   assert.equal(result.usadas.length, 1);
 });
 
+async function automaticSetup(options) {
+  const s = await setup(options);
+  s.service.code = 'STSU01';
+  s.service.applicationConfig = { ...s.service.applicationConfig, requireAssignedWarehouse: true };
+  await s.service.save();
+  const svc = await require('../models/AppointmentServiceItem').create({ clinic: s.clinicId,
+    name: 'Sueroterapia', slug: 'suero', product: s.service._id });
+  const apt = await require('../models/Appointment').create({ clinic: s.clinicId, patient: s.patient._id,
+    date: H.docDate(), startTime: '09:00', status: 'asistida', createdBy: s.userId, serviceItem: svc._id,
+    applicationWarehouse: s.warehouse._id, applicationWarehouseAssignedBy: s.userId,
+    turns: [{ kind: 'enfermeria', user: s.userId, assignedBy: s.userId, serumFollowUp: s.params.followUpId }] });
+  const apply = (patch = {}) => ({ operationId: new mongoose.Types.ObjectId().toString(),
+    appointment: String(apt._id), baseVolumeMl: 500, ...patch });
+  return { ...s, apt, apply };
+}
+
+test('confirmación habitual resuelve bodega, materiales y saldo a favor sin selectores y sin duplicados', async () => {
+  const s = await automaticSetup();
+  ok(await s.sell([{ product: s.component._id, quantity: 3, delivery: 'en_clinica' }]));
+  const holding = await PatientItem.findOne({ product: s.component._id });
+  const request = s.apply();
+  const result = ok(await s.confirm(request)); ok(await s.confirm(request));
+  const app = await CareApplication.findById(result.application._id);
+  assert.equal(String(app.warehouse), String(s.warehouse._id));
+  assert.equal(String(app.prepaid), String(s.prepaid._id));
+  assert.equal((await PatientItem.findById(holding._id)).remaining, 2);
+  assert.equal(await s.stock(), 9); assert.equal(await s.stock(s.base), 9);
+  assert.equal(await s.stock(s.equipment), 9);
+  assert.equal(await CareApplication.countDocuments(), 1);
+  assert.equal((await Prepaid.findById(s.prepaid._id)).applicationUses.length, 1);
+});
+
+test('inyección habitual no descuenta cloruro ni equipo exclusivo de infusión, ni utiliza prepagos ajenos', async () => {
+  const s = await automaticSetup({ paid: false });
+  const unrelated = await H.makeProduct(s.clinicId, { name: 'Bioscanner', category: 'servicio', unlimited: true });
+  const sale = ok(await s.sell([{ product: unrelated._id, quantity: 2, prepaid: true }]));
+  const prepaid = await Prepaid.findOne({ sale: sale._id });
+  ok(await s.confirm(s.apply({ via: 'directa' })));
+  assert.equal(await s.stock(), 9); assert.equal(await s.stock(s.base), 10);
+  assert.equal(await s.stock(s.equipment), 10);
+  assert.equal((await Prepaid.findById(prepaid._id)).applicationUses.length, 0);
+});
+
+test('ampolla omitida no consume saldo a favor y una falla de configuración no registra la aplicación', async () => {
+  const s = await automaticSetup();
+  ok(await s.sell([{ product: s.component._id, quantity: 2, delivery: 'en_clinica' }]));
+  const holding = await PatientItem.findOne({ product: s.component._id });
+  const components = [{ code: s.component.code, name: s.component.name, quantityPrescribed: 1, quantityApplied: 0, omitReason: 'No indicada hoy' }];
+  ok(await s.confirm(s.apply({ components })));
+  assert.equal(await s.stock(), 10); assert.equal((await PatientItem.findById(holding._id)).remaining, 2);
+  const failed = await s.confirm(s.apply({ baseVolumeMl: 250 }));
+  assert.equal(failed.statusCode, 409);
+  assert.equal(await CareApplication.countDocuments(), 1);
+  assert.equal((await Prepaid.findById(s.prepaid._id)).applicationUses.length, 1);
+});
+
+test('la confirmación habitual rechaza una atención de otro paciente antes de mover inventario', async () => {
+  const s = await automaticSetup();
+  const other = await Patient.create({ clinic: s.clinicId, firstName: 'Otro', lastName: 'Paciente' });
+  await require('../models/Appointment').updateOne({ _id: s.apt._id }, { $set: { patient: other._id } });
+  assert.equal((await s.confirm(s.apply())).statusCode, 409);
+  assert.equal(await s.stock(), 10); assert.equal(await CareApplication.countDocuments(), 0);
+});
+
+test('confirmación automática consume la venta antigua sin volver a descontar las ampollas ya facturadas', async () => {
+  const s = await automaticSetup({ paid: false });
+  await Product.updateOne({ _id: s.service._id }, { $set: { 'applicationConfig.mode': 'sale' } });
+  const sale = ok(await s.sell([{ product: s.service._id, quantity: 2, prepaid: true }]));
+  const prepaid = await Prepaid.findOne({ sale: sale._id });
+  assert.equal(await s.stock(), 8);
+  await Product.updateOne({ _id: s.service._id }, { $set: { 'applicationConfig.mode': 'application' } });
+  ok(await s.confirm(s.apply()));
+  assert.equal(await s.stock(), 8);
+  const app = await CareApplication.findOne();
+  assert.equal(String(app.prepaid), String(prepaid._id));
+  assert.equal(String(app.legacySale), String(sale._id));
+  assert.equal(app.materials[0].allocations.billed, 1);
+  assert.equal((await Prepaid.findById(prepaid._id)).applicationUses.length, 1);
+});
+
+test('consumo automático combina producto traído, pendiente a favor y clínica sin duplicar ninguna salida', async () => {
+  const s = await automaticSetup({ paid: false });
+  s.service.includedComponents = { enabled: true, maxQuantity: 3, categories: [s.component.inventoryCategory] };
+  await s.service.save();
+  s.record.followUps[0].recetaItems[0].serumComponents[0].quantity = 3; await s.record.save();
+  ok(await s.sell([{ product: s.component._id, quantity: 1, delivery: 'llevado' }]));
+  ok(await s.sell([{ product: s.component._id, quantity: 1, delivery: 'en_clinica' }]));
+  ok(await s.sell([{ product: s.service._id, quantity: 2, prepaid: true,
+    linkedItems: [{ product: s.component._id, quantity: 1, source: 'trajo' }] }]));
+  assert.equal(await s.stock(), 9);
+  const request = s.apply();
+  ok(await s.confirm(request)); ok(await s.confirm(request));
+  assert.equal(await s.stock(), 7, 'solo salen físicamente dos unidades: una pendiente y una de la clínica');
+  const holding = await PatientItem.findOne({ product: s.component._id, mode: 'en_clinica' });
+  assert.equal(holding.remaining, 0);
+  const carried = await PatientItem.findOne({ product: s.component._id, mode: 'llevado' });
+  assert.equal(carried.remaining, 0);
+  const app = await CareApplication.findOne();
+  assert.equal(app.materials[0].allocations.patient_brought, 1);
+  assert.equal(app.materials[0].allocations.patient_pending, 1);
+  assert.equal(app.materials[0].clinicQuantity, 2);
+});
+
+test('dos confirmaciones automáticas concurrentes de la última dosis consumen solo una vez', async () => {
+  const s = await automaticSetup({ quantity: 1 });
+  const results = await Promise.all([s.confirm(s.apply()), s.confirm(s.apply())]);
+  assert.equal(results.filter((r) => r.statusCode < 400).length, 1);
+  assert.equal(await s.stock(), 9); assert.equal(await CareApplication.countDocuments(), 1);
+});
+
+test('la configuración habitual de componentes se resuelve sin ampliar el formulario de enfermería', async () => {
+  const s = await automaticSetup();
+  s.record.followUps[0].recetaItems[0].serumComponents = []; await s.record.save();
+  ok(await s.confirm(s.apply()));
+  const app = await CareApplication.findOne();
+  assert.equal(app.dose.components[0].code, s.component.code);
+  assert.equal(await s.stock(), 9);
+});
+
 test('la bodega de caja queda guardada al asignar y prevalece sobre la enviada por enfermería', async () => {
   const s = await setup();
   // La ampolla fue comprada y quedó a favor en la sucursal de venta.
@@ -121,6 +240,7 @@ test('anular componentes precancelados no devuelve stock y no permite anular des
 
 test('la sueroterapia con bodega de caja obligatoria rechaza omitir la atención o enviar solo una bodega manual', async () => {
   const s = await setup({ paid: false });
+  s.service.code = 'STSU01';
   s.service.applicationConfig = { ...s.service.applicationConfig, requireAssignedWarehouse: true };
   await s.service.save();
   assert.equal((await s.confirm(s.body())).statusCode, 400);

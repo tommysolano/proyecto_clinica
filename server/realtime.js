@@ -45,7 +45,7 @@ function init(httpServer) {
       if (!token) return next(new Error('No token'));
       // Mismo criterio que middleware/auth.js: las sesiones no caducan.
       const decoded = jwt.verify(token, process.env.JWT_SECRET, { ignoreExpiration: true });
-      const user = await User.findById(decoded.id).select('name email isSuperAdmin clinics worksInAllClinics companies active');
+      const user = await User.findById(decoded.id).select('name email isSuperAdmin clinics worksInAllClinics companies active activeClinicId');
       // El rol de quien "trabaja en todas" depende de la empresa de la sucursal.
       await require('./utils/companies').ensureCompanyCache();
       if (!user || !user.active) return next(new Error('Usuario inactivo'));
@@ -66,9 +66,12 @@ function init(httpServer) {
 
   io.on('connection', (socket) => {
     const { user, clinicId, role } = socket.data;
-    if (clinicId) socket.join(`clinic:${clinicId}`);
+    const workClinic = role === 'enfermero' && user.worksInAllClinics && user.activeClinicId
+      && user.getRoleForClinic(user.activeClinicId) === 'enfermero' ? String(user.activeClinicId) : clinicId;
+    if (workClinic) socket.join(`clinic:${workClinic}`);
+    socket.data.workClinicId = workClinic;
     socket.join(`user:${user._id}`);
-    if (role) socket.join(`clinic:${clinicId}:role:${role}`);
+    if (role) socket.join(`clinic:${workClinic}:role:${role}`);
 
     /**
      * QUIEN ROTA ENTRE SEDES ESCUCHA LAS DE TODAS… menos el ENFERMERO.
@@ -178,10 +181,9 @@ function init(httpServer) {
     });
 
     socket.on('switch-clinic', (newClinicId) => {
-      // El cliente cambió de clínica activa
-      if (clinicId) socket.leave(`clinic:${clinicId}`);
-      if (newClinicId) socket.join(`clinic:${newClinicId}`);
-      socket.data.clinicId = newClinicId;
+      // La clínica y el rol proceden del token verificado. Para cambiar de
+      // sede el cliente se reconecta con el token emitido por select-clinic.
+      if (String(newClinicId) !== String(socket.data.clinicId)) return;
     });
 
     socket.on('disconnect', () => {
@@ -198,6 +200,22 @@ function init(httpServer) {
 
 function getIO() {
   return io;
+}
+
+function refreshNursingRooms(user, clinicId) {
+  if (!io || !user.worksInAllClinics || user.getRoleForClinic(clinicId) !== 'enfermero') return;
+  for (const socket of io.of('/').sockets.values()) {
+    if (String(socket.data.user?._id) !== String(user._id) || socket.data.role !== 'enfermero') continue;
+    const previous = socket.data.workClinicId || socket.data.clinicId;
+    if (previous) {
+      socket.leave(`clinic:${previous}`);
+      socket.leave(`clinic:${previous}:role:enfermero`);
+    }
+    socket.join(`clinic:${clinicId}`);
+    socket.join(`clinic:${clinicId}:role:enfermero`);
+    socket.data.workClinicId = String(clinicId);
+    socket.emit('appointments:refresh');
+  }
 }
 
 /**
@@ -305,6 +323,6 @@ function emitChatAssignment({
 }
 
 module.exports = {
-  init, getIO, getRealtimeStats, emitToClinic, emitToUser, emitToRole,
+  init, getIO, getRealtimeStats, emitToClinic, emitToUser, emitToRole, refreshNursingRooms,
   emitToCallCenter, emitChatAssignment,
 };

@@ -5,12 +5,11 @@ import api from '../api/axios';
 import { downloadFile } from '../utils/download';
 import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
-import { useSocketEvent } from '../context/SocketContext';
+import { useSocket, useSocketEvent } from '../context/SocketContext';
 import { fmtDate, fmtDateTime, nowEcHHMM, todayEc } from '../utils/date';
 import TagEditor from '../components/TagEditor';
 import NumericInput from '../components/NumericInput';
 import CareApplicationHistory from '../components/CareApplicationHistory';
-import CareApplicationEditor from '../components/CareApplicationEditor';
 import Cie10Select from '../components/Cie10Select';
 import Odontograma from '../components/Odontograma';
 // La ficha del rol odontología neurofocal usa SU propio odontograma: filas con
@@ -3096,11 +3095,14 @@ function SeguimientosTab({ patientId, appointmentId, comoTerapeuta = false, cita
     }
   };
 
-  const load = async () => {
-    setLoading(true);
+  const recordRequestRef = useRef(0);
+  const load = async (silent = false) => {
+    const request = ++recordRequestRef.current;
+    if (!silent) setLoading(true);
     try {
       if (esEnfermero && appointmentId) {
         const res = await api.get(`/clinical-records/by-appointment/${appointmentId}`);
+        if (request !== recordRequestRef.current) return;
         setRecord((previous) => ({
           ...(previous || {}),
           appointment: res.data?.appointment || null,
@@ -3108,6 +3110,7 @@ function SeguimientosTab({ patientId, appointmentId, comoTerapeuta = false, cita
         }));
       } else {
         const res = await api.get(`/clinical-records/${patientId}`);
+        if (request !== recordRequestRef.current) return;
         setRecord(res.data);
         loadPurchases();
         prefilarOdontograma(res.data);
@@ -3123,6 +3126,29 @@ function SeguimientosTab({ patientId, appointmentId, comoTerapeuta = false, cita
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [patientId, appointmentId, esEnfermero]);
+
+  // La composición cambia desde caja mientras esta ficha está abierta.
+  const reloadRecordRef = useRef(null);
+  reloadRecordRef.current = () => load(true);
+  useSocketEvent('clinicalRecord:updated', (event) => {
+    if (String(event?.patient?._id || event?.patient || '') === String(patientId)) reloadRecordRef.current();
+  }, [patientId]);
+  useSocketEvent('appointment:updated', (event) => {
+    if (appointmentId && String(event?._id) === String(appointmentId)) reloadRecordRef.current();
+  }, [appointmentId]);
+  const { connected: recordConnected } = useSocket();
+  useEffect(() => {
+    if (recordConnected) reloadRecordRef.current();
+  }, [recordConnected]);
+  useEffect(() => {
+    const refresh = () => { if (document.visibilityState !== 'hidden') reloadRecordRef.current(); };
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, []);
 
   // Los handlers reciben `listKey` porque el formulario tiene DOS listas:
   // 'recetaItems' (medicamentos/insumos) y 'derivacionItems' (servicios/programas).
@@ -4523,7 +4549,11 @@ function SeguimientosTab({ patientId, appointmentId, comoTerapeuta = false, cita
                                 patientId={patientId}
                                 followUpId={fu._id}
                                 puedeAdministrar={puedeAdministrarSuero}
-                                onCambio={setRecord}
+                                appointmentId={appointmentId}
+                                onCambio={(data) => {
+                                  if (esEnfermero && appointmentId) reloadRecordRef.current();
+                                  else setRecord(data);
+                                }}
                               />
                             </li>
                           );
@@ -5511,11 +5541,11 @@ const MOTIVOS_NO_APLICADO = [
   'Contraindicación médica',
 ];
 
-function SueroLinea({ item, patientId, followUpId, puedeAdministrar, onCambio }) {
-  const [confirmar, setConfirmar] = useState(false);
-  const [applicationPayload, setApplicationPayload] = useState(null);
-  const [operationId, setOperationId] = useState('');
+function SueroLinea({ item, patientId, followUpId, appointmentId, puedeAdministrar, onCambio }) {
+  const { hasRole } = useAuth();
   const applicationPath = `/clinical-records/${patientId}/follow-ups/${followUpId}/receta/${item._id}`;
+  const [confirmar, setConfirmar] = useState(false);
+  const [operationId, setOperationId] = useState('');
   const [nota, setNota] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -5525,6 +5555,8 @@ function SueroLinea({ item, patientId, followUpId, puedeAdministrar, onCambio })
   const completo = recetados > 0 && faltan === 0;
 
   const receta = Array.isArray(item.serumComponents) ? item.serumComponents : [];
+  const preparationVersion = JSON.stringify([item._id, item.quantity, item.serumBase, receta]);
+  useEffect(() => { setConfirmar(false); }, [preparationVersion]);
 
   /**
    * QUÉ SE VA A PONER EN ESTA DOSIS.
@@ -5561,7 +5593,6 @@ function SueroLinea({ item, patientId, followUpId, puedeAdministrar, onCambio })
   const [notaNo, setNotaNo] = useState('');
 
   const abrirConfirmacion = () => {
-    setApplicationPayload(null);
     setOperationId(crypto.randomUUID());
     // Se rearma cada vez: la dosis de ayer no puede venir marcada a medias.
     setDosis(dosisInicial());
@@ -5617,13 +5648,13 @@ function SueroLinea({ item, patientId, followUpId, puedeAdministrar, onCambio })
   const omitidas = dosis.filter((c) => c.quantityApplied < c.quantityPrescribed);
 
   const registrar = async () => {
-    if (busy || !applicationPayload) return;
+    if (busy) return;
     setBusy(true);
     try {
       const { data } = await api.post(
         `/clinical-records/${patientId}/follow-ups/${followUpId}/receta/${item._id}/administer`,
         {
-          ...applicationPayload,
+          appointment: appointmentId || undefined,
           operationId,
           note: nota.trim(),
           // Inyectado directamente no lleva bolsa: el servidor deja el cloruro vacío.
@@ -5651,6 +5682,20 @@ function SueroLinea({ item, patientId, followUpId, puedeAdministrar, onCambio })
   };
 
   const deshacer = async () => {
+    const lastApplication = item.administrations?.at(-1)?.careApplication;
+    if (lastApplication) {
+      const reason = window.prompt('¿Por qué deseas deshacer esta aplicación?');
+      if (!reason?.trim()) return;
+      try {
+        await api.post(`${applicationPath}/applications/${lastApplication}/correct`, { reason: reason.trim() });
+        const { data } = await api.get(`/clinical-records/${patientId}`);
+        onCambio(data);
+        toast.success('Aplicación deshecha. Los materiales utilizados quedan registrados.');
+      } catch (err) {
+        toast.error(err.response?.data?.message || 'No se pudo deshacer');
+      }
+      return;
+    }
     if (!window.confirm('¿Deshacer la última aplicación registrada?')) return;
     try {
       const { data } = await api.delete(
@@ -5796,7 +5841,7 @@ function SueroLinea({ item, patientId, followUpId, puedeAdministrar, onCambio })
         </ul>
       )}
 
-      {puedeAdministrar && <CareApplicationHistory path={applicationPath} patientId={patientId} revision={puestos} onChange={onCambio} />}
+      {hasRole('admin') && <CareApplicationHistory path={applicationPath} patientId={patientId} revision={puestos} onChange={onCambio} />}
       <Modal
         isOpen={noPudo}
         onClose={() => setNoPudo(false)}
@@ -6046,7 +6091,6 @@ function SueroLinea({ item, patientId, followUpId, puedeAdministrar, onCambio })
             </p>
           )}
 
-          {confirmar && <CareApplicationEditor key={operationId} path={applicationPath} components={dosis} via={modo} onChange={setApplicationPayload} />}
           <label className="block text-sm">
             Nota <span className="text-slate-400 font-normal">(opcional)</span>
             <input
@@ -6068,7 +6112,7 @@ function SueroLinea({ item, patientId, followUpId, puedeAdministrar, onCambio })
             <button
               type="button"
               onClick={registrar}
-              disabled={busy || !applicationPayload}
+              disabled={busy}
               className="px-4 py-2 rounded-lg bg-sky-600 text-white text-sm font-medium border-none cursor-pointer disabled:opacity-50"
             >
               {busy ? 'Registrando…' : 'Sí, se administró'}

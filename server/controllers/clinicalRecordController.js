@@ -2465,6 +2465,9 @@ exports.administerSerum = async (req, res) => {
     }
 
     const recetados = Math.max(0, Number(item.quantity) || 0);
+    if (req.body.operationId && item.administrations.some((a) => !a.careApplication && a.operationId === req.body.operationId)) {
+      return res.json(hideContactData(hideTherapyNotes(record, req), req));
+    }
     if (req.body.operationId && await require('../models/CareApplication').exists({ record: record._id, item: item._id,
       operationId: req.body.operationId })) {
       const application = await require('../models/CareApplication').findOne({ record: record._id, item: item._id, operationId: req.body.operationId });
@@ -2473,12 +2476,6 @@ exports.administerSerum = async (req, res) => {
       } });
     }
     const puestos = (item.administrations || []).length;
-    if (!req.body.applicationService && !req.body.prepaid && await require('../models/Product').exists({
-      clinic: { $in: allowedClinics }, category: 'servicio', active: { $ne: false }, disabled: { $ne: true },
-      'applicationConfig.mode': 'application', 'applicationConfig.requireAssignedWarehouse': true,
-    })) {
-      return res.status(400).json({ message: 'Selecciona la sesión o el servicio y confirma los materiales y la atención asignada por caja antes de aplicar.' });
-    }
     if (recetados && puestos >= recetados) {
       return res.status(409).json({
         message: `Ya se administraron los ${recetados} que recetó el doctor. Hace falta una receta nueva.`,
@@ -2532,6 +2529,7 @@ exports.administerSerum = async (req, res) => {
     const dosisId = new mongoose.Types.ObjectId();
     const dosis = {
       _id: dosisId,
+      operationId: req.body.operationId || '',
       at: new Date(),
       by: req.user._id,
       byName: nombre,
@@ -2544,13 +2542,16 @@ exports.administerSerum = async (req, res) => {
       stockMoves: [],
     };
 
-    if (req.body.applicationService || req.body.prepaid) {
-      const application = await require('../services/careApplications').confirm(req, dosis);
-      const fresh = await ClinicalRecord.findById(record._id);
-      emitToClinic(req.clinicId, 'clinicalRecord:updated', { patient: patientId });
-      return res.json({ ...hideContactData(hideTherapyNotes(fresh, req), req), application: {
-        _id: application._id, warnings: application.warnings, pendingCharges: application.pendingCharges, status: application.status,
-      } });
+    {
+      const automatic = !req.body.applicationService && !req.body.prepaid;
+      const application = await require('../services/careApplications').confirm(req, dosis, { automatic });
+      if (application) {
+        const fresh = await ClinicalRecord.findById(record._id);
+        emitToClinic(req.clinicId, 'clinicalRecord:updated', { patient: patientId });
+        return res.json({ ...hideContactData(hideTherapyNotes(fresh, req), req), application: {
+          _id: application._id, warnings: application.warnings, pendingCharges: application.pendingCharges, status: application.status,
+        } });
+      }
     }
 
     const tras = await ClinicalRecord.findOneAndUpdate(
@@ -3031,6 +3032,13 @@ exports.getFollowUpsByAppointment = async (req, res) => {
      */
     if (esLecturaDeEnfermero(req)) {
       followUps = redactarParaEnfermero({ followUps }, req).followUps;
+      // Las dosis anteriores conservan su composición histórica. Cuando caja
+      // separó las pendientes, mostrar solo la preparación que queda por aplicar.
+      followUps = followUps.map((fu) => {
+        const pending = (fu.recetaItems || []).filter((it) => it.isSerum
+          && (it.administrations || []).length < Number(it.quantity));
+        return pending.length ? { ...fu, recetaItems: pending } : fu;
+      });
     }
 
     res.json({

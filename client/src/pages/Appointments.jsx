@@ -31,7 +31,7 @@ import ObservacionesTab from '../components/ObservacionesTab';
 import AgendadoPorSelect from '../components/AgendadoPorSelect';
 import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
-import { useSocketEvent } from '../context/SocketContext';
+import { useSocket, useSocketEvent } from '../context/SocketContext';
 import { fmtDate, fmtDateTime, fmtTimeEc, todayEc, nowEcHHMM } from '../utils/date';
 import NumericInput from '../components/NumericInput';
 import {
@@ -1309,6 +1309,22 @@ export default function Appointments() {
    */
   const fetchRef = useRef(fetchAppointments);
   fetchRef.current = fetchAppointments;
+  const { connected: agendaConnected } = useSocket();
+  useEffect(() => {
+    if (agendaConnected) fetchRef.current();
+  }, [agendaConnected]);
+  useEffect(() => {
+    if (!isNurse) return undefined;
+    const refresh = () => { if (document.visibilityState !== 'hidden') fetchRef.current(); };
+    const timer = setInterval(refresh, 30000);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [isNurse, activeClinic?._id]);
   /**
    * RECARGA AGRUPADA Y EN PAUSA CON LA PESTAÑA OCULTA.
    *
@@ -1344,6 +1360,9 @@ export default function Appointments() {
   useSocketEvent('appointment:created', scheduleRefetch);
   useSocketEvent('appointment:updated', scheduleRefetch);
   useSocketEvent('appointment:deleted', scheduleRefetch);
+  useSocketEvent('appointment:assigned', scheduleRefetch);
+  useSocketEvent('appointment:claimed', scheduleRefetch);
+  useSocketEvent('appointments:refresh', scheduleRefetch);
   // BLOQUEOS: creado/editado/borrado desde Bloques o por marketing → recargar
   // los del período visible sin esperar a que el usuario refresque a mano.
   useSocketEvent('timeblock:changed', scheduleRefetch);

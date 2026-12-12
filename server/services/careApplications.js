@@ -127,15 +127,23 @@ async function confirmLegacy(req, dose, ctx, prepaid, service, session) {
   return app;
 }
 
-async function confirm(req, requestedDose) {
+async function confirm(req, requestedDose, { automatic = false } = {}) {
+  if (automatic && !req.body.operationId) req = { ...req, body: { ...req.body, operationId: require('crypto').randomUUID() } };
   if (!req.body.operationId || String(req.body.operationId).length > 100) fail('Falta el identificador de esta aplicación. Actualiza la pantalla.');
   if (['prepaid', 'applicationService', 'legacySale', 'appointment', 'warehouse'].some((key) => req.body[key] && !isValidObjectId(req.body[key]))) fail('Revisa el servicio, la sesión, la cita y la bodega seleccionados.');
+  const originalRequest = req;
   return runInTransaction(async (session) => {
+    let req = { ...originalRequest, body: { ...originalRequest.body } };
     const dose = { ...requestedDose, components: (requestedDose.components || []).map((c) => ({ ...c })), stockMoves: [] };
     const ctx = await context(req, session);
     const { clinics, record, followUp, item } = ctx;
     const existing = await CareApplication.findOne({ record: record._id, item: item._id, operationId: req.body.operationId }).session(session);
     if (existing) return existing;
+    if (automatic) {
+      const resolved = await require('./automaticCareApplication')(req, ctx, dose, session);
+      if (!resolved) return null;
+      req = { ...req, body: { ...req.body, ...resolved } };
+    }
     if ((item.serumComponents || []).length !== dose.components.length || item.serumComponents.some((c, i) =>
       c.code !== dose.components[i]?.code || Number(c.quantity) !== Number(dose.components[i]?.quantityPrescribed))) fail('La composición recetada cambió. Actualiza la ficha antes de confirmar la aplicación.', 409);
     if ((item.administrations || []).length >= Number(item.quantity)) fail('Ya se aplicaron todas las dosis recetadas.', 409);
@@ -256,6 +264,11 @@ async function confirm(req, requestedDose) {
       const source = r.source || 'clinic';
       if (!['clinic', 'patient_pending', 'patient_brought', 'billed'].includes(source)) fail('Procedencia de material inválida.');
       const covered = source === 'clinic' ? 0 : Number(r.coveredQuantity ?? used);
+      // Solo el resolvedor del servidor puede combinar procedencias en una línea.
+      const allocations = automatic ? r.allocations : null;
+      const billedQuantity = allocations ? allocations.billed : source === 'billed' ? covered : 0;
+      const broughtQuantity = allocations ? allocations.patient_brought : source === 'patient_brought' ? covered : 0;
+      const pendingQuantity = allocations ? allocations.patient_pending : source === 'patient_pending' ? covered : 0;
       if (!Number.isFinite(covered) || covered < 0 || covered > used || (!product.isComposite && product.supplyProfile?.wholeUnits !== false && !Number.isSafeInteger(covered))
         || Math.abs(covered - Math.round(covered * 10000) / 10000) > 0.00000001) fail('Revisa la cantidad del paciente o ya descontada: debe estar dentro del consumo confirmado.');
       const rule = policy.materials.find((m) => id(m.product) === id(product));
@@ -290,25 +303,27 @@ async function confirm(req, requestedDose) {
       if (rule?.requirement === 'alternative') groups.set(rule.group, (groups.get(rule.group) || 0) + 1);
       if (rule && used !== Number(rule.quantity) && !String(r.reason || '').trim()) fail(`Explica la variación de cantidad de ${product.name}.`);
       let holdings = []; let movement = null; let cost = 0; const trace = []; const inventoryParts = [];
-      if (covered > 0 && (source === 'patient_pending' || source === 'patient_brought')) {
+      for (const [mode, quantity] of [['en_clinica', pendingQuantity], ['llevado', broughtQuantity]]) {
+        if (!(quantity > 0)) continue;
         const holdingUnit = items.unidadGuardable(product);
         const result = await items.consumir({ patient: record.patient, product: holdingUnit.product, productName: product.name,
-          quantity: covered * holdingUnit.factor, mode: source === 'patient_pending' ? 'en_clinica' : 'llevado', clinics,
-          strict: source === 'patient_pending', clinic: req.clinicId, application: app._id,
+          quantity: quantity * holdingUnit.factor, mode, clinics,
+          strict: mode === 'en_clinica', clinic: req.clinicId, application: app._id,
           userId: req.user._id, userName: app.byName, detail: `Utilizado en ${service.name}`, session });
-        holdings = result.usados;
+        holdings.push(...result.usados);
       }
-      if (source === 'billed') {
+      if (billedQuantity > 0) {
         if (!legacy) fail('Selecciona la venta histórica que ya descontó este material.');
         const line = legacy.items[app.legacyLine];
         const purchased = line.linkedItems.filter((l) => id(l.product) === id(product)).reduce((n, l) => n + Number(l.stockMoved || 0), 0);
         const previous = await CareApplication.find({ legacySale: legacy._id, legacyLine: app.legacyLine,
           $or: [{ status: { $ne: 'voided' } }, { 'correction.returnUnused': { $ne: true } }] }).session(session).lean();
-        const spent = previous.flatMap((a) => a.materials).filter((m) => id(m.product) === id(product) && m.source === 'billed').reduce((n, m) => n + (m.coveredQuantity ?? m.quantityConsumed), 0)
-          + app.materials.filter((m) => id(m.product) === id(product) && m.source === 'billed').reduce((n, m) => n + (m.coveredQuantity ?? m.quantityConsumed), 0);
-        if (spent + covered > purchased + 0.00001) fail('La venta histórica no respalda esa cantidad ya descontada.');
+        const billedUnits = (m) => m.allocations?.billed ?? (m.source === 'billed' ? m.coveredQuantity ?? m.quantityConsumed : 0);
+        const spent = previous.flatMap((a) => a.materials).filter((m) => id(m.product) === id(product)).reduce((n, m) => n + billedUnits(m), 0)
+          + app.materials.filter((m) => id(m.product) === id(product)).reduce((n, m) => n + billedUnits(m), 0);
+        if (spent + billedQuantity > purchased + 0.00001) fail('La venta histórica no respalda esa cantidad ya descontada.');
       }
-      const clinicQuantity = source === 'billed' || source === 'patient_brought' ? used - covered : used;
+      const clinicQuantity = used - billedQuantity - broughtQuantity;
       if (clinicQuantity > 0) {
         const composition = require('../utils/composicion');
         if (product.isComposite && !composition.tieneComposicion(product)) fail('Este compuesto no tiene composición física fija. Selecciona sus materiales reales o configura su composición.');
@@ -338,7 +353,7 @@ async function confirm(req, requestedDose) {
       }
       app.materials.push({ product: product._id, productCode: product.code, productName: product.name,
         profile: product.supplyProfile, quantityApplied: applied, quantityConsumed: used, waste: Math.max(0, used - applied),
-        source, coveredQuantity: covered, clinicQuantity, kind: r.kind, reason: r.reason || '', holdings, movement, cost, trace, inventoryParts });
+        source, coveredQuantity: covered, allocations: allocations || undefined, clinicQuantity, kind: r.kind, reason: r.reason || '', holdings, movement, cost, trace, inventoryParts });
       if (r.kind === 'component') Object.assign(dose.components[Number(r.index)], { product: product._id, quantityConsumed: used, source });
     }
     for (const rule of req.body.wasteOnly ? [] : policy.materials) {

@@ -294,6 +294,8 @@ exports.selectClinic = async (req, res) => {
       await user.save().catch((err) => {
         console.warn('[auth] no se pudo guardar la sucursal activa:', err.message);
       });
+      require('../utils/userCache').invalidate(user._id);
+      require('../realtime').refreshNursingRooms(user, user.activeClinicId);
     }
 
     res.json({

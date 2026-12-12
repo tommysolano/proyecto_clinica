@@ -846,6 +846,30 @@ test('T21) cambiar el suero REESCRIBE la receta que ya estaba, sin abrir otra', 
   assert.equal(String(paso.serumFollowUp), followUpId, 'apunta a la MISMA receta');
 });
 
+test('corregir las dosis restantes conserva lo aplicado y enfermería recibe solo la composición pendiente', async () => {
+  const s = await citaConSueroEscrito();
+  const record = await ClinicalRecord.findOne({ patient: s.patient._id });
+  const original = record.followUps.id(s.followUpId).recetaItems[0];
+  original.quantity = 4;
+  original.administrations.push({ at: new Date(), by: s.enfermera._id, byName: 'Enfermera' },
+    { at: new Date(), by: s.enfermera._id, byName: 'Enfermera' });
+  await record.save();
+  ok(await asignar(s.clinicId, s.userId, s.cita._id, [{ kind: 'enfermeria', user: String(s.enfermera._id),
+    serumFollowUp: s.followUpId, serumTocado: true,
+    serum: { base: { name: 'Cloruro', volumeMl: 250 }, components: [{ ...VITC }] } }]));
+  const { items } = await sueroDeLaFicha(s.patient._id);
+  assert.equal(items.length, 2);
+  assert.equal(items[0].quantity, 2); assert.equal(items[0].administrations.length, 2);
+  assert.equal(items[1].quantity, 2); assert.equal(items[1].administrations.length, 0);
+  assert.equal(items[0].serumComponents[0].name, BERBERIS.name);
+  const view = ok(await H.runController(require('../controllers/clinicalRecordController').getFollowUpsByAppointment,
+    H.mockReq(s.clinicId, s.enfermera._id, {}, { role: 'enfermero', params: { appointmentId: String(s.cita._id) } })));
+  const visible = view.followUps.flatMap((fu) => fu.recetaItems || []);
+  assert.equal(visible.length, 1);
+  assert.equal(visible[0].serumComponents[0].name, VITC.name);
+  assert.equal(String(visible[0]._id), String(items[1]._id));
+});
+
 test('T22) el suero YA APLICADO no se cambia, y se dice por qué', async () => {
   const { clinicId, userId, patient, enfermera, cita, followUpId } = await citaConSueroEscrito();
 
