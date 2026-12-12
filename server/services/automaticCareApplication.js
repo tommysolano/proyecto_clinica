@@ -140,8 +140,9 @@ module.exports = async function resolve(req, ctx, dose, session) {
   if (dose.via !== 'directa' && (policy.requireBase || policy.baseProducts.length)) {
     const bases = products.filter((p) => policy.baseProducts.includes(id(p))
       && Number(p.supplyProfile?.contentsPerUnit) === Number(dose.baseVolumeMl));
-    if (bases.length !== 1) fail('Indica el volumen de cloruro utilizado. Si no existe esa presentación, caja o administración debe configurarla.');
-    add(bases[0], 1, { kind: 'base' });
+    // Temporalmente el cloruro no bloquea la aplicación: si no hay una
+    // presentación inequívoca, no inventar una salida de otra presentación.
+    if (Number(dose.baseVolumeMl) > 0 && bases.length === 1) add(bases[0], 1, { kind: 'base' });
   }
   return body;
 };

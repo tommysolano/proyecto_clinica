@@ -87,10 +87,43 @@ test('ampolla omitida no consume saldo a favor y una falla de configuración no 
   const components = [{ code: s.component.code, name: s.component.name, quantityPrescribed: 1, quantityApplied: 0, omitReason: 'No indicada hoy' }];
   ok(await s.confirm(s.apply({ components })));
   assert.equal(await s.stock(), 10); assert.equal((await PatientItem.findById(holding._id)).remaining, 2);
-  const failed = await s.confirm(s.apply({ baseVolumeMl: 250 }));
+  await ClinicalRecord.updateOne({ _id: s.record._id }, { $set: { 'followUps.0.recetaItems.0.serumComponents.0.code': 'NO-EXISTE' } });
+  const failed = await s.confirm(s.apply());
   assert.equal(failed.statusCode, 409);
   assert.equal(await CareApplication.countDocuments(), 1);
   assert.equal((await Prepaid.findById(s.prepaid._id)).applicationUses.length, 1);
+});
+
+for (const volume of [null, 250, 1000]) {
+  test(`cloruro ${volume ?? 'sin consignar'} permite aplicar sin una presentación configurada y conserva los demás descuentos`, async () => {
+    const s = await automaticSetup();
+    ok(await s.sell([{ product: s.component._id, quantity: 3, delivery: 'en_clinica' }]));
+    const holding = await PatientItem.findOne({ product: s.component._id });
+    const request = s.apply({ baseVolumeMl: volume });
+    const first = ok(await s.confirm(request)); ok(await s.confirm(request));
+    const app = await CareApplication.findById(first.application._id);
+    assert.equal(app.dose.baseVolumeMl, volume);
+    assert.equal(app.dose.baseInventoryStatus, 'unresolved');
+    assert.match(app.warnings.join(' '), /cloruro no se descontó/);
+    assert.ok(!app.materials.some((m) => m.kind === 'base'));
+    assert.equal(await s.stock(s.base), 10, 'no se sustituye por la bolsa de 500 ml');
+    assert.equal(await s.stock(), 9); assert.equal(await s.stock(s.equipment), 9);
+    assert.equal((await PatientItem.findById(holding._id)).remaining, 2);
+    assert.equal((await Prepaid.findById(s.prepaid._id)).applicationUses.length, 1);
+    assert.equal(await CareApplication.countDocuments(), 1);
+  });
+}
+
+test('dos presentaciones de cloruro del mismo volumen no bloquean ni generan una salida arbitraria', async () => {
+  const s = await automaticSetup();
+  const duplicate = await H.makeProduct(s.clinicId, { name: 'Otra base 500 ml',
+    supplyProfile: { kind: 'base', wholeUnits: true, contentsPerUnit: 500, contentUnit: 'ml' } });
+  s.service.applicationConfig = { ...s.service.applicationConfig,
+    baseProducts: [String(s.base._id), String(duplicate._id)] }; await s.service.save();
+  s.prepaid.applicationPolicy = snapshot(s.service); await s.prepaid.save();
+  ok(await s.confirm(s.apply()));
+  assert.equal(await s.stock(s.base), 10); assert.equal(await s.stock(), 9);
+  assert.equal((await CareApplication.findOne()).dose.baseInventoryStatus, 'unresolved');
 });
 
 test('la confirmación habitual rechaza una atención de otro paciente antes de mover inventario', async () => {

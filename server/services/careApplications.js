@@ -361,8 +361,11 @@ async function confirm(req, requestedDose, { automatic = false } = {}) {
       if (rule.requirement === 'required' && !requests.some((r) => id(r.product) === id(rule.product) && r.kind === 'material')) fail('Falta confirmar un material obligatorio.');
       if (rule.requirement === 'alternative' && groups.get(rule.group) !== 1) fail(`Escoge una alternativa del grupo ${rule.group}.`);
     }
-    if (!req.body.wasteOnly && policy.requireBase && dose.via !== 'directa' && !app.materials.some((m) => m.kind === 'base')) fail('Selecciona el cloruro o solución base utilizado.');
-    if (!app.materials.length) fail('Registra los materiales utilizados o preparados.');
+    const unresolvedBase = automatic && !req.body.wasteOnly && dose.via !== 'directa'
+      && (policy.requireBase || policy.baseProducts.length > 0) && !app.materials.some((m) => m.kind === 'base');
+    if (unresolvedBase) app.warnings.push('Aplicación registrada. El cloruro no se descontó porque no se identificó una presentación única para el volumen indicado.');
+    if (!automatic && !req.body.wasteOnly && policy.requireBase && dose.via !== 'directa' && !app.materials.some((m) => m.kind === 'base')) fail('Selecciona el cloruro o solución base utilizado.');
+    if (!app.materials.length && !unresolvedBase) fail('Registra los materiales utilizados o preparados.');
     if (req.body.wasteOnly && !String(req.body.note || '').trim()) fail('Registra el motivo de la preparación sin aplicación.');
     if (prepaid && !req.body.wasteOnly) {
       const c = (await clasificarUsos([prepaid], session)).get(id(prepaid));
@@ -374,6 +377,7 @@ async function confirm(req, requestedDose, { automatic = false } = {}) {
       prepaid.rev += 1; await prepaid.save({ session });
     }
     app.dose = { via: dose.via, baseVolumeMl: req.body.wasteOnly ? null : dose.baseVolumeMl,
+      ...(unresolvedBase ? { baseInventoryStatus: 'unresolved' } : {}),
       components: dose.components.map((c) => req.body.wasteOnly ? { ...c, quantityApplied: 0, omitReason: req.body.note } : c) };
     if (!req.body.wasteOnly) await require('../utils/applicationTreatment').complete(app, prepaid?.treatment || appointment?.treatmentRef, clinics, session);
     const journal = await costEntry(req, app, costRows, session); app.journalEntry = journal?._id || null;

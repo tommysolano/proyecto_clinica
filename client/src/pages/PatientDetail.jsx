@@ -5658,7 +5658,7 @@ function SueroLinea({ item, patientId, followUpId, appointmentId, puedeAdministr
           operationId,
           note: nota.trim(),
           // Inyectado directamente no lleva bolsa: el servidor deja el cloruro vacío.
-          ...(modo === 'directa' ? { via: 'directa' } : volumen ? { baseVolumeMl: Number(volumen) } : {}),
+          ...(modo === 'directa' ? { via: 'directa' } : { baseVolumeMl: volumen ? Number(volumen) : null }),
           // Solo se manda si el suero TIENE composición: sin ella el servidor
           // debe seguir comportándose como siempre (dosis completa).
           ...(receta.length ? { components: dosis } : {}),

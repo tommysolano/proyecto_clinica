@@ -2507,7 +2507,7 @@ exports.administerSerum = async (req, res) => {
     if (todoDirecto) componentes.forEach((c) => { c.via = 'directa'; });
     const via = todoDirecto ? 'directa' : viaDeLaDosis(componentes);
     const volumenPedido = Number(req.body?.baseVolumeMl);
-    const baseVolumeMl = via === 'directa'
+    const baseVolumeMl = via === 'directa' || req.body.baseVolumeMl === null || req.body.baseVolumeMl === ''
       ? null
       : ((req.body.applicationService || req.body.prepaid) ? Number.isFinite(volumenPedido) && volumenPedido > 0 : SUERO_CLORURO_VOLUMENES.includes(volumenPedido))
         ? volumenPedido
