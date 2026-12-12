@@ -283,6 +283,7 @@ async function confirm(req, requestedDose, { automatic = false } = {}) {
         }
       }
       let applied = req.body.wasteOnly ? 0 : used;
+      let inclusionException = null;
       if (!req.body.wasteOnly && r.kind === 'base' && product.supplyProfile?.contentUnit?.toLowerCase() === 'ml') applied = Number(dose.baseVolumeMl) / Number(product.supplyProfile.contentsPerUnit);
       if (r.kind === 'component') {
         const c = dose.components[Number(r.index)];
@@ -295,9 +296,15 @@ async function confirm(req, requestedDose, { automatic = false } = {}) {
         const included = used - covered;
         if (allowed) componentTotal += included;
         if (included > 0 && (!allowed || (policy.includedComponents.enabled && componentTotal > policy.includedComponents.maxQuantity))) {
-          if (policy.extraPolicy !== 'pending_charge') fail('La composición supera lo incluido en este servicio.');
           const extra = allowed ? Math.min(included, Math.max(0, componentTotal - Math.max(before, policy.includedComponents.maxQuantity))) : included;
-          app.pendingCharges.push({ product: product._id, productName: product.name, quantity: extra, reason: r.reason || 'Componente adicional' });
+          // Lo incluido en el precio no limita la receta asignada a enfermería.
+          // Se conserva la diferencia para revisión de caja, sin inventar un
+          // cobro cuando el servicio no tiene configurados adicionales.
+          if (!automatic && policy.extraPolicy !== 'pending_charge') fail('La composición supera lo incluido en este servicio.');
+          if (automatic) inclusionException = { quantity: extra,
+            reason: allowed ? 'supera_cantidad_incluida' : 'categoria_no_incluida' };
+          if (policy.extraPolicy === 'pending_charge') app.pendingCharges.push({ product: product._id, productName: product.name,
+            quantity: extra, reason: r.reason || 'Componente adicional' });
         }
       }
       if (rule?.requirement === 'alternative') groups.set(rule.group, (groups.get(rule.group) || 0) + 1);
@@ -352,6 +359,7 @@ async function confirm(req, requestedDose, { automatic = false } = {}) {
         }
       }
       app.materials.push({ product: product._id, productCode: product.code, productName: product.name,
+        ...(inclusionException ? { inclusionException } : {}),
         profile: product.supplyProfile, quantityApplied: applied, quantityConsumed: used, waste: Math.max(0, used - applied),
         source, coveredQuantity: covered, allocations: allocations || undefined, clinicQuantity, kind: r.kind, reason: r.reason || '', holdings, movement, cost, trace, inventoryParts });
       if (r.kind === 'component') Object.assign(dose.components[Number(r.index)], { product: product._id, quantityConsumed: used, source });

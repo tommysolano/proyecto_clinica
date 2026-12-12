@@ -69,6 +69,50 @@ test('confirmación habitual resuelve bodega, materiales y saldo a favor sin sel
   assert.equal((await Prepaid.findById(s.prepaid._id)).applicationUses.length, 1);
 });
 
+for (const outsideCategory of [false, true]) {
+  test(`la receta asignada se aplica aunque ${outsideCategory ? 'la categoría no esté incluida' : 'supere el cupo comercial'}, sin cobros nuevos ni descuentos duplicados`, async () => {
+    const s = await automaticSetup({ paid: false });
+    s.service.includedComponents = { enabled: true, maxQuantity: 2,
+      categories: outsideCategory ? [] : [s.component.inventoryCategory] };
+    await s.service.save();
+    s.record.followUps[0].recetaItems[0].serumComponents[0].quantity = 4; await s.record.save();
+    ok(await s.sell([{ product: s.component._id, quantity: 1, delivery: 'en_clinica' }]));
+    const holding = await PatientItem.findOne({ product: s.component._id });
+    const request = s.apply({ baseVolumeMl: null });
+    const first = ok(await s.confirm(request)); ok(await s.confirm(request));
+    const app = await CareApplication.findById(first.application._id);
+    assert.equal(await s.stock(), 6);
+    assert.equal((await PatientItem.findById(holding._id)).remaining, 0);
+    const component = app.materials.find((m) => m.kind === 'component');
+    assert.equal(component.quantityConsumed, 4);
+    assert.equal(component.inclusionException.quantity, outsideCategory ? 3 : 1);
+    assert.equal(component.inclusionException.reason, outsideCategory ? 'categoria_no_incluida' : 'supera_cantidad_incluida');
+    assert.equal(app.pendingCharges.length, 0);
+    assert.equal(app.policy.extraPolicy, 'forbid', 'se conserva la política original');
+    assert.equal(await CareApplication.countDocuments(), 1);
+    const record = await ClinicalRecord.findById(s.record._id);
+    assert.equal(record.followUps[0].recetaItems[0].administrations.length, 1);
+  });
+}
+
+test('desbloquear el cupo comercial conserva el tope de ampollas recetadas', async () => {
+  const s = await automaticSetup();
+  const components = [{ code: s.component.code, name: s.component.name, quantityPrescribed: 1, quantityApplied: 2 }];
+  const result = ok(await s.confirm(s.apply({ components })));
+  const app = await CareApplication.findById(result.application._id);
+  assert.equal(app.dose.components[0].quantityApplied, 1);
+  assert.equal(await s.stock(), 9); assert.equal(await CareApplication.countDocuments(), 1);
+});
+
+test('la confirmación manual conserva la restricción comercial para servicios sin adicionales configurados', async () => {
+  const s = await setup({ paid: false });
+  s.service.includedComponents = { enabled: true, maxQuantity: 0, categories: [] }; await s.service.save();
+  const failed = await s.confirm(s.body());
+  assert.equal(failed.statusCode, 400);
+  assert.match(failed.payload.message, /composición supera/);
+  assert.equal(await s.stock(), 10); assert.equal(await CareApplication.countDocuments(), 0);
+});
+
 test('inyección habitual no descuenta cloruro ni equipo exclusivo de infusión, ni utiliza prepagos ajenos', async () => {
   const s = await automaticSetup({ paid: false });
   const unrelated = await H.makeProduct(s.clinicId, { name: 'Bioscanner', category: 'servicio', unlimited: true });
