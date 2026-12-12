@@ -131,11 +131,74 @@ test('ampolla omitida no consume saldo a favor y una falla de configuración no 
   const components = [{ code: s.component.code, name: s.component.name, quantityPrescribed: 1, quantityApplied: 0, omitReason: 'No indicada hoy' }];
   ok(await s.confirm(s.apply({ components })));
   assert.equal(await s.stock(), 10); assert.equal((await PatientItem.findById(holding._id)).remaining, 2);
-  await ClinicalRecord.updateOne({ _id: s.record._id }, { $set: { 'followUps.0.recetaItems.0.serumComponents.0.code': 'NO-EXISTE' } });
+  s.prepaid.applicationPolicy = { ...s.prepaid.applicationPolicy, requireAssignedWarehouse: true }; await s.prepaid.save();
+  await require('../models/Appointment').updateOne({ _id: s.apt._id }, { $set: { applicationWarehouse: null } });
   const failed = await s.confirm(s.apply());
-  assert.equal(failed.statusCode, 409);
+  assert.equal(failed.statusCode, 400);
   assert.equal(await CareApplication.countDocuments(), 1);
   assert.equal((await Prepaid.findById(s.prepaid._id)).applicationUses.length, 1);
+});
+
+for (const name of ['PLASMA RICO EN PLAQUETAS 2 ARTICULACIONES', 'OZONOTERAPIA']) {
+  test(`${name} sin insumo físico queda aplicado y disponible para el seguimiento sin inventar consumos`, async () => {
+    const s = await automaticSetup();
+    s.record.followUps[0].createdBy = new mongoose.Types.ObjectId();
+    s.record.followUps[0].recetaItems[0].serumComponents = [{ code: '', name, quantity: 1 }];
+    await s.record.save();
+    const request = s.apply({ via: 'directa' });
+    const result = ok(await s.confirm(request)); ok(await s.confirm(request));
+    const app = await CareApplication.findById(result.application._id);
+    assert.equal(app.materials.length, 0); assert.equal(app.journalEntry, null);
+    assert.equal(app.dose.components[0].name, name);
+    assert.equal(app.dose.components[0].quantityApplied, 1);
+    assert.equal(app.dose.components[0].source, 'unlinked');
+    assert.equal(await s.stock(), 10); assert.equal(await s.stock(s.base), 10);
+    assert.equal(await CareApplication.countDocuments(), 1);
+    const fresh = await ClinicalRecord.findById(s.record._id);
+    const administrations = fresh.followUps[0].recetaItems[0].administrations;
+    assert.equal(administrations.length, 1);
+    assert.equal(administrations[0].components[0].name, name);
+    assert.equal(administrations[0].components[0].quantityApplied, 1);
+    assert.equal(administrations[0].components[0].source, 'unlinked');
+    assert.equal(administrations[0].stockMoves.length, 0);
+    const summary = require('../utils/nurseApplications').aplicacionesDelTurno(fresh, s.userId);
+    assert.equal(summary[0].components[0].name, name);
+    assert.equal(summary[0].estado, 'aplicado');
+    ok(await H.runController(require('../controllers/appointmentController').nurseComplete,
+      H.mockReq(s.clinicId, s.userId, {}, { role: 'enfermero', params: { id: String(s.apt._id) } })));
+    const completed = await ClinicalRecord.findById(s.record._id);
+    const followUp = completed.followUps.find((f) => f.kind === 'enfermeria');
+    assert.ok(followUp, 'se genera el seguimiento de enfermería al terminar');
+    assert.ok(followUp.observaciones.includes(name));
+    assert.equal(followUp.aplicaciones[0].components[0].name, name);
+    assert.equal(followUp.aplicaciones[0].estado, 'aplicado');
+    const view = ok(await H.runController(clinical.getFollowUpsByAppointment,
+      H.mockReq(s.clinicId, s.userId, {}, { role: 'enfermero', params: { appointmentId: String(s.apt._id) } })));
+    assert.ok(view.followUps.some((f) => String(f._id) === String(followUp._id)), 'el seguimiento se puede ver desde la cita');
+  });
+}
+
+test('una preparación con procedimiento sin vínculo descuenta únicamente las ampollas identificadas y sus pendientes', async () => {
+  const s = await automaticSetup();
+  s.record.followUps[0].recetaItems[0].serumComponents.push({ code: 'PROC-SIN-INSUMO', name: 'OZONOTERAPIA', quantity: 1 });
+  await s.record.save();
+  ok(await s.sell([{ product: s.component._id, quantity: 2, delivery: 'en_clinica' }]));
+  const holding = await PatientItem.findOne({ product: s.component._id });
+  const request = s.apply(); ok(await s.confirm(request)); ok(await s.confirm(request));
+  assert.equal(await s.stock(), 9); assert.equal(await s.stock(s.base), 9);
+  assert.equal((await PatientItem.findById(holding._id)).remaining, 1);
+  const app = await CareApplication.findOne();
+  assert.equal(app.dose.components.length, 2);
+  assert.equal(app.dose.components[1].source, 'unlinked');
+  assert.equal(app.materials.filter((m) => m.kind === 'component').length, 1);
+});
+
+test('el navegador no puede declarar una ampolla identificada como sin vínculo para evitar su descuento', async () => {
+  const s = await automaticSetup();
+  ok(await s.confirm(s.apply({ unlinkedComponents: [{ index: 0, code: s.component.code }] })));
+  assert.equal(await s.stock(), 9);
+  const app = await CareApplication.findOne();
+  assert.notEqual(app.dose.components[0].source, 'unlinked');
 });
 
 for (const volume of [null, 250, 1000]) {

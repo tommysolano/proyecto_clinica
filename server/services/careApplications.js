@@ -242,9 +242,15 @@ async function confirm(req, requestedDose, { automatic = false } = {}) {
       if (componentRows.has(Number(r.index))) fail('Una línea de receta aparece dos veces.');
       componentRows.set(Number(r.index), r);
     }
+    const unlinkedComponents = new Set(automatic ? (req.body.unlinkedComponents || []).map((c) => Number(c.index)) : []);
     for (const [index, c] of dose.components.entries()) {
       if (!(c.quantityApplied > 0) || req.body.wasteOnly) continue;
       const r = componentRows.get(index); const product = r && productMap.get(id(r.product));
+      if (!r && unlinkedComponents.has(index)) {
+        Object.assign(c, { product: null, quantityConsumed: 0, source: 'unlinked' });
+        app.warnings.push(`Se registró «${c.name}» en el seguimiento sin movimiento de inventario, al no tener un insumo físico identificado.`);
+        continue;
+      }
       if (!product) fail(`Vincula «${c.name}» con un producto del inventario. No se omitirá su consumo silenciosamente.`);
       if (c.code && c.code !== product.code && !(policy.allowSubstitution && String(r.reason || '').trim())) fail(`La sustitución de «${c.name}» requiere autorización en la configuración y un motivo.`);
     }
@@ -373,7 +379,7 @@ async function confirm(req, requestedDose, { automatic = false } = {}) {
       && (policy.requireBase || policy.baseProducts.length > 0) && !app.materials.some((m) => m.kind === 'base');
     if (unresolvedBase) app.warnings.push('Aplicación registrada. El cloruro no se descontó porque no se identificó una presentación única para el volumen indicado.');
     if (!automatic && !req.body.wasteOnly && policy.requireBase && dose.via !== 'directa' && !app.materials.some((m) => m.kind === 'base')) fail('Selecciona el cloruro o solución base utilizado.');
-    if (!app.materials.length && !unresolvedBase) fail('Registra los materiales utilizados o preparados.');
+    if (!app.materials.length && !unresolvedBase && !unlinkedComponents.size) fail('Registra los materiales utilizados o preparados.');
     if (req.body.wasteOnly && !String(req.body.note || '').trim()) fail('Registra el motivo de la preparación sin aplicación.');
     if (prepaid && !req.body.wasteOnly) {
       const c = (await clasificarUsos([prepaid], session)).get(id(prepaid));

@@ -59,7 +59,7 @@ module.exports = async function resolve(req, ctx, dose, session) {
   const prepaid = exempt ? null : available.find((p) => p.uses.some((u) => id(u.appointment) === id(appointment))) || available[0];
   const policy = prepaid?.applicationPolicy?.mode === 'application' ? prepaid.applicationPolicy : snapshot(service);
   const body = { operationId: req.body.operationId, appointment: appointment?._id,
-    applicationService: service._id, prepaid: prepaid?._id, materials: [] };
+    applicationService: service._id, prepaid: prepaid?._id, materials: [], unlinkedComponents: [] };
   let sale = null; let line = null;
   if (prepaid?.applicationPolicy?.mode !== 'application' && prepaid) {
     sale = await Sale.findOne({ _id: prepaid.sale, clinic: { $in: clinics }, status: { $ne: 'anulada' } }).session(session);
@@ -120,7 +120,13 @@ module.exports = async function resolve(req, ctx, dose, session) {
     if (!(c.quantityApplied > 0)) return;
     const matches = products.filter((p) => c.code && p.code === c.code);
     const product = matches.find((p) => id(p.clinic) === id(service.clinic)) || (matches.length === 1 ? matches[0] : null);
-    if (!product) fail(`Caja o administración debe vincular «${c.name}» con su producto de inventario.`);
+    if (!product) {
+      // Procedimientos u otros componentes sin equivalencia física conservan
+      // el registro clínico. No adivinar productos ni emitir salidas ficticias.
+      body.unlinkedComponents.push({ index, code: c.code || '', name: c.name,
+        quantityApplied: c.quantityApplied });
+      return;
+    }
     add(product, product.supplyProfile?.wholeUnits !== false ? Math.ceil(c.quantityApplied) : c.quantityApplied,
       { kind: 'component', index, quantityApplied: c.quantityApplied });
   });
