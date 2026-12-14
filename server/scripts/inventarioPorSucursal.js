@@ -39,6 +39,30 @@ const DUENA = { BOD004: 'Extensión', BOD005: 'Laboratorio' };
 const TASK_KEY = 'inventario-por-sucursal-2026-12-14';
 const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** Reintenta lo que Atlas rechace por estar ocupado (hasta 6 veces, esperando cada vez más). */
+async function conReintento(fn, intentos = 6) {
+  for (let i = 1; ; i += 1) {
+    try { return await fn(); } catch (e) {
+      if (i >= intentos) throw e;
+      console.log(`    … la base respondió ocupada (${String(e.message).slice(0, 60)}); reintento ${i}/${intentos - 1}`);
+      await esperar(3000 * i);
+    }
+  }
+}
+
+/** Pone `clinic: duena` a los documentos del filtro, de 500 en 500. Devuelve cuántos cambió. */
+async function enTandas(Model, filtro, duena) {
+  const ids = await conReintento(() => Model.find(filtro).distinct('_id'));
+  let n = 0;
+  for (let i = 0; i < ids.length; i += 500) {
+    const tanda = ids.slice(i, i + 500);
+    const r = await conReintento(() => Model.updateMany({ _id: { $in: tanda }, clinic: { $ne: duena } }, { $set: { clinic: duena } }));
+    n += r.modifiedCount;
+    await esperar(200);
+  }
+  return n;
+}
+
 (async () => {
   const opts = parseArgs();
   const once = process.argv.includes('--once');
@@ -171,15 +195,16 @@ const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
     console.log(`  ${wh.code} → ${nombre.get(String(duena))}: capas ${txt(capas)} · movimientos ${txt(movs)}`);
     (await InventoryLayer.distinct('product', filtro)).forEach((p) => productos.add(String(p)));
     if (opts.dryRun) continue;
-    const [c, m] = await Promise.all([
-      InventoryLayer.updateMany(filtro, { $set: { clinic: duena } }),
-      InventoryMovement.updateMany(filtro, { $set: { clinic: duena } }),
-    ]);
-    resumen[wh.code] = { capas: (resumen[wh.code]?.capas || 0) + c.modifiedCount, movimientos: (resumen[wh.code]?.movimientos || 0) + m.modifiedCount };
+    // En tandas de 500 y con reintentos: un solo updateMany de ~8.000 documentos hizo que
+    // Atlas (M0) respondiera «ocupado o sobrecargado» en el primer despliegue (14-12-2026).
+    const capasN = await enTandas(InventoryLayer, filtro, duena);
+    const movsN = await enTandas(InventoryMovement, filtro, duena);
+    resumen[wh.code] = { capas: (resumen[wh.code]?.capas || 0) + capasN, movimientos: (resumen[wh.code]?.movimientos || 0) + movsN };
+    console.log(`    ✔ ${capasN} capas y ${movsN} movimientos`);
   }
   console.log(`  stock por sucursal a recalcular: ${productos.size} productos`);
   if (!opts.dryRun) {
-    for (const p of productos) await syncProductStock(p);
+    for (const p of productos) await conReintento(() => syncProductStock(p));
     console.log('  ✔ aplicado');
   }
   };
