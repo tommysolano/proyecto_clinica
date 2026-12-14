@@ -23,7 +23,8 @@ const hoy = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Gu
 const fecha = (d) => (d ? new Date(d).toLocaleString('es-EC', { timeZone: 'America/Guayaquil', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
 const fechaCorta = (d) => (d ? new Date(d).toLocaleDateString('es-EC', { timeZone: 'America/Guayaquil', day: '2-digit', month: '2-digit', year: 'numeric' }) : '');
 const nuevaLinea = () => ({ key: `l${Math.random().toString(36).slice(2, 9)}`, product: '', quantity: '' });
-const bodegaTxt = (w) => (w ? (w.code ? `${w.code} — ${w.name}` : w.name) : '—');
+// Se muestra el NOMBRE de la bodega: el código (BOD004…) no le dice nada a quien atiende (dic-2026).
+const bodegaTxt = (w) => (w ? (w.name || w.code || '—') : '—');
 
 const ESTADO = {
   PENDIENTE: 'bg-amber-100 text-amber-800',
@@ -293,7 +294,7 @@ function NuevaSolicitudModal({ isOpen, onClose, bodega, bodegas, stock, products
                     return (
                       <div className="text-[11px] mt-1 space-y-0.5">
                         {bodegaOrigen
-                          ? <p className={falta || enOrigen <= 0 ? 'text-rose-600' : 'text-slate-600'}>Hay en {bodegaOrigen.code || bodegaOrigen.name}: <b>{fmt(enOrigen)}</b>{falta ? ' (no alcanza para lo que pides)' : ''}</p>
+                          ? <p className={falta || enOrigen <= 0 ? 'text-rose-600' : 'text-slate-600'}>Hay en {bodegaTxt(bodegaOrigen)}: <b>{fmt(enOrigen)}</b>{falta ? ' (no alcanza para lo que pides)' : ''}</p>
                           : <p className="text-slate-400">Escoge la bodega para ver cuánto tiene.</p>}
                         {bodega && <p className="text-slate-500">En tu bodega: <b>{fmt(hayEn(bodega._id, l.product))}</b></p>}
                         {otras.length > 0 && (
@@ -307,7 +308,7 @@ function NuevaSolicitudModal({ isOpen, onClose, bodega, bodegas, stock, products
                                 title="Pedir a esta bodega"
                                 className="mr-1.5 px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 cursor-pointer hover:bg-sky-100"
                               >
-                                {x.w.code || x.w.name} · {fmt(x.qty)}
+                                {bodegaTxt(x.w)} · {fmt(x.qty)}
                               </button>
                             ))}
                           </p>
@@ -394,10 +395,6 @@ function AtenderModal({ solicitud, onClose, onDone }) {
     return fila?.warehouses.find((w) => String(w.warehouse?._id) === String(whId))?.qty || 0;
   };
   const contado = (productId, whId) => fisico.find((f) => String(f.product) === String(productId) && String(f.warehouse) === String(whId)) || null;
-  /** Bodegas (distintas del destino) donde el sistema dice que hay, para orientar la elección. */
-  const dondeHay = (productId) => origenes
-    .map((w) => ({ w, qty: sistema(productId, w._id) }))
-    .filter((x) => x.qty > 0);
 
   /** Bodega de la que sale el ítem: la suya si se escogió una, si no la principal. */
   const origenDe = (pid) => origenItem[pid] || origen;
@@ -484,14 +481,14 @@ function AtenderModal({ solicitud, onClose, onDone }) {
             const entregado = editando ? Number(it.approvedQty || 0) : 0;
             const adicional = Number((q - entregado).toFixed(4));
             const excede = hay != null && adicional > hay;
-            const otras = dondeHay(pid);
+            const todas = origenes.map((w) => ({ w, qty: sistema(pid, w._id) }));
             return (
               <div key={pid} className="p-3 grid grid-cols-12 gap-2 items-start">
                 <div className="col-span-12 sm:col-span-8 text-sm">
                   <p className="font-medium text-slate-800">{it.productName}</p>
                   <p className="text-xs text-slate-500">Pedido: <b>{fmt(it.quantity)}</b></p>
                   {/* Cuánto tiene ya la bodega que pide (dic-2026: para decidir cuánto enviar). */}
-                  <p className="text-xs text-slate-500">Tiene {solicitud.toWarehouse?.code || 'la bodega que pide'}: <b>{fmt(sistema(pid, destinoId))}</b></p>
+                  <p className="text-xs text-slate-500">Tiene {solicitud.toWarehouse ? bodegaTxt(solicitud.toWarehouse) : 'la bodega que pide'}: <b>{fmt(sistema(pid, destinoId))}</b></p>
                   {editando && <p className="text-xs text-slate-500">Ya entregado: <b>{fmt(entregado)}</b> · Falta: <b>{fmt(Math.max(0, it.quantity - entregado))}</b></p>}
                   {origen ? (
                     <div className="text-[11px] mt-0.5 space-y-0.5">
@@ -508,22 +505,6 @@ function AtenderModal({ solicitud, onClose, onDone }) {
                           ))}
                         </select>
                       </div>
-                      {/* No alcanza en la bodega escogida: atajo a las bodegas donde sí hay. */}
-                      {hay < Number(it.quantity) && otras.some((x) => String(x.w._id) !== String(desde)) && (
-                        <p className="text-slate-500">
-                          Hay en:{' '}
-                          {otras.filter((x) => String(x.w._id) !== String(desde)).map((x) => (
-                            <button
-                              key={x.w._id}
-                              type="button"
-                              onClick={() => setOrigenItem((o) => ({ ...o, [pid]: String(x.w._id) === String(origen) ? '' : String(x.w._id) }))}
-                              className="mr-1.5 px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 cursor-pointer hover:bg-sky-100"
-                            >
-                              {x.w.code || x.w.name} · {fmt(x.qty)}
-                            </button>
-                          ))}
-                        </p>
-                      )}
                       <p className={hay > 0 ? 'text-slate-500' : 'text-rose-600'}>Sistema en {propia ? nombreBodega(desde) : 'origen'}: <b>{fmt(hay)}</b></p>
                       <p className="text-slate-500">
                         Toma física:{' '}
@@ -532,13 +513,41 @@ function AtenderModal({ solicitud, onClose, onDone }) {
                           : <span className="text-slate-400">sin contar en esta bodega</span>}
                       </p>
                     </div>
-                  ) : (
-                    <p className="text-[11px] text-slate-500 mt-0.5">
-                      {otras.length
-                        ? <>Hay en: {otras.map((x) => `${x.w.name} ${fmt(x.qty)}`).join(' · ')}</>
-                        : <span className="text-rose-600">Sin stock en ninguna otra bodega</span>}
-                    </p>
-                  )}
+                  ) : null}
+                  {/*
+                    Cuánto hay en TODAS las demás bodegas, también las que tienen 0
+                    (dic-2026: lo pidió quien atiende). Con bodega principal escogida,
+                    tocar una con stock hace que ese ítem salga de ella.
+                  */}
+                  <div className="text-[11px] mt-1.5">
+                    <p className="text-slate-500 mb-0.5">Stock en las demás bodegas:</p>
+                    {todas.length === 0
+                      ? <span className="text-slate-400">No hay otras bodegas</span>
+                      : (
+                        <div className="flex flex-wrap gap-1">
+                          {todas.map((x) => {
+                            const elegida = origen && String(x.w._id) === String(desde);
+                            const cls = `px-1.5 py-0.5 rounded border ${
+                              elegida ? 'bg-sky-600 text-white border-sky-600'
+                                : x.qty > 0 ? 'bg-sky-50 text-sky-700 border-sky-200' : 'bg-slate-50 text-slate-400 border-slate-200'}`;
+                            return origen && x.qty > 0 && !elegida ? (
+                              <button
+                                key={x.w._id}
+                                type="button"
+                                title="Sacar este ítem de esta bodega"
+                                onClick={() => setOrigenItem((o) => ({ ...o, [pid]: String(x.w._id) === String(origen) ? '' : String(x.w._id) }))}
+                                className={`${cls} cursor-pointer hover:bg-sky-100`}
+                              >
+                                {bodegaTxt(x.w)}: <b>{fmt(x.qty)}</b>
+                              </button>
+                            ) : (
+                              <span key={x.w._id} className={cls}>{bodegaTxt(x.w)}: <b>{fmt(x.qty)}</b></span>
+                            );
+                          })}
+                        </div>
+                      )}
+                    {todas.length > 0 && !todas.some((x) => x.qty > 0) && <p className="text-rose-600 mt-0.5">Sin stock en ninguna otra bodega</p>}
+                  </div>
                 </div>
                 <div className="col-span-12 sm:col-span-4">
                   <NumericInput
