@@ -12,7 +12,8 @@ import DateInput from '../components/DateInput';
 
 /**
  * SOLICITUDES DE TRASLADO (nov-2026).
- *  - Quien tiene un punto de emisión con bodega pide ítems PARA su bodega.
+ *  - Quien tiene un punto de emisión con bodega pide ítems PARA su bodega, y escoge A QUÉ bodega
+ *    se los pide viendo cuánto hay en ella (dic-2026).
  *  - Administrador / contabilidad las atiende: escoge desde qué bodega salen (viendo el stock del
  *    sistema y lo contado en la toma física de cada una), ajusta cantidades y aprueba, lo que
  *    ejecuta el traslado; o la rechaza con un motivo.
@@ -38,6 +39,8 @@ export default function TransferRequests() {
   const [ctx, setCtx] = useState(null);
   const [filtro, setFiltro] = useState('PENDIENTE');
   const [products, setProducts] = useState([]);
+  // Stock del sistema por bodega: { [bodega]: { [producto]: cantidad } }.
+  const [stockBodegas, setStockBodegas] = useState({});
   const [nueva, setNueva] = useState(false);
   const [atender, setAtender] = useState(null);
 
@@ -47,7 +50,9 @@ export default function TransferRequests() {
     api.get('/transfer-requests/context').then((r) => setCtx(r.data)).catch(() => setCtx({ canManage: false, canRequest: false }));
   }, []);
   useEffect(() => {
-    if (nueva) api.get('/products').then((r) => setProducts((r.data || []).filter(esTrasladable))).catch(() => {});
+    if (!nueva) return;
+    api.get('/products').then((r) => setProducts((r.data || []).filter(esTrasladable))).catch(() => {});
+    api.get('/transfer-requests/stock').then((r) => setStockBodegas(r.data || {})).catch(() => setStockBodegas({}));
   }, [nueva]);
 
   const retirar = async (s) => {
@@ -95,7 +100,7 @@ export default function TransferRequests() {
       )}
       {ctx?.canRequest && (
         <p className="text-sm text-slate-600">
-          Tus solicitudes llegan a la bodega <b>{bodegaTxt(ctx.bodega)}</b> de tu punto {ctx.punto?.serie}. Un administrador decide desde qué bodega salen.
+          Tus solicitudes llegan a la bodega <b>{bodegaTxt(ctx.bodega)}</b> de tu punto {ctx.punto?.serie}. Escoges a qué bodega se las pides; un administrador las aprueba.
         </p>
       )}
 
@@ -127,7 +132,7 @@ export default function TransferRequests() {
                     {s.requestedBy?.name || '—'}
                     {s.puntoEmision && <span className="text-slate-400"> · punto {s.puntoEmision.establecimiento}-{s.puntoEmision.codigo}</span>}
                     {' · '}para <b>{bodegaTxt(s.toWarehouse)}</b>
-                    {s.fromWarehouse && (s.deliveries?.length || 0) <= 1 && <> · desde <b>{bodegaTxt(s.fromWarehouse)}</b></>}
+                    {s.fromWarehouse && (s.deliveries?.length || 0) <= 1 && <> · {s.status === 'PENDIENTE' ? 'pedida a' : 'desde'} <b>{bodegaTxt(s.fromWarehouse)}</b></>}
                   </p>
                   {s.notes && <p className="text-xs text-slate-500 mt-1 italic">«{s.notes}»</p>}
                 </div>
@@ -195,6 +200,8 @@ export default function TransferRequests() {
         isOpen={nueva}
         onClose={() => setNueva(false)}
         bodega={ctx?.bodega}
+        bodegas={ctx?.bodegas || []}
+        stock={stockBodegas}
         products={products}
         onDone={() => { setFiltro('PENDIENTE'); cargar(); }}
       />
@@ -207,19 +214,31 @@ export default function TransferRequests() {
   );
 }
 
-/** Pedir ítems para la bodega del punto. */
-function NuevaSolicitudModal({ isOpen, onClose, bodega, products, onDone }) {
+/**
+ * Pedir ítems para la bodega del punto, escogiendo A QUÉ bodega se le piden (dic-2026). Cada
+ * línea muestra cuánto hay de ese producto en la bodega escogida y en la propia.
+ */
+function NuevaSolicitudModal({ isOpen, onClose, bodega, bodegas, stock, products, onDone }) {
   const [lines, setLines] = useState([nuevaLinea()]);
   const [notes, setNotes] = useState('');
+  const [origen, setOrigen] = useState('');
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => { if (isOpen) { setLines([nuevaLinea()]); setNotes(''); } }, [isOpen]);
+  useEffect(() => { if (isOpen) { setLines([nuevaLinea()]); setNotes(''); setOrigen(''); } }, [isOpen]);
+
+  const hayEn = (whId, pid) => Number(stock?.[String(whId)]?.[String(pid)] || 0);
+  const bodegaOrigen = bodegas.find((w) => String(w._id) === String(origen)) || null;
+  /** Otras bodegas (ni la propia ni la escogida) donde sí hay, para orientar. */
+  const otrasConStock = (pid) => bodegas
+    .filter((w) => String(w._id) !== String(origen) && hayEn(w._id, pid) > 0)
+    .map((w) => ({ w, qty: hayEn(w._id, pid) }));
 
   const setLinea = (key, campo, valor) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, [campo]: valor } : l)));
   const llenas = lines.filter((l) => l.product && Number(l.quantity) > 0);
 
   const enviar = async (e) => {
     e.preventDefault();
+    if (!origen) return toast.error('Escoge a qué bodega le pides');
     if (!llenas.length) return toast.error('Agrega al menos un producto con cantidad');
     const repetido = llenas.map((l) => String(l.product)).find((p, i, arr) => arr.indexOf(p) !== i);
     if (repetido) return toast.error('Hay un producto repetido: júntalo en una sola línea');
@@ -227,6 +246,7 @@ function NuevaSolicitudModal({ isOpen, onClose, bodega, products, onDone }) {
     try {
       const r = await api.post('/transfer-requests', {
         items: llenas.map((l) => ({ product: l.product, quantity: Number(l.quantity) })),
+        fromWarehouse: origen,
         notes,
       });
       toast.success(`Solicitud ${r.data?.code || ''} enviada`);
@@ -243,6 +263,13 @@ function NuevaSolicitudModal({ isOpen, onClose, bodega, products, onDone }) {
     <Modal isOpen={isOpen} onClose={onClose} title="Nueva solicitud de traslado" size="lg">
       <form onSubmit={enviar} className="space-y-4">
         <p className="text-sm text-slate-600">Destino: <b>{bodegaTxt(bodega)}</b> (la bodega de tu punto de emisión).</p>
+        <Field label="¿A qué bodega le pides?" required>
+          <select value={origen} onChange={(e) => setOrigen(e.target.value)} className="w-full border border-slate-200 rounded-xl px-3.5 py-2.5">
+            <option value="">Seleccione…</option>
+            {bodegas.map((w) => <option key={w._id} value={w._id}>{bodegaTxt(w)}</option>)}
+          </select>
+          <p className="text-[11px] text-slate-500 mt-1">En cada producto verás cuánto tiene esa bodega según el sistema.</p>
+        </Field>
         <div className="border border-slate-200 rounded-xl overflow-hidden">
           <div className="flex items-center justify-between px-3 py-2 bg-slate-50 border-b border-slate-200">
             <span className="text-sm font-semibold text-slate-700">Productos que necesitas</span>
@@ -259,6 +286,35 @@ function NuevaSolicitudModal({ isOpen, onClose, bodega, products, onDone }) {
               <div key={l.key} className="p-3 grid grid-cols-12 gap-2 items-start">
                 <div className="col-span-12 sm:col-span-7">
                   <ProductSelect products={products} value={l.product} onChange={(v) => setLinea(l.key, 'product', v)} placeholder="Buscar producto…" />
+                  {l.product && (() => {
+                    const enOrigen = origen ? hayEn(origen, l.product) : null;
+                    const falta = enOrigen != null && Number(l.quantity) > 0 && Number(l.quantity) > enOrigen;
+                    const otras = falta || enOrigen === 0 ? otrasConStock(l.product) : [];
+                    return (
+                      <div className="text-[11px] mt-1 space-y-0.5">
+                        {bodegaOrigen
+                          ? <p className={falta || enOrigen <= 0 ? 'text-rose-600' : 'text-slate-600'}>Hay en {bodegaOrigen.code || bodegaOrigen.name}: <b>{fmt(enOrigen)}</b>{falta ? ' (no alcanza para lo que pides)' : ''}</p>
+                          : <p className="text-slate-400">Escoge la bodega para ver cuánto tiene.</p>}
+                        {bodega && <p className="text-slate-500">En tu bodega: <b>{fmt(hayEn(bodega._id, l.product))}</b></p>}
+                        {otras.length > 0 && (
+                          <p className="text-slate-500">
+                            También hay en:{' '}
+                            {otras.map((x) => (
+                              <button
+                                key={x.w._id}
+                                type="button"
+                                onClick={() => setOrigen(String(x.w._id))}
+                                title="Pedir a esta bodega"
+                                className="mr-1.5 px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 cursor-pointer hover:bg-sky-100"
+                              >
+                                {x.w.code || x.w.name} · {fmt(x.qty)}
+                              </button>
+                            ))}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
                 <div className="col-span-9 sm:col-span-4">
                   <NumericInput
@@ -288,7 +344,7 @@ function NuevaSolicitudModal({ isOpen, onClose, bodega, products, onDone }) {
         </Field>
         <div className="flex justify-end gap-2">
           <button type="button" onClick={onClose} className="px-4 py-2 bg-slate-200 rounded-xl cursor-pointer border-none">Cancelar</button>
-          <button disabled={saving || !llenas.length} className="px-4 py-2 bg-emerald-600 text-white rounded-xl disabled:opacity-50 cursor-pointer border-none">
+          <button disabled={saving || !llenas.length || !origen} className="px-4 py-2 bg-emerald-600 text-white rounded-xl disabled:opacity-50 cursor-pointer border-none">
             {saving ? 'Enviando…' : 'Enviar solicitud'}
           </button>
         </div>
@@ -404,7 +460,8 @@ function AtenderModal({ solicitud, onClose, onDone }) {
       <div className="space-y-4">
         {editando && <p className="text-sm text-sky-800 bg-sky-50 rounded-xl p-3">Indica el nuevo total entregado de cada producto. Solo se trasladará la cantidad adicional, desde las bodegas que escojas para esta entrega. Las entregas anteriores se conservan.</p>}
         <p className="text-sm text-slate-600">
-          {solicitud.requestedBy?.name || '—'} pide para <b>{bodegaTxt(solicitud.toWarehouse)}</b>.
+          {solicitud.requestedBy?.name || '—'} pide para <b>{bodegaTxt(solicitud.toWarehouse)}</b>
+          {!editando && solicitud.fromWarehouse && <> a <b>{bodegaTxt(solicitud.fromWarehouse)}</b></>}.
           {solicitud.notes && <span className="block text-xs italic text-slate-500 mt-0.5">«{solicitud.notes}»</span>}
         </p>
 
@@ -433,6 +490,8 @@ function AtenderModal({ solicitud, onClose, onDone }) {
                 <div className="col-span-12 sm:col-span-8 text-sm">
                   <p className="font-medium text-slate-800">{it.productName}</p>
                   <p className="text-xs text-slate-500">Pedido: <b>{fmt(it.quantity)}</b></p>
+                  {/* Cuánto tiene ya la bodega que pide (dic-2026: para decidir cuánto enviar). */}
+                  <p className="text-xs text-slate-500">Tiene {solicitud.toWarehouse?.code || 'la bodega que pide'}: <b>{fmt(sistema(pid, destinoId))}</b></p>
                   {editando && <p className="text-xs text-slate-500">Ya entregado: <b>{fmt(entregado)}</b> · Falta: <b>{fmt(Math.max(0, it.quantity - entregado))}</b></p>}
                   {origen ? (
                     <div className="text-[11px] mt-0.5 space-y-0.5">

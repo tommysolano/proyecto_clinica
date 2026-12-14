@@ -210,7 +210,7 @@ test('editar no crea un segundo Tratamiento a partir de las derivaciones', async
   );
 });
 
-test('el inventario de un compuesto se mueve por la DIFERENCIA, no otra vez entero', async () => {
+test('recetar o editar la receta de un compuesto NO mueve inventario (se descuenta al vender o aplicar)', async () => {
   const { clinicId, patient, doctor } = await seed();
   const ampolla = await H.makeProduct(clinicId, { name: 'Vitamina C', category: 'insumo', salePrice: 5, stock: 100 });
   const compuesto = await H.makeProduct(clinicId, {
@@ -226,12 +226,12 @@ test('el inventario de un compuesto se mueve por la DIFERENCIA, no otra vez ente
       componentsUsed: [{ product: ampolla._id, name: 'Vitamina C', quantity: 1 }],
     }],
   });
-  assert.equal((await Product.findById(ampolla._id)).stock, 98, 'al recetar salieron 2');
+  assert.equal((await Product.findById(ampolla._id)).stock, 100, 'recetar no descuenta');
 
   const { fu } = await ultimo(patient._id);
   const linea = fu.recetaItems[0];
 
-  // Se corrige a 3 unidades: solo debe salir 1 más.
+  // Se corrige a 3 unidades: tampoco sale nada.
   await editar(clinicId, doctor, patient, fu._id, {
     descripcion: 'Refuerzo',
     recetaItems: [{
@@ -239,13 +239,13 @@ test('el inventario de un compuesto se mueve por la DIFERENCIA, no otra vez ente
       componentsUsed: [{ product: ampolla._id, name: 'Vitamina C', quantity: 1 }],
     }],
   });
-  assert.equal((await Product.findById(ampolla._id)).stock, 97, 'solo la diferencia');
+  assert.equal((await Product.findById(ampolla._id)).stock, 100, 'editar la receta no descuenta');
 
-  // Se quita la línea entera: el stock VUELVE.
+  // Se quita la línea entera: nada que devolver.
   await editar(clinicId, doctor, patient, fu._id, { descripcion: 'Refuerzo', recetaItems: [] });
   assert.equal(
     (await Product.findById(ampolla._id)).stock, 100,
-    'lo que ya no está recetado tiene que volver a la percha',
+    'la percha no cambia por recetar',
   );
 });
 

@@ -502,6 +502,8 @@ const cruzaComponentesAplicados = (serumComponents, enviados) => {
       omitReason: puesta < recetada ? String(enviado?.omitReason || '').trim() : '',
       // Inyectada aparte o dentro de la bolsa. Sin dato, en el suero (lo de siempre).
       via: enviado?.via === 'directa' ? 'directa' : 'suero',
+      // Pedido de CAMBIO por otra ampolla (se valida en el servidor, ver serumSubstitutes).
+      ...(puesta > 0 && enviado?.substituteProduct ? { substituteProduct: String(enviado.substituteProduct) } : {}),
     };
   });
 };
@@ -1767,27 +1769,12 @@ exports.addFollowUp = async (req, res) => {
     // y de ahí sale la cita que se le deja preparada a enfermería (más abajo).
     const sueros = hydratedItems.filter((it) => it.isSerum);
 
-    // Descontar del inventario los componentes de los items compuestos recetados.
-    try {
-      const InventoryMovement = require('../models/InventoryMovement');
-      for (const it of hydratedItems) {
-        if (!it.isComposite || !it.componentsUsed.length) continue;
-        for (const comp of it.componentsUsed) {
-          const compProduct = await Product.findOne({ _id: comp.product, clinic: require('../utils/catalogoEmpresa').filtroCatalogo(req.clinicId) });
-          if (!compProduct || compProduct.unlimited) continue;
-          const qty = comp.quantity * Number(it.quantity || 1);
-          await require('../utils/accounting').runInTransaction(async (session) => {
-            await require('../utils/itemsDelPaciente').salidaDeInventario({
-              clinicId: req.clinicId, product: compProduct, quantity: qty,
-              reason: `Componente de ${it.name} (receta)`, sourceModel: 'ClinicalRecord',
-              userId: req.user._id, session,
-            });
-          });
-        }
-      }
-    } catch (e) {
-      console.warn('No se pudo descontar componentes del inventario:', e.message);
-    }
+    /**
+     * RECETAR NO MUEVE INVENTARIO (14-12-2026, decisión de la clínica). Antes los componentes
+     * de un ítem compuesto salían al GUARDAR la receta, sin bodega y aunque el paciente nunca
+     * lo comprara (y otra vez al venderlo). Ahora sale solo cuando se vende y se lo lleva, o
+     * —si lo deja precancelado— cuando se le aplica o lo retira, de la bodega ya configurada.
+     */
 
     // --- Crear automáticamente un Tratamiento si la receta tiene items de tipo servicio/programa ---
     let autoTreatmentId = treatment || null;
@@ -2289,62 +2276,13 @@ exports.updateFollowUp = async (req, res) => {
       };
     });
 
-    /**
-     * Inventario de los ítems COMPUESTOS: solo la diferencia.
-     *
-     * Al crear se descuenta todo lo recetado. Al editar, volver a descontarlo
-     * dejaría la percha mintiendo el doble. Se compara producto por producto lo
-     * que decía la receta con lo que dice ahora y se mueve únicamente el delta:
-     * si se quitó una línea, el stock VUELVE.
-     */
     const traceable = await require('../models/CareApplication').find({ record: record._id, followUp: fu._id }).select('item').lean();
     if (traceable.some((a) => !hydratedItems.some((it) => String(it._id) === String(a.item) && it.isSerum
       && Number(it.quantity) >= (it.administrations || []).length))) {
       return res.status(409).json({ message: 'Conserva las líneas y dosis con aplicaciones trazables. Registra las correcciones desde la trazabilidad de la aplicación.' });
     }
-    const totalesComponentes = (lista) => {
-      const m = new Map();
-      for (const it of lista || []) {
-        if (!it.isComposite || !(it.componentsUsed || []).length) continue;
-        for (const c of it.componentsUsed) {
-          const k = String(c.product);
-          m.set(k, (m.get(k) || 0) + Number(c.quantity || 0) * Number(it.quantity || 1));
-        }
-      }
-      return m;
-    };
-    try {
-      const InventoryMovement = require('../models/InventoryMovement');
-      const antes = totalesComponentes(fu.recetaItems);
-      const ahora = totalesComponentes(hydratedItems);
-      const productos = new Set([...antes.keys(), ...ahora.keys()]);
-      for (const pid of productos) {
-        const delta = (ahora.get(pid) || 0) - (antes.get(pid) || 0);
-        if (!delta) continue;
-        // eslint-disable-next-line no-await-in-loop
-        const prod = await Product.findOne({ _id: pid, clinic: require('../utils/catalogoEmpresa').filtroCatalogo(req.clinicId) });
-        if (!prod || prod.unlimited) continue;
-        await require('../utils/accounting').runInTransaction(async (session) => {
-          if (delta > 0) {
-            await require('../utils/itemsDelPaciente').salidaDeInventario({
-              clinicId: req.clinicId, product: prod, quantity: delta,
-              reason: 'Corrección de receta (seguimiento editado)', sourceModel: 'ClinicalRecord',
-              sourceRef: record._id, userId: req.user._id, session,
-            });
-          } else {
-            const kardex = require('../utils/kardex');
-            await kardex.receiveStock({ clinicId: req.clinicId, product: pid, quantity: -delta,
-              unitCost: prod.averageCost || prod.purchasePrice || 0, sourceModel: 'ClinicalRecord', sourceRef: record._id }, session);
-            const cur = await kardex.currentStock({ clinicId: req.clinicId, product: pid }, session);
-            await InventoryMovement.create([{ clinic: req.clinicId, product: pid, type: 'entrada', quantity: -delta,
-              balanceAfter: cur.qty, movementDate: new Date(), sourceModel: 'ClinicalRecord', sourceRef: record._id,
-              reason: 'Corrección de receta (seguimiento editado)', createdBy: req.user._id }], { session });
-          }
-        });
-      }
-    } catch (e) {
-      console.warn('No se pudo ajustar el inventario al editar el seguimiento:', e.message);
-    }
+    // Editar la receta tampoco mueve inventario (14-12-2026): recetar no descuenta nada, así
+    // que no hay diferencia que devolver ni descontar.
 
     // ── Los campos ──
     // `undefined` significa "no lo mandes"; el cliente envía el formulario
@@ -2503,6 +2441,12 @@ exports.administerSerum = async (req, res) => {
      * cloruro queda vacío para que el parte no diga que entraron 500 ml que
      * nunca se abrieron. Del inventario sale lo mismo: las ampollas puestas.
      */
+    // CAMBIO DE AMPOLLA (14-12-2026): se valida y se deja escrito qué se puso en su lugar.
+    try {
+      await require('../services/serumSubstitutes').resolver({ clinicId: req.clinicId, componentes });
+    } catch (e) {
+      return res.status(e.status || 400).json({ message: e.message });
+    }
     const todoDirecto = req.body?.via === 'directa';
     if (todoDirecto) componentes.forEach((c) => { c.via = 'directa'; });
     const via = todoDirecto ? 'directa' : viaDeLaDosis(componentes);

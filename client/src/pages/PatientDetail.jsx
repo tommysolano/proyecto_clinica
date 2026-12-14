@@ -5363,7 +5363,8 @@ function AplicacionesEnfermeria({ lista }) {
                 <div className="text-[11px] text-slate-600">
                   {puestos
                     .map((c) =>
-                      `${c.name}${Number(c.quantityApplied) > 1 ? ` ×${c.quantityApplied}` : ''}${
+                      // Cambiada por otra: lo puesto y lo que se había recetado.
+                      `${c.substitute?.name ? `${c.substitute.name} (recetada: ${c.name})` : c.name}${Number(c.quantityApplied) > 1 ? ` ×${c.quantityApplied}` : ''}${
                         a.via === 'mixta' && c.via === 'directa' ? ' (inyectada directa)' : ''}`
                     )
                     .join(' · ')}
@@ -5586,6 +5587,13 @@ function SueroLinea({ item, patientId, followUpId, appointmentId, puedeAdministr
    * (unas en la bolsa y otras inyectadas): el servidor lo llama dosis mixta.
    */
   const [modo, setModo] = useState('suero');
+  /**
+   * CAMBIAR UNA AMPOLLA POR OTRA (14-12-2026). Si no hay la recetada, enfermería escoge otra
+   * de la MISMA categoría. Sin motivo: el registro dice qué se recetó y qué se puso.
+   * `reemplazos[idx]` = opciones de esa fila; `cambiando` = fila con el buscador abierto.
+   */
+  const [reemplazos, setReemplazos] = useState([]);
+  const [cambiando, setCambiando] = useState(null);
 
   // «No se pudo aplicar»: el paciente vino pero no se le pudo poner.
   const [noPudo, setNoPudo] = useState(false);
@@ -5599,7 +5607,14 @@ function SueroLinea({ item, patientId, followUpId, appointmentId, puedeAdministr
     setVolumen(item.serumBase?.volumeMl ?? '');
     setModo('suero');
     setNota('');
+    setCambiando(null);
+    setReemplazos([]);
     setConfirmar(true);
+    if (receta.length) {
+      api.get(`/clinical-records/${patientId}/follow-ups/${followUpId}/receta/${item._id}/substitutes`)
+        .then(({ data }) => setReemplazos(Array.isArray(data) ? data : []))
+        .catch(() => setReemplazos([]));
+    }
   };
 
   const abrirNoPudo = () => {
@@ -5795,6 +5810,15 @@ function SueroLinea({ item, patientId, followUpId, appointmentId, puedeAdministr
               {(ultima.components || [])
                 .filter((c) => c.via === 'directa' && c.quantityApplied > 0)
                 .map((c) => c.name)
+                .join(' · ')}
+            </p>
+          )}
+          {(ultima.components || []).some((c) => c.substitute?.name && c.quantityApplied > 0) && (
+            <p className="m-0 mt-0.5 text-sky-800">
+              Cambiada:{' '}
+              {(ultima.components || [])
+                .filter((c) => c.substitute?.name && c.quantityApplied > 0)
+                .map((c) => `se recetó ${c.name}, se puso ${c.substitute.name}`)
                 .join(' · ')}
             </p>
           )}
@@ -6025,8 +6049,34 @@ function SueroLinea({ item, patientId, followUpId, appointmentId, puedeAdministr
                           htmlFor={`comp-${item._id}-${idx}`}
                           className={`text-sm cursor-pointer flex-1 min-w-0 ${puesta ? 'text-slate-800' : 'text-slate-400 line-through'}`}
                         >
-                          {c.name} <span className="text-slate-400">×{c.quantityPrescribed}</span>
+                          {c.substituteName ? (
+                            <>
+                              <b>{c.substituteName}</b>{' '}
+                              <span className="text-slate-400 line-through">{c.name}</span>
+                            </>
+                          ) : c.name}{' '}
+                          <span className="text-slate-400">×{c.quantityPrescribed}</span>
                         </label>
+                        {/* Cambiar por otra de la misma categoría (sin motivo). */}
+                        {puesta && (reemplazos[idx]?.opciones || []).length > 0 && cambiando !== idx && (
+                          c.substituteProduct ? (
+                            <button
+                              type="button"
+                              onClick={() => setComp(idx, { substituteProduct: null, substituteName: '' })}
+                              className="text-[11px] text-slate-500 underline bg-transparent border-none cursor-pointer p-0"
+                            >
+                              Volver a la recetada
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setCambiando(idx)}
+                              className="text-[11px] text-sky-700 underline bg-transparent border-none cursor-pointer p-0"
+                            >
+                              Cambiar
+                            </button>
+                          )
+                        )}
                         {/* Media dosis también existe: recetadas 2, el paciente
                             acepta 1. El campo se queda SIEMPRE que se recetó más
                             de una, marcada o no: si desapareciera al llegar a 0
@@ -6068,6 +6118,35 @@ function SueroLinea({ item, patientId, followUpId, appointmentId, puedeAdministr
                           </label>
                         )}
                       </div>
+                      {cambiando === idx && (
+                        <div className="mt-1.5 flex items-center gap-2">
+                          <div className="flex-1 min-w-0">
+                            <SearchableSelect
+                              size="sm"
+                              options={reemplazos[idx]?.opciones || []}
+                              value=""
+                              getValue={(o) => String(o._id)}
+                              getLabel={(o) => `${o.name} · stock ${o.stock}`}
+                              getSearchText={(o) => `${o.name} ${o.code}`}
+                              placeholder={`¿Qué se pone en lugar de ${c.name}?`}
+                              searchPlaceholder="Buscar ampolla o molécula…"
+                              onChange={(v) => {
+                                const o = (reemplazos[idx]?.opciones || []).find((x) => String(x._id) === String(v));
+                                if (o) setComp(idx, { substituteProduct: String(o._id), substituteName: o.name });
+                                setCambiando(null);
+                              }}
+                            />
+                          </div>
+                          <button type="button" onClick={() => setCambiando(null)} className="text-[11px] text-slate-500 bg-transparent border-none cursor-pointer">
+                            Cancelar
+                          </button>
+                        </div>
+                      )}
+                      {c.substituteName && (
+                        <p className="m-0 mt-1 text-[11px] text-sky-800">
+                          Se pone {c.substituteName} en lugar de {c.name}: queda registrado en el seguimiento.
+                        </p>
+                      )}
                       {c.quantityApplied < c.quantityPrescribed && (
                         <input
                           type="text"

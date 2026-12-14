@@ -726,10 +726,16 @@ async function moverEntreBodegas({ clinicId, userId, fromWarehouse, toWarehouse,
     Warehouse.findOne({ _id: toWarehouse, clinic: bodegasDeLaEmpresa(clinicId) }).session(session),
   ]);
   if (!fromWh || !toWh) throw Object.assign(new Error('Bodega no encontrada en la empresa'), { status: 404 });
-  if (String(fromWh.clinic) !== String(toWh.clinic)) {
-    throw Object.assign(new Error('Las dos bodegas deben llevar la misma contabilidad (sucursal dueña) para trasladar entre ellas.'), { status: 400 });
+  // Bodegas de sucursales distintas de la misma empresa (dic-2026: cada bodega es de su
+  // sucursal y la de distribución reparte a todas). Solo un asiento entre cuentas contables
+  // distintas de sucursales distintas no tiene un libro único donde ir: ese caso se rechaza.
+  const cuentasDistintas = fromWh.chartAccount && toWh.chartAccount && String(fromWh.chartAccount) !== String(toWh.chartAccount);
+  if (String(fromWh.clinic) !== String(toWh.clinic) && cuentasDistintas) {
+    throw Object.assign(new Error('Las dos bodegas son de sucursales distintas y tienen cuentas contables distintas: el traslado no tiene un libro único. Usa la misma cuenta de inventario en ambas.'), { status: 400 });
   }
-  // Las capas, el kardex y el asiento del traslado son de la sucursal DUEÑA de las bodegas.
+  // El asiento (si lo hay) va a la sucursal dueña de la bodega de origen. Cada capa y
+  // movimiento queda con la sucursal de SU bodega (utils/sucursalDeBodega).
+  const clinicEmpresa = clinicId;
   clinicId = fromWh.clinic;
   // Una bodega INACTIVA no recibe ni entrega traslados (nov-2026).
   for (const w of [fromWh, toWh]) {
@@ -739,7 +745,7 @@ async function moverEntreBodegas({ clinicId, userId, fromWarehouse, toWarehouse,
   // Centro de costo: el de la bodega es una PROPUESTA. Si el usuario eligió otro (la UI le
   // avisa de la diferencia), se registra el que REALMENTE usó, que es lo que manda.
   const ccElegido = costCenter
-    ? await CostCenter.findOne({ _id: costCenter, clinic: clinicId }).session(session)
+    ? await CostCenter.findOne({ _id: costCenter, clinic: bodegasDeLaEmpresa(clinicEmpresa) }).session(session)
     : null;
   if (costCenter && !ccElegido) {
     throw Object.assign(new Error('El centro de costo no existe en esta clínica'), { status: 400 });
@@ -762,8 +768,9 @@ async function moverEntreBodegas({ clinicId, userId, fromWarehouse, toWarehouse,
     }
 
     // Capas vivas en la bodega de origen, en orden FIFO.
+    // Por bodega (sus capas llevan la sucursal de la bodega, no la de quien traslada).
     const layers = await InventoryLayer.find({
-      clinic: clinicId, product, warehouse: fromWarehouse, qtyRemaining: { $gt: 0 },
+      product, warehouse: fromWarehouse, qtyRemaining: { $gt: 0 },
     }).sort({ date: 1, createdAt: 1 }).session(session);
 
     const { plan, totalCost, shortfall } = kardex.planConsumption(layers, qty);
@@ -864,7 +871,7 @@ async function moverEntreBodegas({ clinicId, userId, fromWarehouse, toWarehouse,
     });
     entryCreated = true;
     await InventoryMovement.updateMany(
-      { clinic: clinicId, transferGroup },
+      { transferGroup },
       { $set: { journalEntry: entry._id } },
       { session }
     );
@@ -926,7 +933,7 @@ exports.transferStock = async (req, res) => {
     // Reintento: la misma clave devuelve el traslado ya hecho en vez de moverlo dos veces.
     if (idemKey) {
       const previo = await InventoryMovement.find({
-        clinic: req.clinicId, type: 'traslado', reference: `IDEM:${idemKey}`, toWarehouse: { $ne: null },
+        clinic: bodegasDeLaEmpresa(req.clinicId), type: 'traslado', reference: `IDEM:${idemKey}`, toWarehouse: { $ne: null },
       }).populate('warehouse toWarehouse', 'code name').populate('product', 'code name');
       if (previo.length) {
         return res.json({
@@ -1404,8 +1411,9 @@ exports.startCount = async (req, res) => {
     } = req.body;
     if (!warehouse) throw Object.assign(new Error('Indica la bodega: una toma física es de UNA bodega.'), { status: 400 });
     await require('../utils/companies').ensureCompanyCache();
-    const wh = await Warehouse.findOne({ _id: warehouse, clinic: req.clinicId });
-    if (!wh) throw Object.assign(new Error('La bodega no existe en esta clínica'), { status: 404 });
+    // Bodegas de la empresa: la toma de la bodega de Extensión se puede hacer desde Matriz.
+    const wh = await Warehouse.findOne({ _id: warehouse, clinic: bodegasDeLaEmpresa(req.clinicId) });
+    if (!wh) throw Object.assign(new Error('La bodega no existe en esta empresa'), { status: 404 });
     if (wh.active === false) throw Object.assign(new Error('La bodega está inactiva'), { status: 400 });
 
     let cat = null;
@@ -1756,7 +1764,7 @@ exports.confirmCount = async (req, res) => {
       const date = kardexService.parseLocalDate(req.body.date) || pc.date || new Date();
       await assertPeriodOpen(req.clinicId, date, { session });
 
-      const wh = await Warehouse.findOne({ _id: pc.warehouse, clinic: req.clinicId }).session(session);
+      const wh = await Warehouse.findOne({ _id: pc.warehouse, clinic: bodegasDeLaEmpresa(req.clinicId) }).session(session);
       if (!wh) throw Object.assign(new Error('La bodega de la toma ya no existe'), { status: 400 });
       const costCenter = wh.costCenter || null;
 
@@ -1781,7 +1789,10 @@ exports.confirmCount = async (req, res) => {
       // Capas vivas de esos productos en esta sucursal (todas las bodegas: el costo promedio
       // global sale de aquí), en orden FIFO.
       const capas = productos.length
-        ? await InventoryLayer.find({ clinic: req.clinicId, product: { $in: productos }, qtyRemaining: { $gt: 0 } })
+        // Las de la bodega de la toma entran SIEMPRE, sea cual sea la sucursal que las creó
+        // (una venta desde otra sucursal de la empresa consume esta bodega con su sucursal).
+        ? await InventoryLayer.find({ product: { $in: productos }, qtyRemaining: { $gt: 0 },
+          $or: [{ clinic: req.clinicId }, { warehouse: pc.warehouse }] })
           .sort({ date: 1, createdAt: 1 }).session(session).lean()
         : [];
       const capasDe = new Map();
@@ -1921,7 +1932,7 @@ exports.confirmCount = async (req, res) => {
         });
         pc.adjustmentEntry = entry._id;
         await InventoryMovement.updateMany(
-          { clinic: req.clinicId, sourceModel: 'PhysicalCount', sourceRef: pc._id },
+          { clinic: bodegasDeLaEmpresa(req.clinicId), sourceModel: 'PhysicalCount', sourceRef: pc._id },
           { $set: { journalEntry: entry._id } },
           { session }
         );

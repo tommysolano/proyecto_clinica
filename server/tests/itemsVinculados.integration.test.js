@@ -24,6 +24,10 @@ test.beforeEach(async () => { await H.resetDb(); });
 
 const stock = async (p) => (await Product.findById(p._id)).stock;
 
+// «Entregar» sale de la bodega del punto de emisión de quien entrega (14-12-2026);
+// se crea después de cobrar porque con punto la venta exige caja abierta.
+const conPunto = async (clinicId, userId) => require('../models/PuntoEmision').create({ clinic: clinicId,
+  establecimiento: '001', codigo: '009', usuario: userId, activo: true, bodega: (await H.defaultWarehouse(clinicId))._id });
 async function escenario() {
   const { clinicId, userId } = await H.seedClinic();
   const vitC = await H.makeProduct(clinicId, { name: 'VITAMINA C 10ML AMPOLLA', stock: 10, price: 8, averageCost: 2 });
@@ -162,14 +166,17 @@ test('lo comprado que NO se lleva no sale del inventario y queda a nombre del pa
   assert.equal(await stock(vitC), 10, 'no devuelve stock que nunca salió');
 });
 
-test('aplicar desde el perfil saca del inventario lo que dejó guardado', async () => {
+test('entregar desde el perfil saca de la bodega del punto lo que dejó guardado', async () => {
   const { vitC, patient, cobrar, clinicId, userId } = await escenario();
   await cobrar({ patient, items: [{ product: String(vitC._id), quantity: 3, delivery: 'en_clinica' }] });
   const [guardado] = await PatientItem.find({ patient });
-  const req = H.mockReq(clinicId, userId, { quantity: 2, warehouse: (await H.defaultWarehouse(clinicId))._id }, {
-    params: { id: patient, itemId: String(guardado._id) }, role: 'enfermero',
-  });
-  req.user.clinics = [{ clinic: clinicId }]; // enfermería ve su sucursal
+  const sinPunto = await H.runController(patients.applyPatientItem, H.mockReq(clinicId, userId, { quantity: 2 }, {
+    params: { id: patient, itemId: String(guardado._id) },
+  }));
+  assert.equal(sinPunto.statusCode, 400, 'sin bodega en el punto no se entrega');
+  assert.equal(await stock(vitC), 10);
+  await conPunto(clinicId, userId);
+  const req = H.mockReq(clinicId, userId, { quantity: 2 }, { params: { id: patient, itemId: String(guardado._id) } });
   const r = await H.runController(patients.applyPatientItem, req);
   assert.equal(r.statusCode, 200, JSON.stringify(r.payload));
   assert.equal(await stock(vitC), 8);
@@ -210,7 +217,8 @@ test('un COMPUESTO que lo deja en la clínica no mueve nada hoy; al aplicarlo sa
   assert.equal(guardado.mode, 'en_clinica');
 
   assert.equal(guardado.remaining, 2, 'se guarda como sus 2 ampollas');
-  const req = H.mockReq(clinicId, userId, { quantity: 2, warehouse: (await H.defaultWarehouse(clinicId))._id }, { params: { id: patient, itemId: String(guardado._id) } });
+  await conPunto(clinicId, userId);
+  const req = H.mockReq(clinicId, userId, { quantity: 2 }, { params: { id: patient, itemId: String(guardado._id) } });
   const ap = await H.runController(patients.applyPatientItem, req);
   assert.equal(ap.statusCode, 200, JSON.stringify(ap.payload));
   assert.equal(await stock(frasco), 8, 'al aplicarlo salen sus componentes');

@@ -127,7 +127,8 @@ async function consumir({
   const usados = [];
   if (!patient || falta <= 0) return { usados, falta };
   const candidatos = await PatientItem.find({
-    patient, product, mode, status: 'activo', remaining: { $gt: 0 },
+    // Lo reservado para sesiones prepagadas solo lo gastan esas sesiones (utils/materialesDeSesion).
+    patient, product, mode, status: 'activo', remaining: { $gt: 0 }, prepaid: null,
     ...(clinics ? { clinic: { $in: clinics } } : {}),
   }).sort({ date: 1, _id: 1 }).session(session);
   for (const c of candidatos) {
@@ -249,7 +250,7 @@ async function cederItem({ itemId, fromPatient, toPatient, toPatientName = '', q
   if (!String(reason || '').trim()) throw err(400, 'Escribe el motivo de la cesión');
   if (String(fromPatient) === String(toPatient)) throw err(400, 'Elige a otro paciente');
   const h = await PatientItem.findOne({
-    _id: itemId, patient: fromPatient, status: 'activo', mode: 'en_clinica',
+    _id: itemId, patient: fromPatient, status: 'activo', mode: 'en_clinica', prepaid: null,
     ...(clinics ? { clinic: { $in: clinics } } : {}),
   }).session(session);
   if (!h) throw err(404, 'Ese ítem no está guardado en la clínica a nombre del paciente');
@@ -287,6 +288,9 @@ async function delPaciente(patientId, clinics = null, { soloConSaldo = true } = 
   const applicationProducts = await require('./applicationConfig').applicationProducts(filas.map((f) => f.product), clinics || [...new Set(filas.map((f) => f.clinic))]);
   return filas.map((f) => ({
     requiresApplication: applicationProducts.has(idDe(f.product)),
+    // Materiales reservados para sesiones prepagadas: salen solos cuando acude (sin botones).
+    reservadoPara: f.prepaid ? (f.forServiceName || 'sus sesiones') : null,
+    perSession: f.perSession || 0,
     cedidoPor: f.transferredFrom?.patient ? nombres.get(idDe(f.transferredFrom.patient)) || 'otro paciente' : null,
     _id: f._id,
     product: f.product,

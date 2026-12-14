@@ -10,8 +10,10 @@ import CederAPacienteModal from './CederAPacienteModal';
  * LO QUE EL PACIENTE TIENE A SU NOMBRE (oct-2026, ver server models/PatientItem).
  *
  *  · Guardado en la clínica — lo compró y NO se lo llevó. Ya está pagado: no se le
- *    cobra otra vez. Sale del inventario cuando se le aplica (en el cobro del
- *    servicio que lo usa, o aquí con «Aplicar» si vino solo a ponérselo).
+ *    cobra otra vez. Sale del inventario cuando enfermería lo aplica (Administrar en
+ *    la receta) o cuando caja se lo ENTREGA. «Aplicar» a mano se quitó (14-12-2026).
+ *  · Reservado para sesiones prepagadas — materiales de las sesiones que pagó: salen
+ *    solos cada vez que acude a una sesión; no se entregan ni se ceden.
  *  · Se lo llevó — ítems vinculados de un servicio que compró y se llevó: si los
  *    trae, al cobrar se marcan «Lo trajo el paciente» y no se descuentan.
  *
@@ -21,7 +23,6 @@ import CederAPacienteModal from './CederAPacienteModal';
 export default function ItemsDelPacientePanel({ patientId }) {
   const { hasRole, activeClinic } = useAuth();
   const puedeVer = hasRole('admin', 'cajero', 'contabilidad') && !hasRole('doctor', 'enfermero');
-  const puedeAplicar = hasRole('admin', 'enfermero');
   // Ceder a otro paciente (nov-2026): es plata del paciente, lo hace caja o administración.
   const puedeCeder = hasRole('admin', 'cajero');
   const [cediendo, setCediendo] = useState(null);
@@ -58,7 +59,8 @@ export default function ItemsDelPacientePanel({ patientId }) {
           {i.cedidoPor && <span className="text-indigo-700"> · cedido por {i.cedidoPor}</span>}
         </span>
       </span>
-      {puedeCeder && i.mode === 'en_clinica' && (
+      {i.reservadoPara && <span className="text-xs text-sky-800">Reservado para las sesiones de {i.reservadoPara}: sale cuando acude.</span>}
+      {puedeCeder && i.mode === 'en_clinica' && !i.reservadoPara && (
         <button
           type="button"
           onClick={() => setCediendo(i)}
@@ -67,17 +69,8 @@ export default function ItemsDelPacientePanel({ patientId }) {
           Ceder
         </button>
       )}
-      {puedeCeder && i.mode === 'en_clinica' && <button type="button" className="btn-secondary" onClick={() => setAplicando({ item: { ...i, patient: patientId }, action: 'entregar' })}>Entregar</button>}
-      {i.requiresApplication && <span className="text-xs text-sky-800">Se confirma al administrar el suero.</span>}
-      {puedeAplicar && !i.requiresApplication && (
-        <button
-          type="button"
-          onClick={() => setAplicando({ item: { ...i, patient: patientId }, action: 'aplicar' })}
-          className="px-2.5 py-1 text-xs rounded-lg border-none cursor-pointer bg-amber-600 hover:bg-amber-700 text-white"
-        >
-          Aplicar
-        </button>
-      )}
+      {puedeCeder && i.mode === 'en_clinica' && !i.reservadoPara && <button type="button" className="btn-secondary" onClick={() => setAplicando({ item: { ...i, patient: patientId } })}>Entregar</button>}
+      {i.requiresApplication && !i.reservadoPara && <span className="text-xs text-sky-800">Se descuenta al administrar el suero.</span>}
     </li>
   );
 
@@ -87,7 +80,7 @@ export default function ItemsDelPacientePanel({ patientId }) {
         <>
           <h3 className="text-sm font-semibold text-amber-900 m-0">Guardado en la clínica a su nombre · ya pagado</h3>
           <p className="text-[11px] text-amber-800 mt-0.5 mb-1">
-            Lo compró y lo dejó en la clínica. No se le cobra otra vez: enfermería confirma los materiales desde Administrar en la receta del suero. Para otros productos se utiliza Aplicar. Con «Ceder» pasa a nombre de otro paciente.
+            Lo compró y lo dejó en la clínica. No se le cobra otra vez: se descuenta cuando enfermería se lo aplica (Administrar en la receta) o cuando caja se lo entrega. Con «Ceder» pasa a nombre de otro paciente.
           </p>
           <ul className="list-none m-0 p-0">{enClinica.map(fila)}</ul>
         </>
@@ -102,7 +95,7 @@ export default function ItemsDelPacientePanel({ patientId }) {
         </div>
       )}
 
-      <PatientItemFulfillmentModal item={aplicando?.item} action={aplicando?.action} onClose={() => setAplicando(null)} onDone={(data) => { setItems(data.items || []); setAplicando(null); }} />
+      <PatientItemFulfillmentModal item={aplicando?.item} onClose={() => setAplicando(null)} onDone={(data) => { setItems(data.items || []); setAplicando(null); }} />
       <CederAPacienteModal
         isOpen={!!cediendo}
         onClose={() => setCediendo(null)}

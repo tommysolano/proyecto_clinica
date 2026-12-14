@@ -59,6 +59,7 @@ function aplicacionesDelTurno(record, userId, desde = null) {
             quantityApplied: Number(c.quantityApplied || 0),
             omitReason: c.omitReason || '',
             via: c.via === 'directa' ? 'directa' : 'suero',
+            ...(c.substitute?.name ? { substitute: { product: c.substitute.product || null, code: c.substitute.code || '', name: c.substitute.name } } : {}),
           })),
           estado: 'aplicado',
           via: adm.via || 'suero',
@@ -114,7 +115,9 @@ function resumenAplicacion(a) {
     if (!Number(c.quantityApplied)) continue;
     // En una dosis mixta se dice cuál fue aparte; si fue todo directo lo dice el final.
     const aparte = a.via === 'mixta' && c.via === 'directa' ? ' inyectada directa' : '';
-    partes.push(`${c.name}${Number(c.quantityApplied) > 1 ? ` ×${c.quantityApplied}` : ''}${aparte}`);
+    // Cambiada por otra: se dice lo que se puso y lo que se había recetado.
+    const nombre = c.substitute?.name ? `${c.substitute.name} (en lugar de ${c.name})` : c.name;
+    partes.push(`${nombre}${Number(c.quantityApplied) > 1 ? ` ×${c.quantityApplied}` : ''}${aparte}`);
   }
   const detalle = [partes.join(' + '), a.via === 'directa' ? 'inyectado directamente, sin suero' : '']
     .filter(Boolean)

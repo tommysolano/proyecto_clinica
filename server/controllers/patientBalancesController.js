@@ -26,6 +26,8 @@ async function collect(req) {
     rows = rows.map((r) => ({ ...r, used: +((r.quantity || 0) - r.remaining).toFixed(4),
       delivered: (r.uses || []).filter((u) => !u.voidedAt && u.action === 'entregar').reduce((n, u) => n + u.quantity, 0),
       transferred: (r.uses || []).filter((u) => u.action === 'ceder' || /^Cedido a /.test(u.detail)).reduce((n, u) => n + u.quantity, 0),
+      // Reservado para sesiones prepagadas: sale solo cuando el paciente acude (no se entrega).
+      reservadoPara: r.prepaid ? (r.forServiceName || 'sus sesiones') : null,
     }));
   } else if (type === 'money') {
     // El dinero es utilizable en toda la empresa: no presentar un subtotal de
@@ -101,8 +103,7 @@ exports.list = async (req, res) => {
     const page = Math.max(1, parseInt(req.query.page, 10) || 1); const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 30));
     res.json({ type: data.type, rows: data.rows.slice((page - 1) * limit, page * limit), total: data.rows.length,
       page, limit, totalRemaining: +data.rows.reduce((n, r) => n + r.remaining, 0).toFixed(4), clinics: data.clinics,
-      canFulfill: req.user?.isSuperAdmin || ['admin', 'administrador', 'cajero'].includes(req.role),
-      canApply: req.user?.isSuperAdmin || ['admin', 'administrador', 'enfermero'].includes(req.role) });
+      canFulfill: req.user?.isSuperAdmin || ['admin', 'administrador', 'cajero'].includes(req.role) });
   } catch (e) { res.status(e.status || 500).json({ message: e.status ? e.message : 'No se pudieron consultar los saldos y pendientes.' }); }
 };
 

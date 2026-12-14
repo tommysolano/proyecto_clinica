@@ -222,7 +222,7 @@ async function confirm(req, requestedDose, { automatic = false } = {}) {
     const requests = Array.isArray(req.body.materials) ? req.body.materials : [];
     if (requests.length > 100) fail('La aplicación tiene demasiados materiales.');
     if (requests.some((r) => !r || !isValidObjectId(r.product))) fail('Vincula cada material con un producto válido del inventario.');
-    const docs = await Product.find({ _id: { $in: [...requests.map((r) => r.product), ...(policy.suggestedComponents || []).map((m) => m.product)] }, clinic: { $in: clinics },
+    const docs = await Product.find({ _id: { $in: [...requests.map((r) => r.product), ...requests.filter((r) => automatic && r.coveredBy).map((r) => r.coveredBy), ...(policy.suggestedComponents || []).map((m) => m.product)] }, clinic: { $in: clinics },
       category: 'insumo', unlimited: { $ne: true } }).session(session);
     const productMap = new Map(docs.map((p) => [id(p), p]));
     if (!dose.components.length && policy.suggestedComponents?.length) {
@@ -252,7 +252,9 @@ async function confirm(req, requestedDose, { automatic = false } = {}) {
         continue;
       }
       if (!product) fail(`Vincula «${c.name}» con un producto del inventario. No se omitirá su consumo silenciosamente.`);
-      if (c.code && c.code !== product.code && !(policy.allowSubstitution && String(r.reason || '').trim())) fail(`La sustitución de «${c.name}» requiere autorización en la configuración y un motivo.`);
+      // Cambio hecho por enfermería en «Administrar» (validado en serumSubstitutes): vale tal cual.
+      const cambioValidado = c.substitute?.product && id(c.substitute.product) === id(product);
+      if (c.code && c.code !== product.code && !cambioValidado && !(policy.allowSubstitution && String(r.reason || '').trim())) fail(`La sustitución de «${c.name}» requiere autorización en la configuración y un motivo.`);
     }
     let componentTotal = 0;
     const groups = new Map(); const costRows = []; const distinct = new Set();
@@ -318,8 +320,10 @@ async function confirm(req, requestedDose, { automatic = false } = {}) {
       let holdings = []; let movement = null; let cost = 0; const trace = []; const inventoryParts = [];
       for (const [mode, quantity] of [['en_clinica', pendingQuantity], ['llevado', broughtQuantity]]) {
         if (!(quantity > 0)) continue;
-        const holdingUnit = items.unidadGuardable(product);
-        const result = await items.consumir({ patient: record.patient, product: holdingUnit.product, productName: product.name,
+        // Ampolla cambiada: lo que se gasta es el saldo pagado de la RECETADA (`coveredBy`).
+        const cubre = (automatic && r.coveredBy && productMap.get(id(r.coveredBy))) || product;
+        const holdingUnit = items.unidadGuardable(cubre);
+        const result = await items.consumir({ patient: record.patient, product: holdingUnit.product, productName: cubre.name,
           quantity: quantity * holdingUnit.factor, mode, clinics,
           strict: mode === 'en_clinica', clinic: req.clinicId, application: app._id,
           userId: req.user._id, userName: app.byName, detail: `Utilizado en ${service.name}`, session });

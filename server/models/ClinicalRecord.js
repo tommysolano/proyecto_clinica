@@ -50,6 +50,19 @@ const suerocomponenteAplicadoSchema = new mongoose.Schema(
      * 'suero' = diluida en el cloruro; 'directa' = inyectada aparte.
      */
     via: { type: String, enum: ['suero', 'directa'], default: 'suero' },
+    /**
+     * CAMBIADA POR OTRA (14-12-2026). Enfermería puede reemplazar una ampolla/molécula
+     * recetada por otra de la misma categoría (p. ej. no hay stock). `code`/`name` siguen
+     * siendo lo RECETADO; aquí va lo que se puso de verdad y lo que salió del inventario.
+     */
+    substitute: {
+      type: new mongoose.Schema({
+        product: { type: mongoose.Schema.Types.ObjectId, ref: 'Product', default: null },
+        code: { type: String, trim: true, default: '' },
+        name: { type: String, trim: true, default: '' },
+      }, { _id: false }),
+      default: undefined,
+    },
   },
   { _id: false }
 );

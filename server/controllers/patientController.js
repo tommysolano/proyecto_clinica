@@ -876,9 +876,11 @@ exports.transferPrepaid = async (req, res) => {
 };
 
 /**
- * APLICAR lo que el paciente dejó guardado sin pasar por un cobro (vino solo a
- * ponérselo). Lo 'en_clinica' sale del inventario AHORA; lo 'llevado' solo se
- * marca como usado (lo trajo él: no hay nada que descontar).
+ * ENTREGAR lo que el paciente pagó y dejó en la clínica (lo retira): sin facturar otra vez,
+ * sale del inventario AHORA de la bodega del punto de emisión de quien entrega.
+ *
+ * «Aplicar» a mano se QUITÓ (14-12-2026, decisión de la clínica): lo que se le aplica al
+ * paciente se descuenta al confirmar la aplicación en enfermería (Administrar en la receta).
  */
 exports.applyPatientItem = async (req, res) => {
   try {
@@ -888,8 +890,13 @@ exports.applyPatientItem = async (req, res) => {
     const itemsPaciente = require('../utils/itemsDelPaciente');
     const qty = Number(req.body?.quantity);
     if (!Number.isFinite(qty) || !(qty > 0)) return res.status(400).json({ message: 'Indica una cantidad válida' });
-    const action = req.path?.endsWith('/entregar') ? 'entregar' : 'aplicar';
-    if (action === 'aplicar' && !req.user?.isSuperAdmin && !['admin', 'administrador', 'enfermero'].includes(req.role)) return res.status(403).json({ message: 'Enfermería confirma la utilización; caja registra el cobro o la entrega.' });
+    const action = 'entregar';
+    // La bodega la pone el servidor: la del punto de emisión de quien entrega (como al cobrar).
+    let bodegaCaja = null;
+    try {
+      bodegaCaja = await require('../services/applicationWarehouse').cashierWarehouse(req);
+    } catch { /* se avisa abajo */ }
+    if (!bodegaCaja?.warehouse) return res.status(400).json({ message: 'Tu punto de emisión no tiene una bodega activa. Configúrala en Configuración SRI → Puntos de emisión para poder entregar.' });
     const operationId = String(req.body.operationId || require('crypto').randomUUID()).trim();
     if (operationId.length > 100) return res.status(400).json({ message: 'Identificador de operación inválido.' });
     const note = String(req.body?.note || '').trim();
@@ -902,10 +909,10 @@ exports.applyPatientItem = async (req, res) => {
         ...(sucursales ? { clinic: { $in: sucursales } } : {}),
       }).session(session);
       if (!h) throw Object.assign(new Error('Ese ítem no está a nombre del paciente'), { status: 404 });
-      if (action === 'aplicar' && (await require('../utils/applicationConfig').applicationProducts([h.product], sucursales || [req.clinicId], session)).has(String(h.product))) throw Object.assign(new Error('Confirma este material desde Administrar en la receta, junto con el servicio y sus otros insumos.'), { status: 409 });
+      if (h.prepaid) throw Object.assign(new Error(`Este material está reservado para las sesiones de ${h.forServiceName || 'un servicio'}: sale solo cuando el paciente acude.`), { status: 409 });
       const previous = (h.uses || []).find((u) => u.operationId === operationId);
       if (previous) {
-        if (previous.quantity !== qty || previous.action !== action || String(previous.warehouse || '') !== String(req.body.warehouse || '')) {
+        if (previous.quantity !== qty || previous.action !== action) {
           throw Object.assign(new Error('Este intento ya se registró con otros datos. Actualiza el pendiente.'), { status: 409 });
         }
         return;
@@ -919,10 +926,8 @@ exports.applyPatientItem = async (req, res) => {
       let journalEntry = null;
       let warehouse = null;
       if (enClinica) {
-        if (!require('mongoose').isValidObjectId(req.body.warehouse)) throw Object.assign(new Error('Selecciona una bodega válida.'), { status: 400 });
-        warehouse = await require('../models/Warehouse').findOne({ _id: req.body.warehouse,
-          clinic: { $in: sucursales || [req.clinicId] }, active: { $ne: false } }).session(session);
-        if (!warehouse) throw Object.assign(new Error('Selecciona la bodega desde la que sale el producto.'), { status: 400 });
+        warehouse = await require('../models/Warehouse').findOne({ _id: bodegaCaja.warehouse._id, active: { $ne: false } }).session(session);
+        if (!warehouse) throw Object.assign(new Error('La bodega de tu punto de emisión ya no está activa.'), { status: 400 });
         const product = await Product.findById(h.product).session(session);
         if (!product) throw Object.assign(new Error('El producto ya no existe. Revisa el pendiente antes de entregarlo.'), { status: 409 });
         if (product) {

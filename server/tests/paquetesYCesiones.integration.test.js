@@ -95,7 +95,7 @@ test('caja no puede aplicar parcialmente un compuesto: se rechaza sin descuentos
   assert.equal(await PatientItem.countDocuments({ patient: ana._id }), 0);
 });
 
-test('producto normal: cobrar no utiliza unidades; luego se puede ceder y enfermeria confirma el uso', async () => {
+test('producto normal: cobrar no utiliza unidades; luego se puede ceder y caja lo entrega desde la bodega de su punto', async () => {
   const { clinicId, userId, ana, luis, cobrar } = await escenario();
   const amp = await H.makeProduct(clinicId, { stock: 10, price: 8, averageCost: 2 });
   const r = await cobrar({ items: [{ product: String(amp._id), quantity: 3, delivery: 'en_clinica' }] });
@@ -109,11 +109,12 @@ test('producto normal: cobrar no utiliza unidades; luego se puede ceder y enferm
   assert.equal((await PatientItem.findById(g._id)).remaining, 2);
   const deLuis = await PatientItem.findOne({ patient: luis._id });
   assert.equal(await stock(amp), 10);
-  const nurseReq = H.mockReq(clinicId, userId, { quantity: 1, warehouse: (await H.defaultWarehouse(clinicId))._id }, {
-    role: 'enfermero', params: { id: String(luis._id), itemId: String(deLuis._id) },
-  });
-  nurseReq.user.clinics = [{ clinic: clinicId, role: 'enfermero' }];
-  const ap = await H.runController(patients.applyPatientItem, nurseReq);
+  // «Aplicar» desde el perfil se quitó (14-12-2026): se entrega, y sale de la bodega del punto de quien entrega.
+  await require('../models/PuntoEmision').create({ clinic: clinicId, establecimiento: '001', codigo: '009', usuario: userId,
+    activo: true, bodega: (await H.defaultWarehouse(clinicId))._id });
+  const ap = await H.runController(patients.applyPatientItem, H.mockReq(clinicId, userId, { quantity: 1 }, {
+    params: { id: String(luis._id), itemId: String(deLuis._id) },
+  }));
   assert.equal(ap.statusCode, 200, JSON.stringify(ap.payload));
   assert.equal(await stock(amp), 9);
 });

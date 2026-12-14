@@ -133,40 +133,46 @@ const libresDe = (p, c) => Math.max(0, p.quantity - c.usadas.length - c.apartada
  * `productMap` el de createSale (producto completo por id). Va dentro de la
  * transacción de la venta.
  */
-async function crearDesdeVenta({ sale, items, productMap, userId, session }) {
-  if (!sale.patient) return [];
-  const Product = require('../models/Product');
+/**
+ * QUÉ SESIONES DEJA UNA VENTA Y CUÁNTAS SON DE HOY (dic-2026, compartido con createSale para
+ * repartir los materiales de cada sesión). `items` llevan { product, quantity, prepaid,
+ * applicationPolicy?, applicationIds?, treatment? }; `appointmentId` es la cita del cobro.
+ * Devuelve [{ idx, product, qty, hoy, program?, paquete?, name?, policy?, applicationIds?, treatment? }]
+ * y la cita leída. Lo de hoy lo aparta la cita del cobro; el resto queda para después.
+ */
+async function planDeSesiones({ appointmentId, items, productMap, session = null }) {
   const entradas = [];
-  for (const it of items) {
+  for (const [idx, it] of items.entries()) {
     const prod = productMap.get(String(it.product));
     if (!prod) continue;
     if (prod.category === 'programa' && (prod.programServices || []).length) {
       for (const ps of prod.programServices) {
         const qty = Math.round(Number(ps.quantity || 1) * Number(it.quantity || 1));
-        if (ps.product && qty > 0) entradas.push({ product: idDe(ps.product), qty, program: prod });
+        if (ps.product && qty > 0) entradas.push({ idx, product: idDe(ps.product), qty, program: prod });
       }
     } else if (esServicio(prod) && (prod.packageSessions || []).length) {
       // PAQUETE DE SESIONES (nov-2026): «2 DETOX PLUS» deja 2 sesiones de «DETOX PLUS».
       for (const ps of prod.packageSessions) {
         const qty = Math.round(Number(ps.quantity || 1) * Number(it.quantity || 1));
-        if (ps.product && qty > 0) entradas.push({ product: idDe(ps.product), qty, program: prod, paquete: idDe(prod._id) });
+        if (ps.product && qty > 0) entradas.push({ idx, product: idDe(ps.product), qty, program: prod, paquete: idDe(prod._id) });
       }
     } else if ((it.prepaid || it.applicationPolicy?.mode === 'application') && esServicio(prod)) {
-      entradas.push({ product: String(prod._id), qty: Number(it.quantity) || 0, name: prod.name,
+      entradas.push({ idx, product: String(prod._id), qty: Number(it.quantity) || 0, name: prod.name,
         policy: it.applicationPolicy, applicationIds: it.applicationIds || [], treatment: it.treatment });
     }
   }
-  if (!entradas.length) return [];
+  if (!entradas.length) return { entradas, cita: null };
 
   // Lo que la cita de este cobro lleva: esas sesiones las aparta ella.
   let cita = null;
   let deHoy = new Map();
-  if (sale.appointment) {
+  if (appointmentId) {
     const Appointment = require('../models/Appointment');
-    cita = await Appointment.findById(sale.appointment)
+    const q = Appointment.findById(appointmentId)
       .select('clinic serviceItem additionalServices isCanje isCortesia noChargeServices')
-      .session(session)
       .lean();
+    if (session) q.session(session);
+    cita = await q;
     if (cita && !cita.isCanje && !cita.isCortesia) {
       deHoy = contar((await productosDeCitas([cita])).get(String(cita._id)) || []);
       // La cita agendada con el PAQUETE mismo («2 DETOX PLUS») hoy usa una sesión de cada
@@ -181,6 +187,18 @@ async function crearDesdeVenta({ sale, items, productMap, userId, session }) {
       }
     }
   }
+  for (const e of entradas) {
+    e.hoy = Math.min(e.qty, deHoy.get(e.product) || 0);
+    if (e.hoy) deHoy.set(e.product, deHoy.get(e.product) - e.hoy);
+  }
+  return { entradas, cita };
+}
+
+async function crearDesdeVenta({ sale, items, productMap, userId, session }) {
+  if (!sale.patient) return [];
+  const Product = require('../models/Product');
+  const { entradas, cita } = await planDeSesiones({ appointmentId: sale.appointment, items, productMap, session });
+  if (!entradas.length) return [];
 
   const sinNombre = entradas.filter((e) => !e.name).map((e) => e.product);
   const nombres = new Map();
@@ -191,8 +209,7 @@ async function crearDesdeVenta({ sale, items, productMap, userId, session }) {
 
   const docs = [];
   for (const e of entradas) {
-    const hoy = Math.min(e.qty, deHoy.get(e.product) || 0);
-    if (hoy) deHoy.set(e.product, deHoy.get(e.product) - hoy);
+    const hoy = e.hoy;
     // Todo es para la cita de hoy: no queda nada para después y no hace falta paquete.
     let policy = e.policy;
     if (!policy) {
@@ -323,7 +340,7 @@ async function apartarUna({ apt, product, sucursales, userId }) {
       { new: true }
     );
     if (hecho) {
-      return { productName: paquete.productName, total: paquete.quantity, quedan: paquete.quantity - vivos.length - 1 };
+      return { paquete: paquete._id, productName: paquete.productName, total: paquete.quantity, quedan: paquete.quantity - vivos.length - 1 };
     }
   }
   return null;
@@ -525,6 +542,7 @@ async function cederSesiones({ packageId, fromPatient, toPatient, quantity, reas
 module.exports = {
   cederSesiones,
   crearDesdeVenta,
+  planDeSesiones,
   usarEnCita,
   anularDeVenta,
   enriquecerCitas,

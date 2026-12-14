@@ -242,7 +242,11 @@ async function stockByWarehouse({ clinicId, product = null, warehouse = null }) 
   // Una capa negativa importada expresa un deficit real de esa bodega.
   const match = { clinic: oid(clinicId), qtyRemaining: { $ne: 0 } };
   if (product) match.product = oid(product);
-  if (warehouse) match.warehouse = oid(warehouse);
+  // Con bodega manda la BODEGA, no la sucursal (dic-2026): las bodegas son de la empresa y
+  // una venta desde Extensión o Laboratorio deja sus capas (y sus déficits) en una bodega de
+  // Central con la sucursal que vendió. Recortar por sucursal dejaba esos déficits fuera de la
+  // toma física: se confirmaba y el producto seguía por debajo de lo contado.
+  if (warehouse) { match.warehouse = oid(warehouse); delete match.clinic; }
   const agg = await InventoryLayer.aggregate([
     { $match: match },
     {

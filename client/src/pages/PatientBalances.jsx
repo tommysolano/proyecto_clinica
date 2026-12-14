@@ -64,7 +64,7 @@ export default function PatientBalances() {
           <td className="p-3">{type === 'money' ? 'Toda la empresa' : <>{r.clinicName}<Link className="block text-sky-700 underline" to={`/sales?doc=${r.sale}`}>{r.saleNumber}</Link>{r.saleBalance > 0 && <span className="text-amber-800">Venta con ${r.saleBalance.toFixed(2)} por cobrar</span>}</>}</td><td className="p-3">{date(r.date)}</td>
           {type !== 'money' && <td className="p-3"><strong>{qty(r.remaining)}</strong><small className="block text-slate-500">{type === 'services' ? `${r.used} utilizadas · ${r.scheduled} agendadas` : `${qty(r.quantity)} compradas \u00b7 ${qty(Math.max(0, r.used - r.delivered - r.transferred))} aplicadas \u00b7 ${qty(r.delivered)} entregadas · ${qty(r.transferred)} cedidas`}</small></td>}
           <td className="p-3"><div className="flex flex-wrap gap-2"><button className="text-sky-700 underline" onClick={() => setDetail(detail?._id === r._id ? null : r)}>Historial</button>{(user?.isSuperAdmin || ['admin', 'administrador', 'cajero'].includes(role)) && <Link className="text-sky-700 underline" to={`/patients/${r.patient}`}>Ficha</Link>}
-            {type === 'items' && r.remaining > 0 && data.canFulfill && <><button className="btn-secondary" onClick={() => setOperation({ item: r, action: 'entregar' })}>Entregar</button>{data.canApply && !r.requiresApplication && <button className="btn-secondary" onClick={() => setOperation({ item: r, action: 'aplicar' })}>Aplicar</button>}</>}
+            {type === 'items' && r.remaining > 0 && r.reservadoPara && <span className="text-xs text-sky-800">Sesiones de {r.reservadoPara}</span>}{type === 'items' && r.remaining > 0 && data.canFulfill && !r.reservadoPara && <button className="btn-secondary" onClick={() => setOperation({ item: r })}>Entregar</button>}
           </div></td></tr>)}
         {!data?.rows?.length && <tr><td colSpan={type === 'money' ? 5 : 6} className="p-8 text-center text-slate-500">No hay registros con estos filtros.</td></tr>}
       </tbody></table></div>
@@ -72,6 +72,6 @@ export default function PatientBalances() {
     </>}
     {detail && <section className="rounded-xl border bg-white p-4"><div className="flex justify-between"><h2 className="font-semibold">Historial · {detail.patientName} · {detail.productName || 'Saldo a favor'}</h2><button onClick={() => setDetail(null)}>Cerrar</button></div>{detail.saleNumber && <p>Venta de origen: <Link className="text-sky-700 underline" to={`/sales?doc=${detail.sale}`}>{detail.saleNumber}</Link>. Las anulaciones o devoluciones se revisan desde el documento de origen.</p>}<ul className="mt-3 space-y-2">{detail.uses.map((u, i) => <li key={i}>{date(u.at)} · {u.quantity !== undefined && `${qty(u.quantity)} · `}{u.detail || u.action || 'Uso'}{u.voidedAt && ' (corregido)'}{u.byName && ` · ${u.byName}`}</li>)}</ul>{!detail.uses.length && <p className="text-slate-500">Sin entregas ni aplicaciones registradas.</p>}</section>}
     <ApplicationChargesPanel />
-    <PatientItemFulfillmentModal item={operation?.item} action={operation?.action} onClose={() => setOperation(null)} onDone={() => { setOperation(null); setDetail(null); setRevision((n) => n + 1); }} />
+    <PatientItemFulfillmentModal item={operation?.item} onClose={() => setOperation(null)} onDone={() => { setOperation(null); setDetail(null); setRevision((n) => n + 1); }} />
   </div>;
 }

@@ -140,14 +140,27 @@ const POPULATE_SERVICE_ITEM = 'name color nursingService autoSerum product';
  * asignación de una cita atendida —para sumar a enfermería— no puede tomar una
  * sesión que el paciente compró DESPUÉS para otro día.
  */
-async function usarSesionesPrepagadas(apt, userId) {
+async function usarSesionesPrepagadas(apt, userId, req = null) {
   if (apt.status === 'cancelada') return [];
+  let apartadas = [];
   try {
-    return await require('../utils/sesionesPrepagadas').usarEnCita(apt, userId);
+    apartadas = await require('../utils/sesionesPrepagadas').usarEnCita(apt, userId);
   } catch (e) {
     console.warn('[citas] no se pudo usar la sesión prepagada:', e.message);
-    return [];
   }
+  /**
+   * MATERIALES DE LA SESIÓN (dic-2026): si el paciente ya está aquí (cita asistida), salen los
+   * que quedaron reservados al pagar las sesiones, de la bodega de esta atención o, si no
+   * tiene, de la del punto de emisión de quien lo recibe. Ver utils/materialesDeSesion.
+   */
+  if (['asistida', 'completada'].includes(apt.status)) {
+    let warehouseId = apt.applicationWarehouse || null;
+    if (!warehouseId && req) {
+      try { warehouseId = (await require('../services/applicationWarehouse').cashierWarehouse(req))?.warehouse?._id || null; } catch { /* sin bodega */ }
+    }
+    await require('../utils/materialesDeSesion').consumirDeCita({ apt, warehouseId, userId, userName: req?.user?.name || '' });
+  }
+  return apartadas;
 }
 
 /** Añade «Sesión n de N» (todos) y lo prepagado disponible (mostrador) a citas planas. */
@@ -2956,7 +2969,7 @@ exports.markAttended = async (req, res) => {
     registrarLlegada(apt);
     await appointmentAdvances.saveAppointment(apt, req);
     // Solo si no estaba ya recibida (no al re-marcar): ver usarSesionesPrepagadas.
-    if (!wasAttended) await usarSesionesPrepagadas(apt, req.user._id);
+    if (!wasAttended) await usarSesionesPrepagadas(apt, req.user._id, req);
     if (apt.referral) {
       try {
         const Referral = require('../models/Referral');
@@ -3988,7 +4001,7 @@ exports.assignDoctor = async (req, res) => {
     await appointmentAdvances.saveAppointment(apt, req);
     // Si la atención está PREPAGADA, la cita aparta aquí su sesión (también si es de
     // otro día); cuenta como usada —«Sesión 2 de 5»— cuando la cita quede atendida.
-    const sesionesUsadas = wasAttended ? [] : await usarSesionesPrepagadas(apt, req.user._id);
+    const sesionesUsadas = wasAttended ? [] : await usarSesionesPrepagadas(apt, req.user._id, req);
 
     /**
      * EL AVISO DE QUIEN YA NO LE TOCA, SE APAGA (sep-2026).

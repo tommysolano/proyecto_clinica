@@ -35,4 +35,7 @@ const inventoryLayerSchema = new mongoose.Schema(
 // Selección eficiente de capas disponibles en orden FIFO.
 inventoryLayerSchema.index({ clinic: 1, product: 1, warehouse: 1, exhausted: 1, date: 1 });
 
+// La sucursal de una capa con bodega es la de su bodega (14-12-2026, utils/sucursalDeBodega).
+require('../utils/sucursalDeBodega').aplicarRegla(inventoryLayerSchema);
+
 module.exports = mongoose.model('InventoryLayer', inventoryLayerSchema);

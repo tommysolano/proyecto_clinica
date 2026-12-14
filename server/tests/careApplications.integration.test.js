@@ -37,6 +37,21 @@ test('los componentes incluidos quedan precancelados al facturar y solo salen al
   assert.equal(result.usadas.length, 1);
 });
 
+/**
+ * VENTA ANTERIOR AL 14-12-2026: los materiales de TODAS las sesiones prepagadas salían al
+ * cobrar. Desde entonces las sesiones futuras los dejan reservados al paciente
+ * (utils/materialesDeSesion). Para seguir probando los datos históricos, se deja la venta
+ * como la habría dejado el código de antes.
+ */
+async function comoVentaAntigua(s, sale, qty = 2) {
+  const Sale = require('../models/Sale');
+  await PatientItem.deleteMany({ sale: sale._id, prepaid: { $ne: null } });
+  await kardex.issueStock({ clinicId: s.clinicId, product: s.component._id, warehouse: s.warehouse._id, quantity: qty,
+    allowNegative: true, sourceModel: 'Sale', sourceRef: sale._id });
+  await Sale.updateOne({ _id: sale._id }, { $push: { 'items.0.linkedItems': { product: s.component._id, productCode: s.component.code,
+    productName: s.component.name, quantity: qty, source: 'inventario', stockMoved: qty, warehouse: s.warehouse._id } } });
+}
+
 async function automaticSetup(options) {
   const s = await setup(options);
   s.service.code = 'STSU01';
@@ -246,6 +261,8 @@ test('confirmación automática consume la venta antigua sin volver a descontar 
   await Product.updateOne({ _id: s.service._id }, { $set: { 'applicationConfig.mode': 'sale' } });
   const sale = ok(await s.sell([{ product: s.service._id, quantity: 2, prepaid: true }]));
   const prepaid = await Prepaid.findOne({ sale: sale._id });
+  assert.equal(await s.stock(), 10, 'hoy las sesiones futuras ya no descuentan al cobrar');
+  await comoVentaAntigua(s, sale);
   assert.equal(await s.stock(), 8);
   await Product.updateOne({ _id: s.service._id }, { $set: { 'applicationConfig.mode': 'application' } });
   ok(await s.confirm(s.apply()));
@@ -579,6 +596,7 @@ test('una venta anterior ya descontada se revisa explícitamente, consume el sal
   const s = await setup({ paid: false });
   await Product.updateOne({ _id: s.service._id }, { $set: { 'applicationConfig.mode': 'sale' } });
   const sale = ok(await s.sell([{ product: s.service._id, quantity: 2, prepaid: true }]));
+  await comoVentaAntigua(s, sale);
   const p = await Prepaid.findOne({ sale: sale._id }); assert.equal(await s.stock(), 8);
   await Product.updateOne({ _id: s.service._id }, { $set: { 'applicationConfig.mode': 'application' } });
   const body = s.body({ prepaid: String(p._id), legacySale: String(sale._id), legacyLine: 0, legacyReason: 'Se verificó el saldo y la salida de dos ampollas' });
@@ -660,13 +678,16 @@ test('una atención pendiente de cobro conserva su referencia aunque el servicio
   assert.equal((await Prepaid.findOne()).applicationUses.length, 1);
 });
 
-test('caja no puede usar el atajo Aplicar y los materiales configurados se confirman juntos en la receta', async () => {
+test('ya no existe el atajo Aplicar: entregar sin bodega en el punto se rechaza y no mueve inventario', async () => {
   const s = await setup(); ok(await s.sell([{ product: s.component._id, quantity: 2, delivery: 'en_clinica' }]));
   const h = await PatientItem.findOne(); const controller = require('../controllers/patientController').applyPatientItem;
   const req = H.mockReq(s.clinicId, s.userId, { quantity: 1, warehouse: s.warehouse._id }, { role: 'cajero', params: { id: String(s.patient._id), itemId: String(h._id) } });
-  assert.equal((await H.runController(controller, req)).statusCode, 403);
-  req.role = 'enfermero'; req.user.clinics = [{ clinic: s.clinicId }];
-  assert.equal((await H.runController(controller, req)).statusCode, 409); assert.equal(await s.stock(), 10);
+  req.path = '/aplicar'; // aunque llegara por la ruta vieja, solo se entrega
+  const r = await H.runController(controller, req);
+  assert.equal(r.statusCode, 400, 'sin punto con bodega no se elige bodega a mano'); assert.equal(await s.stock(), 10);
+  assert.equal((await PatientItem.findById(h._id)).remaining, 2);
+  const rutas = require('../routes/patients').stack.map((l) => l.route?.path).filter(Boolean);
+  assert.ok(!rutas.some((p) => /aplicar$/.test(p)), 'la ruta /aplicar se quitó');
 });
 
 test('un componente puede combinar una unidad precancelada y otra de la clínica sin cobrar ni usar dos veces el pendiente', async () => {
@@ -767,7 +788,8 @@ test('activar otro servicio por aplicación no impide registrar un servicio que 
   const s = await setup({ paid: false });
   const legacy = await H.makeProduct(s.clinicId, { name: 'Otro servicio con consumo al cobrar', category: 'servicio', unlimited: true,
     linkedItems: [{ product: s.component._id, quantity: 1 }] });
-  const sale = ok(await s.sell([{ product: legacy._id, quantity: 2, prepaid: true }])); assert.equal(await s.stock(), 8);
+  const sale = ok(await s.sell([{ product: legacy._id, quantity: 2, prepaid: true }]));
+  await comoVentaAntigua(s, sale); assert.equal(await s.stock(), 8);
   const p = await Prepaid.findOne({ sale: sale._id });
   const options = await care.options(s.req()); assert.equal(options.prepaid.find((o) => String(o._id) === String(p._id)).recordOnly, true);
   const b = s.body({ applicationService: String(legacy._id), prepaid: String(p._id), legacySale: String(sale._id), recordOnly: true,

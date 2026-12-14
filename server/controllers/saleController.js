@@ -488,8 +488,26 @@ exports.createSale = async (req, res) => {
           return ['en_clinica', 'aplicado'].includes(item.delivery) ? 'en_clinica' : 'llevado';
         });
         const FUENTES_VINCULADO = new Set(['inventario', 'paciente', 'trajo']);
+        /**
+         * SESIONES PREPAGADAS Y SUS MATERIALES (14-12-2026). De un servicio pagado para varias
+         * sesiones, hoy salen solo los materiales de las sesiones que se hacen HOY (las que la
+         * cita del cobro aparta); los del resto quedan a favor del paciente
+         * (utils/materialesDeSesion) y salen cuando acuda. Mismo reparto que crearDesdeVenta.
+         */
+        const planSesiones = patient ? (await require('../utils/sesionesPrepagadas').planDeSesiones({
+          appointmentId: req.body.appointment || null,
+          items: items.map((item) => {
+            const p = txProductMap.get(String(item.product));
+            return { product: item.product, quantity: item.quantity,
+              prepaid: (item.prepaid === true || p.applicationConfig?.mode === 'application' || !!item.applicationIds?.length) && txIsUnlimited(p),
+              applicationPolicy: { mode: p.applicationConfig?.mode } };
+          }),
+          productMap: txProductMap, session,
+        })).entradas : [];
+        // Línea de servicio prepagado: cuántas de sus unidades son de hoy.
+        const unidadesHoy = new Map(planSesiones.filter((e) => !e.program).map((e) => [e.idx, e.hoy]));
         const linkedIds = new Set();
-        const linkedReq = items.map((item) => {
+        const linkedReq = items.map((item, idx) => {
           const product = txProductMap.get(String(item.product));
           if (item.applicationMaterialIds?.length || item.applicationIds?.length) return [];
           // Los componentes incluidos se venden como derechos del paciente.
@@ -508,9 +526,11 @@ exports.createSale = async (req, res) => {
            */
           if (!byCategory) {
             const juntos = new Map();
+            // Prepagado: solo las sesiones de hoy (el resto queda reservado al paciente).
+            const unidades = unidadesHoy.has(idx) ? unidadesHoy.get(idx) : Number(item.quantity);
             for (const l of lista) {
               const pid = String(l?.product?._id || l?.product || '');
-              const qty = +(Number(l?.quantity) > 0 ? Number(l.quantity) : 1) * Number(item.quantity);
+              const qty = +(Number(l?.quantity) > 0 ? Number(l.quantity) : 1) * unidades;
               if (!pid || !(qty > 0) || pid === String(product._id)) continue;
               juntos.set(pid, { product: pid, quantity: +((juntos.get(pid)?.quantity || 0) + qty).toFixed(4), source: 'inventario', auto: true });
               linkedIds.add(pid);
@@ -546,6 +566,21 @@ exports.createSale = async (req, res) => {
           }
           return [...juntos.values()];
         });
+        // PAQUETES Y PROGRAMAS: la sesión de hoy de cada servicio incluido gasta sus materiales
+        // (los de las demás sesiones quedan reservados al paciente, como arriba).
+        {
+          const hijosHoy = planSesiones.filter((e) => e.program && e.hoy > 0);
+          if (hijosHoy.length) {
+            const { porSesion } = require('../utils/materialesDeSesion');
+            const hijos = await Product.find({ _id: { $in: hijosHoy.map((e) => e.product) } }).session(session).lean();
+            for (const e of hijosHoy) {
+              for (const m of porSesion(hijos.find((h) => String(h._id) === e.product))) {
+                linkedReq[e.idx].push({ product: m.product, quantity: +(m.perSession * e.hoy).toFixed(4), source: 'inventario', auto: true });
+                linkedIds.add(m.product);
+              }
+            }
+          }
+        }
         // Lo que se DEJA en la clínica no mueve nada hoy: ni sus vinculados ni (si es
         // compuesto) sus componentes. Salen el día que se le aplica.
         // «Se aplica una parte hoy» (nov-2026): de lo que deja en la clínica, `appliedNow`
@@ -968,8 +1003,13 @@ exports.createSale = async (req, res) => {
 
         await require('../services/applicationBilling').claim(txSale, session);
         // SESIONES PREPAGADAS: lo pagado para citas futuras queda como saldo de sesiones.
-        await require('../utils/sesionesPrepagadas').crearDesdeVenta({
+        const paquetesCreados = await require('../utils/sesionesPrepagadas').crearDesdeVenta({
           sale: txSale, items: txSaleItems, productMap: txProductMap, userId: req.user._id, session,
+        });
+        // Los materiales de las sesiones que NO son de hoy quedan a favor del paciente y salen
+        // cuando acuda (dic-2026, utils/materialesDeSesion). Los de hoy salieron arriba.
+        await require('../utils/materialesDeSesion').reservarDesdePaquetes({
+          sale: txSale, paquetes: paquetesCreados, userId: req.user._id, session,
         });
 
         for (const it of txSaleItems) {
@@ -1383,7 +1423,7 @@ exports.createSale = async (req, res) => {
         // El movimiento de inventario apunta al asiento de COSTO (donde vive la salida de
         // inventario); si la venta no movió inventario, al asiento de la venta.
         await InventoryMovement.updateMany(
-          { clinic: req.clinicId, sourceModel: 'Sale', sourceRef: txSale._id },
+          { clinic: require('../utils/catalogoEmpresa').filtroCatalogo(req.clinicId), sourceModel: 'Sale', sourceRef: txSale._id },
           { $set: { journalEntry: (costEntry || txEntry)._id } },
           { session }
         );
@@ -1558,8 +1598,9 @@ async function reverseSaleTx(session, { clinicId, saleId, userId, reversalDate, 
   await require('../utils/itemsDelPaciente').anularDeVenta({ saleId: sale._id, session });
 
   // Kardex: devuelve a sus capas originales lo consumido por las salidas de esta venta.
+  // Por documento en la empresa: la salida lleva la sucursal de su bodega (utils/sucursalDeBodega).
   const salidas = await InventoryMovement.find({
-    clinic: clinicId,
+    clinic: require('../utils/catalogoEmpresa').filtroCatalogo(clinicId),
     sourceModel: 'Sale',
     sourceRef: sale._id,
     type: 'salida',

@@ -18,6 +18,10 @@ const JournalEntry = require('../models/JournalEntry');
 test.before(H.startDb);
 test.after(H.stopDb);
 test.beforeEach(H.resetDb);
+// «Entregar» saca de la bodega del punto de emisión de quien entrega (14-12-2026).
+// Se crea después de las ventas: con punto, cobrar exige caja abierta.
+const conPunto = (s) => require('../models/PuntoEmision').create({ clinic: s.clinicId, establecimiento: '001', codigo: '009',
+  usuario: s.userId, activo: true, bodega: s.warehouse._id });
 const ok = (r) => { assert.ok(r.statusCode < 400, JSON.stringify(r.payload)); return r.payload; };
 async function setup() {
   const { clinicId, userId } = await H.seedClinic();
@@ -100,7 +104,8 @@ test('tres precancelados no bloquean vender las diez existencias; la entrega pos
   assert.equal((await Product.findById(s.product._id)).stock, 10);
   const item = await PatientItem.findOne({ patient: s.patient._id });
   ok(await s.sell(10)); assert.equal((await Product.findById(s.product._id)).stock, 0);
-  const body = { quantity: 2, warehouse: s.warehouse._id, operationId: 'entrega-uno' };
+  await conPunto(s);
+  const body = { quantity: 2, operationId: 'entrega-uno' };
   const extra = { params: { id: String(s.patient._id), itemId: String(item._id) }, path: '/entregar' };
   // mockReq no incluye path; lo colocamos como lo entrega Express.
   const deliver = async () => { const req = H.mockReq(s.clinicId, s.userId, body, extra); req.path = '/entregar'; return H.runController(patients.applyPatientItem, req); };
@@ -162,9 +167,9 @@ test('entregar un producto no consume los insumos vinculados de su aplicación',
   const s = await setup(); ok(await s.buy());
   const linked = await H.makeProduct(s.clinicId, { stock: 4 });
   await Product.updateOne({ _id: s.product._id }, { linkedItems: [{ product: linked._id, quantity: 1 }] });
-  ok(await s.sell(1, 'en_clinica'));
+  ok(await s.sell(1, 'en_clinica')); await conPunto(s);
   const item = await PatientItem.findOne({ patient: s.patient._id });
-  const req = H.mockReq(s.clinicId, s.userId, { quantity: 1, warehouse: s.warehouse._id, operationId: 'solo-entrega' },
+  const req = H.mockReq(s.clinicId, s.userId, { quantity: 1, operationId: 'solo-entrega' },
     { params: { id: String(s.patient._id), itemId: String(item._id) } }); req.path = '/entregar';
   ok(await H.runController(patients.applyPatientItem, req));
   assert.equal((await Product.findById(linked._id)).stock, 4);
@@ -172,10 +177,10 @@ test('entregar un producto no consume los insumos vinculados de su aplicación',
 });
 
 test('dos entregas simultáneas no gastan más unidades que las pendientes', async () => {
-  const s = await setup(); ok(await s.buy()); ok(await s.sell(3, 'en_clinica'));
+  const s = await setup(); ok(await s.buy()); ok(await s.sell(3, 'en_clinica')); await conPunto(s);
   const item = await PatientItem.findOne({ patient: s.patient._id });
   const results = await Promise.all(['primera', 'segunda'].map((operationId) => {
-    const req = H.mockReq(s.clinicId, s.userId, { quantity: 2, warehouse: s.warehouse._id, operationId },
+    const req = H.mockReq(s.clinicId, s.userId, { quantity: 2, operationId },
       { params: { id: String(s.patient._id), itemId: String(item._id) } }); req.path = '/entregar';
     return H.runController(patients.applyPatientItem, req);
   }));

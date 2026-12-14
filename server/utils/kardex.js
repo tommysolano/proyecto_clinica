@@ -102,6 +102,8 @@ async function issueStock({ clinicId, product, warehouse = null, quantity, lot =
   // La salida completa debe persistir: un faltante no puede desaparecer al
   // llegar a cero y reaparecer como stock disponible con la siguiente compra.
   if (shortfall > 0.00001 && allowNegative) {
+    // El déficit es de la BODEGA: el modelo le pone la sucursal dueña de la bodega, no la que
+    // vendió (utils/sucursalDeBodega). Con la que vendió, la toma física no lo veía (dic-2026).
     const [deficit] = await InventoryLayer.create([{
       clinic: clinicId, product, warehouse, lot: lot || '', qtyInitial: 0,
       qtyRemaining: -shortfall, unitCost: round4(Math.max(0, unitCost)), date,
@@ -140,7 +142,9 @@ async function reverseIssue({ consumption }, session) {
  */
 async function reverseReceiptBySource({ clinicId, sourceModel, sourceRef }, session) {
   const layers = await withSession(
-    InventoryLayer.find({ clinic: clinicId, sourceModel, sourceRef }),
+    // Por documento, en toda la empresa: la capa lleva la sucursal de su bodega, que puede no
+    // ser la del documento (una compra de Matriz que entra a la bodega de Extensión).
+    InventoryLayer.find({ clinic: require('./catalogoEmpresa').filtroCatalogo(clinicId), sourceModel, sourceRef }),
     session
   );
   let removed = 0;

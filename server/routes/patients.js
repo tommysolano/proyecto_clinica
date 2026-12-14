@@ -69,7 +69,7 @@ router.get('/:id/prepaid', requireRole('admin', 'cajero', 'contabilidad'), getPa
 // Lo que compró y dejó en la clínica (o se llevó) para aplicárselo: lo ven quien cobra y
 // enfermería, que es quien se lo pone. Aplicarlo sin cobro lo saca del inventario.
 router.get('/:id/items', requireRole('admin', 'cajero', 'contabilidad', 'enfermero'), getPatientItems);
-router.post('/:id/items/:itemId/aplicar', requireRole('admin', 'enfermero'), applyPatientItem);
+// «Aplicar» a mano se quitó (14-12-2026): se descuenta al administrar en enfermería.
 router.post('/:id/items/:itemId/entregar', requireRole('admin', 'cajero'), applyPatientItem);
 // Ceder a otro paciente (nov-2026): es plata del paciente, lo hace caja o administración.
 router.post('/:id/items/:itemId/ceder', requireRole('admin', 'cajero'), transferPatientItem);

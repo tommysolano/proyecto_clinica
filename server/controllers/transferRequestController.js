@@ -55,12 +55,47 @@ const POPULATE = [
   { path: 'puntoEmision', select: 'establecimiento codigo nombre' },
 ];
 
+/** Bodegas activas de la empresa (para escoger a cuál se le pide). */
+async function bodegasActivas(clinicId) {
+  return Warehouse.find({ clinic: { $in: await sucursalesEmpresa(clinicId) }, active: { $ne: false } })
+    .select('code name clinic').sort({ code: 1, name: 1 }).lean();
+}
+
+/**
+ * Código SOL-xxxxxx ÚNICO EN LA EMPRESA (dic-2026). Antes el contador era de la sucursal de la
+ * bodega destino; como cada bodega pasó a ser de su sucursal, dos sucursales repetirían códigos.
+ * La primera vez arranca después del mayor código que ya exista en la empresa.
+ */
+async function siguienteCodigo(clinicId) {
+  const { companyOfClinic } = require('../utils/companies');
+  const empresa = (await companyOfClinic(clinicId)) || clinicId;
+  const filtro = { clinic: empresa, key: 'transfer-request-empresa' };
+  let c = await Counter.findOneAndUpdate(filtro, { $inc: { seq: 1 } }, { new: true });
+  if (!c) {
+    const previas = await TransferRequest.find({ clinic: { $in: await sucursalesEmpresa(clinicId) } }).select('code').lean();
+    const mayor = previas.reduce((m, p) => Math.max(m, Number(String(p.code || '').replace(/\D/g, '')) || 0), 0);
+    try {
+      c = await Counter.create({ ...filtro, seq: mayor + 1 });
+    } catch (e) {
+      if (e.code !== 11000) throw e;
+      c = await Counter.findOneAndUpdate(filtro, { $inc: { seq: 1 } }, { new: true });
+    }
+  }
+  return `SOL-${String(c.seq).padStart(6, '0')}`;
+}
+
 /** Lo que la pantalla necesita saber del usuario: si puede pedir (y a qué bodega) y si gestiona. */
 exports.context = async (req, res) => {
   try {
     const punto = await puntoConBodega(req);
     const bodega = punto?.bodega && punto.bodega.active !== false ? punto.bodega : null;
+    // Bodegas a las que puede pedir: las activas de la empresa menos la suya.
+    const bodegas = bodega
+      ? (await bodegasActivas(req.clinicId)).filter((w) => String(w._id) !== String(bodega._id))
+        .map((w) => ({ _id: w._id, code: w.code, name: w.name }))
+      : [];
     res.json({
+      bodegas,
       userId: String(req.user._id),
       canManage: puedeGestionar(req),
       canRequest: !!bodega,
@@ -86,7 +121,7 @@ exports.myWarehouse = async (req, res) => {
     const PhysicalCount = require('../models/PhysicalCount');
 
     const capas = await InventoryLayer.aggregate([
-      { $match: { clinic: bodega.clinic, warehouse: bodega._id, qtyRemaining: { $ne: 0 } } },
+      { $match: { warehouse: bodega._id, qtyRemaining: { $ne: 0 } } },
       { $group: { _id: '$product', qty: { $sum: '$qtyRemaining' } } },
     ]);
     const sistema = new Map(capas.map((c) => [String(c._id), kardex.round4(c.qty)]));
@@ -139,6 +174,28 @@ exports.myWarehouse = async (req, res) => {
   } catch (e) { fail(res, e); }
 };
 
+/**
+ * STOCK DEL SISTEMA POR BODEGA (dic-2026), para pedir y atender viendo cuánto hay: de las capas
+ * vivas del kardex, solo cantidades. Query: products=id1,id2 (opcional; sin él, todo).
+ * Responde { [bodega]: { [producto]: cantidad } } con las bodegas activas de la empresa.
+ */
+exports.stock = async (req, res) => {
+  try {
+    const InventoryLayer = require('../models/InventoryLayer');
+    const bodegas = await bodegasActivas(req.clinicId);
+    const match = { warehouse: { $in: bodegas.map((w) => w._id) }, qtyRemaining: { $ne: 0 } };
+    const ids = String(req.query.products || '').split(',').map((s) => s.trim()).filter((s) => mongoose.isValidObjectId(s));
+    if (ids.length) match.product = { $in: ids.map((id) => new mongoose.Types.ObjectId(id)) };
+    const filas = await InventoryLayer.aggregate([
+      { $match: match },
+      { $group: { _id: { w: '$warehouse', p: '$product' }, qty: { $sum: '$qtyRemaining' } } },
+    ]);
+    const out = Object.fromEntries(bodegas.map((w) => [String(w._id), {}]));
+    for (const f of filas) out[String(f._id.w)][String(f._id.p)] = kardex.round4(f.qty);
+    res.json(out);
+  } catch (e) { fail(res, e); }
+};
+
 /** Quien gestiona ve todas las de la empresa; el resto, solo las suyas. Query: status?, mine? */
 exports.list = async (req, res) => {
   try {
@@ -171,7 +228,11 @@ exports.list = async (req, res) => {
   } catch (e) { fail(res, e); }
 };
 
-/** Nueva solicitud. body: { items: [{ product, quantity }], notes } */
+/**
+ * Nueva solicitud. body: { items: [{ product, quantity }], fromWarehouse, notes }
+ * `fromWarehouse` (dic-2026): la bodega a la que se le pide. Quien atiende la ve propuesta como
+ * origen y puede cambiarla. Opcional en el servidor para no romper pantallas en caché.
+ */
 exports.create = async (req, res) => {
   try {
     const punto = await puntoConBodega(req);
@@ -201,13 +262,16 @@ exports.create = async (req, res) => {
     const porId = new Map(prods.map((p) => [String(p._id), p]));
     for (const l of lineas) if (!porId.has(l.product)) throw httpError(404, 'Hay un producto que no existe en el inventario de la empresa');
 
+    let origen = null;
+    if (req.body.fromWarehouse) {
+      if (!mongoose.isValidObjectId(req.body.fromWarehouse)) throw httpError(400, 'Escoge una bodega válida a la que pedir');
+      origen = (await bodegasActivas(req.clinicId)).find((w) => String(w._id) === String(req.body.fromWarehouse)) || null;
+      if (!origen) throw httpError(400, 'La bodega a la que pides no existe o está inactiva');
+      if (String(origen._id) === String(punto.bodega._id)) throw httpError(400, 'No puedes pedirle a tu propia bodega');
+    }
+
     const clinic = punto.bodega.clinic;
-    const contador = await Counter.findOneAndUpdate(
-      { clinic, key: 'transfer-request' },
-      { $inc: { seq: 1 } },
-      { upsert: true, new: true }
-    );
-    const code = `SOL-${String(contador.seq).padStart(6, '0')}`;
+    const code = await siguienteCodigo(req.clinicId);
 
     const doc = await TransferRequest.create({
       clinic,
@@ -215,6 +279,7 @@ exports.create = async (req, res) => {
       code,
       puntoEmision: punto._id,
       toWarehouse: punto.bodega._id,
+      fromWarehouse: origen?._id || null,
       items: lineas.map((l) => ({
         product: l.product, quantity: l.quantity,
         productCode: porId.get(l.product).code || '', productName: porId.get(l.product).name || '',
@@ -223,13 +288,14 @@ exports.create = async (req, res) => {
       requestedBy: req.user._id,
     });
 
-    // Aviso en la campana de quien atiende (admin/contabilidad de la sucursal de la bodega).
+    // Aviso en la campana de quien atiende: en la sucursal de la bodega a la que se pide (la que
+    // despacha); sin bodega escogida, en la de la bodega destino.
     await Notification.create({
-      clinic,
+      clinic: origen?.clinic || clinic,
       type: 'transfer_request_new',
       severity: 'info',
       title: `Solicitud de traslado ${code}`,
-      body: `${req.user.name || 'Un usuario'} pide ${lineas.length === 1 ? '1 producto' : `${lineas.length} productos`} para ${punto.bodega.name}.`,
+      body: `${req.user.name || 'Un usuario'} pide ${lineas.length === 1 ? '1 producto' : `${lineas.length} productos`} para ${punto.bodega.name}${origen ? ` a ${origen.name}` : ''}.`,
       meta: { requestId: String(doc._id) },
     }).catch(() => {});
 
@@ -306,8 +372,8 @@ async function despachar(req, res, adicional = false) {
     // Cada bodega de origen (la principal y las de ítems sueltos) se valida igual.
     for (const o of new Set([String(fromWarehouse), ...porOrigen.keys()])) {
       if (o === String(sol.toWarehouse)) throw httpError(400, 'La bodega de origen no puede ser la misma que la de destino');
-      const origen = await Warehouse.findOne({ _id: o, clinic: sol.clinic }).select('active name').lean();
-      if (!origen) throw httpError(400, 'La bodega de origen no es de la misma sucursal que la bodega destino');
+      const origen = await Warehouse.findOne({ _id: o, clinic: { $in: await sucursalesEmpresa(req.clinicId) } }).select('active name').lean();
+      if (!origen) throw httpError(400, 'La bodega de origen no es de esta empresa');
       if (origen.active === false) throw httpError(400, `La bodega ${origen.name} está inactiva`);
     }
 

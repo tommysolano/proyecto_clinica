@@ -83,7 +83,7 @@ module.exports = async function resolve(req, ctx, dose, session) {
     line = sale?.items.find((l) => id(l.product) === id(service));
   }
   const products = await Product.find({ clinic: { $in: clinics }, category: 'insumo', unlimited: { $ne: true } }).session(session);
-  const holdings = await PatientItem.find({ ...scope, status: 'activo', mode: 'en_clinica', remaining: { $gt: 0 } }).session(session);
+  const holdings = await PatientItem.find({ ...scope, status: 'activo', mode: 'en_clinica', remaining: { $gt: 0 }, prepaid: null }).session(session);
   const remaining = new Map();
   for (const h of holdings) remaining.set(id(h.product), (remaining.get(id(h.product)) || 0) + Number(h.remaining));
   const previous = sale ? await CareApplication.find({
@@ -97,20 +97,23 @@ module.exports = async function resolve(req, ctx, dose, session) {
     billedUsed.set(id(m.product), (billedUsed.get(id(m.product)) || 0) + Number(billed));
     broughtUsed.set(id(m.product), (broughtUsed.get(id(m.product)) || 0) + Number(brought));
   }
-  function add(product, quantity, extra) {
-    const unit = unidadGuardable(product);
-    const linked = (line?.linkedItems || []).filter((l) => id(l.product) === id(product));
+  // `cubre`: el producto cuyo saldo (pagado, del paciente) cubre este consumo. Con una ampolla
+  // CAMBIADA es la recetada: lo que el paciente pagó de ella paga la que se puso en su lugar.
+  function add(product, quantity, extra, cubre = product) {
+    const unit = unidadGuardable(cubre);
+    const linked = (line?.linkedItems || []).filter((l) => id(l.product) === id(cubre));
     const billed = body.legacySale ? Math.min(quantity, Math.max(0, linked.reduce((n, l) => n + Number(l.stockMoved || 0), 0)
-      - (billedUsed.get(id(product)) || 0))) : 0;
+      - (billedUsed.get(id(cubre)) || 0))) : 0;
     const brought = line?.applicationPolicy?.mode === 'application' ? Math.min(quantity - billed,
-      Math.max(0, linked.filter((l) => l.source === 'trajo').reduce((n, l) => n + Number(l.quantity), 0) - (broughtUsed.get(id(product)) || 0))) : 0;
+      Math.max(0, linked.filter((l) => l.source === 'trajo').reduce((n, l) => n + Number(l.quantity), 0) - (broughtUsed.get(id(cubre)) || 0))) : 0;
     const pending = Math.min(quantity - billed - brought, (remaining.get(id(unit.product)) || 0) / unit.factor);
     const source = billed > 0 ? 'billed' : brought > 0 ? 'patient_brought' : pending > 0 ? 'patient_pending' : 'clinic';
     remaining.set(id(unit.product), (remaining.get(id(unit.product)) || 0) - pending * unit.factor);
-    billedUsed.set(id(product), (billedUsed.get(id(product)) || 0) + billed);
-    broughtUsed.set(id(product), (broughtUsed.get(id(product)) || 0) + brought);
+    billedUsed.set(id(cubre), (billedUsed.get(id(cubre)) || 0) + billed);
+    broughtUsed.set(id(cubre), (broughtUsed.get(id(cubre)) || 0) + brought);
     body.materials.push({ product: product._id, quantityConsumed: quantity, source, coveredQuantity: billed + brought + pending,
-      allocations: { billed, patient_brought: brought, patient_pending: pending }, ...extra });
+      allocations: { billed, patient_brought: brought, patient_pending: pending },
+      ...(id(cubre) !== id(product) ? { coveredBy: cubre._id } : {}), ...extra });
   }
   const components = dose.components.length ? dose.components : policy.suggestedComponents.map((m) => {
     const p = products.find((product) => id(product) === id(m.product));
@@ -119,7 +122,11 @@ module.exports = async function resolve(req, ctx, dose, session) {
   components.forEach((c, index) => {
     if (!(c.quantityApplied > 0)) return;
     const matches = products.filter((p) => c.code && p.code === c.code);
-    const product = matches.find((p) => id(p.clinic) === id(service.clinic)) || (matches.length === 1 ? matches[0] : null);
+    const recetado = matches.find((p) => id(p.clinic) === id(service.clinic)) || (matches.length === 1 ? matches[0] : null);
+    // Cambiada por otra: sale la que se puso; lo pagado de la recetada la cubre.
+    const puesto = c.substitute?.product ? products.find((p) => id(p) === id(c.substitute.product)) : null;
+    if (c.substitute?.product && !puesto) fail(`La ampolla que reemplaza a «${c.name}» ya no está disponible en el inventario.`);
+    const product = puesto || recetado;
     if (!product) {
       // Procedimientos u otros componentes sin equivalencia física conservan
       // el registro clínico. No adivinar productos ni emitir salidas ficticias.
@@ -128,7 +135,7 @@ module.exports = async function resolve(req, ctx, dose, session) {
       return;
     }
     add(product, product.supplyProfile?.wholeUnits !== false ? Math.ceil(c.quantityApplied) : c.quantityApplied,
-      { kind: 'component', index, quantityApplied: c.quantityApplied });
+      { kind: 'component', index, quantityApplied: c.quantityApplied }, puesto && recetado ? recetado : product);
   });
   const groups = new Set();
   for (const rule of policy.materials) {

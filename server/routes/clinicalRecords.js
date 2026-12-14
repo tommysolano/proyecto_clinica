@@ -117,6 +117,11 @@ router.get('/:patientId/follow-ups/:followUpId/receta/:itemId/application-option
   try { res.json(await require('../services/careApplications').options(req)); }
   catch (e) { res.status(e.status || 500).json({ message: e.status ? e.message : 'No se pudo preparar la aplicación.' }); }
 });
+// Con qué se puede CAMBIAR cada ampolla/molécula recetada (misma categoría de inventario).
+router.get('/:patientId/follow-ups/:followUpId/receta/:itemId/substitutes', requireRole('admin', 'doctor', 'enfermero'), async (req, res) => {
+  try { res.json(await require('../services/serumSubstitutes').opciones(req)); }
+  catch (e) { res.status(e.status || 500).json({ message: e.status ? e.message : 'No se pudieron cargar los reemplazos.' }); }
+});
 router.get('/:patientId/follow-ups/:followUpId/receta/:itemId/applications', requireRole('admin', 'doctor', 'enfermero'), async (req, res) => {
   try { res.json(await require('../services/careApplications').history(req)); }
   catch (e) { res.status(e.status || 500).json({ message: e.status ? e.message : 'No se pudo cargar la trazabilidad.' }); }

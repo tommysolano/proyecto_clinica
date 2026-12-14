@@ -23,4 +23,14 @@ const warehouseSchema = new mongoose.Schema(
 
 warehouseSchema.index({ clinic: 1, code: 1 }, { unique: true });
 
+// Las capas y movimientos toman la sucursal de su bodega (utils/sucursalDeBodega, con memoria
+// de 60 s): al crear, cambiar o borrar una bodega, esa memoria se olvida al instante.
+const olvidarSucursal = (doc) => require('../utils/sucursalDeBodega').olvidar(doc?._id || null);
+warehouseSchema.post('save', olvidarSucursal);
+warehouseSchema.post('deleteOne', { document: true, query: false }, olvidarSucursal);
+for (const op of ['updateOne', 'updateMany', 'findOneAndUpdate', 'deleteOne', 'deleteMany', 'findOneAndDelete', 'replaceOne']) {
+  warehouseSchema.post(op, () => require('../utils/sucursalDeBodega').olvidar());
+}
+warehouseSchema.post('insertMany', () => require('../utils/sucursalDeBodega').olvidar());
+
 module.exports = mongoose.model('Warehouse', warehouseSchema);

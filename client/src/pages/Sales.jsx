@@ -35,6 +35,7 @@ import DateInput from '../components/DateInput';
 import ServiciosSinCobro from '../components/ServiciosSinCobro';
 import ItemsVinculadosCobro from '../components/ItemsVinculadosCobro';
 import ApplicationChargesPicker from '../components/ApplicationChargesPicker';
+import PatientItemFulfillmentModal from '../components/PatientItemFulfillmentModal';
 import { FUENTES_VINCULADO } from '../constants/itemsVinculados';
 import { includedLimit, totalIncluded } from '../utils/includedComponents';
 import { serviciosDeLaCita, listaSinCobro, tipoSinCobro } from '../utils/serviciosSinCobro';
@@ -1219,6 +1220,8 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
       return m.get(k);
     };
     for (const h of itemsPaciente) {
+      // Lo reservado para sesiones prepagadas no se ofrece: sale solo cuando acude a la sesión.
+      if (h.reservadoPara) continue;
       const g = de(h.product);
       if (h.mode === 'en_clinica') g.enClinica += Number(h.remaining) || 0;
       else {
@@ -1231,6 +1234,16 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
     }
     return m;
   }, [itemsPaciente, form.items]);
+  /**
+   * PAGADO Y PENDIENTE DE ENTREGAR (14-12-2026): lo que el paciente compró «precancelado» y
+   * dejó en la clínica se ve al cobrar, con «Entregar» ahí mismo: no se factura otra vez y sale
+   * de la bodega del punto de emisión de quien entrega.
+   */
+  const porEntregar = useMemo(
+    () => itemsPaciente.filter((h) => h.mode === 'en_clinica' && !h.reservadoPara && Number(h.remaining) > 0),
+    [itemsPaciente],
+  );
+  const [entregando, setEntregando] = useState(null);
   /** Entrega y vinculados de una línea nueva: los marcados «Siempre» vienen escogidos. */
   function extrasDeLinea(product, qty) {
     if (product.applicationConfig?.mode === 'application' && !product.includedComponents?.enabled) return { delivery: 'llevado', linkOptions: [], includedMax: null, linked: [] };
@@ -1930,6 +1943,28 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
             <p className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 m-0">
               No están en el inventario y no se precargaron: <b>{noPrecargados.join(', ')}</b>. Si se cobran, agrégalos abajo con su producto.
             </p>
+          )}
+          {/* PAGADO, PENDIENTE DE ENTREGAR: ya facturado; «Entregar» no vuelve a facturar. */}
+          {porEntregar.length > 0 && (
+            <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3">
+              <p className="m-0 text-xs font-semibold text-amber-900">Ya pagado y guardado en la clínica a su nombre</p>
+              <p className="m-0 mt-0.5 text-[11px] text-amber-800">No se cobra otra vez. Si se lo lleva hoy, usa «Entregar» (sale de la bodega de tu punto). Lo que se le aplica lo descuenta enfermería al administrar.</p>
+              <ul className="list-none m-0 mt-2 p-0 space-y-1">
+                {porEntregar.map((h) => (
+                  <li key={h._id} className="flex flex-wrap items-center justify-between gap-2 text-sm text-slate-800">
+                    <span className="min-w-0 break-words">
+                      <b>{h.remaining}</b> × {h.productName}
+                      <span className="text-[11px] text-slate-500"> · pagado en {h.saleNumber || 'una venta anterior'}</span>
+                    </span>
+                    {hasRole('admin', 'cajero') && (
+                      <button type="button" className="btn-secondary text-xs" onClick={() => setEntregando({ ...h, patient: pacienteVenta })}>
+                        Entregar
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
           {/* SESIONES PREPAGADAS: lo que el paciente ya pagó por adelantado no se cobra otra vez. */}
           {yaPrepagados.length > 0 && (
@@ -3030,6 +3065,12 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
             </div>
           )}
         </Modal>
+        {/* Encima del cobro: entregar lo ya pagado sin facturar otra vez. */}
+        <PatientItemFulfillmentModal
+          item={entregando}
+          onClose={() => setEntregando(null)}
+          onDone={(data) => { setEntregando(null); setItemsPaciente(Array.isArray(data?.items) ? data.items : []); }}
+        />
     </>
   );
 

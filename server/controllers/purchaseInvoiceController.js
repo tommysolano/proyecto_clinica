@@ -968,7 +968,8 @@ async function reconcileInventoryEntries(inv, req, session) {
     if (!groups.has(k)) groups.set(k, { data, layers: [], desired: 0 });
     return groups.get(k);
   };
-  const layers = await InventoryLayer.find({ clinic: req.clinicId,
+  // Por documento, en la empresa: cada capa lleva la sucursal de su bodega (utils/sucursalDeBodega).
+  const layers = await InventoryLayer.find({ clinic: require('../utils/catalogoEmpresa').filtroCatalogo(req.clinicId),
     sourceModel: 'PurchaseInvoice', sourceRef: inv._id }).session(session);
   for (const layer of layers) group(layer.toObject()).layers.push(layer);
   for (const it of inv.items || []) {
@@ -1028,7 +1029,7 @@ async function reconcileInventoryEntries(inv, req, session) {
 async function postInventoryEntries(inv, req, session) {
   // Evita duplicar entradas si ya fueron registradas (p.ej. en una edición)
   await InventoryMovement.deleteMany({
-    clinic: req.clinicId,
+    clinic: require('../utils/catalogoEmpresa').filtroCatalogo(req.clinicId),
     sourceModel: 'PurchaseInvoice',
     sourceRef: inv._id,
   }).session(session || null);
@@ -1210,7 +1211,7 @@ exports.update = async (req, res) => {
         await inv.save({ session });
         await postPurchaseJournal(inv, req, session, `UPDATE:${Date.now()}`);
         if (inventoryChanged) await reconcileInventoryEntries(inv, req, session);
-        else await InventoryMovement.updateMany({ clinic: req.clinicId,
+        else await InventoryMovement.updateMany({ clinic: require('../utils/catalogoEmpresa').filtroCatalogo(req.clinicId),
           sourceModel: 'PurchaseInvoice', sourceRef: inv._id },
         { $set: { journalEntry: inv.journalEntry, reference: inv.serie || '' } }, { session });
         await syncFixedAssetsForInvoice(inv, req, session);
@@ -1343,7 +1344,7 @@ async function revertInventoryEntries(inv, req, session) {
     session
   );
   const movs = await InventoryMovement.find({
-    clinic: req.clinicId,
+    clinic: require('../utils/catalogoEmpresa').filtroCatalogo(req.clinicId),
     sourceModel: 'PurchaseInvoice',
     sourceRef: inv._id,
     type: 'entrada',
@@ -1351,7 +1352,7 @@ async function revertInventoryEntries(inv, req, session) {
   const touched = new Set();
   for (const m of movs) touched.add(String(m.product));
   await InventoryMovement.deleteMany({
-    clinic: req.clinicId,
+    clinic: require('../utils/catalogoEmpresa').filtroCatalogo(req.clinicId),
     sourceModel: 'PurchaseInvoice',
     sourceRef: inv._id,
   }).session(session || null);
@@ -1633,14 +1634,16 @@ async function purgePurchaseInvoices(clinicId, invoices, { force = false } = {})
   const affected = new Set();
   for (const inv of invoices) for (const it of inv.items || []) if (it.product) affected.add(String(it.product));
   const refScope = { clinic: clinicId, sourceModel: 'PurchaseInvoice', sourceRef: { $in: invoiceIds } };
-  const layerProducts = await InventoryLayer.find(refScope).select('product');
+  // Kardex por documento en toda la empresa (cada capa lleva la sucursal de su bodega).
+  const refKardex = { ...refScope, clinic: require('../utils/catalogoEmpresa').filtroCatalogo(clinicId) };
+  const layerProducts = await InventoryLayer.find(refKardex).select('product');
   for (const l of layerProducts) if (l.product) affected.add(String(l.product));
 
   const [jr, pr, mr, lr, ir] = await Promise.all([
     JournalEntry.deleteMany(refScope),
     Payable.deleteMany(refScope),
-    InventoryMovement.deleteMany(refScope),
-    InventoryLayer.deleteMany(refScope),
+    InventoryMovement.deleteMany(refKardex),
+    InventoryLayer.deleteMany(refKardex),
     PurchaseInvoice.deleteMany({ clinic: clinicId, _id: { $in: invoiceIds } }),
     // Activos fijos creados por estas facturas (sin depreciación; con depreciación se conservan).
     FixedAsset.deleteMany({ clinic: clinicId, purchaseInvoice: { $in: invoiceIds }, $or: [{ accumulatedDepreciation: { $lte: 0 } }, { accumulatedDepreciation: null }] }),

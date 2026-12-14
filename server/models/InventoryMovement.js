@@ -80,4 +80,7 @@ inventoryMovementSchema.virtual('effectiveDate').get(function effectiveDate() {
   return this.movementDate || this.createdAt;
 });
 
+// La sucursal de un movimiento con bodega es la de su bodega (14-12-2026, utils/sucursalDeBodega).
+require('../utils/sucursalDeBodega').aplicarRegla(inventoryMovementSchema);
+
 module.exports = mongoose.model('InventoryMovement', inventoryMovementSchema);

@@ -427,6 +427,15 @@ else
 fi
 
 echo "==> 6/6 Tareas de UNA SOLA VEZ que exigen el codigo NUEVO ya corriendo"
+# INVENTARIO POR SUCURSAL (14-12-2026): cada bodega y sus movimientos a nombre de su sucursal
+# (BOD004 Extension, BOD005 Laboratorio) y el ajuste complementario de la toma fisica del 12-13 dic
+# (faltantes vendidos desde otra sucursal que la toma no vio). DESPUES del reinicio: con el
+# codigo viejo, la bodega de Extension no podria recibir traslados del Centro de Distribucion.
+# Tarda unos minutos (incluye una espera de 65 s). Marca en `onetimetasks`.
+if ! ( cd "$APP_DIR/server" && node scripts/inventarioPorSucursal.js --commit --once ); then
+  echo "ADVERTENCIA: no se pudo pasar el inventario a la sucursal de cada bodega. Reintenta a mano:"
+  echo "   sudo -iu clinica bash -lc 'cd $APP_DIR/server && node scripts/inventarioPorSucursal.js --commit --once'"
+fi
 # La confirmacion habitual de enfermeria ya resuelve los materiales en el servidor.
 # Activar solo DESPUES de publicar y reiniciar; conserva ventas y saldos anteriores.
 ( cd "$APP_DIR/server" && node scripts/activarSueroterapiaPorAplicacion.js --apply )
