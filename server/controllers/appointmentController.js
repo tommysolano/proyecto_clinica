@@ -62,10 +62,10 @@ const {
 const { coversClinic } = require('../utils/companies');
 const { esPrimeraVisita } = require('../utils/firstVisit');
 const { registrarLlegada } = require('../utils/appointmentArrival');
-const puedeCambiarEstado = (req, estado) => !!req.user?.isSuperAdmin || ['admin', 'administrador', 'marketing'].includes(req.role)
+const puedeCambiarEstado = (req, estado) => !!req.user?.isSuperAdmin || ['admin', 'administrador', 'marketing', 'cajero'].includes(req.role)
   || (req.role === 'call_center' && ['pendiente', 'confirmada', 'cancelada', 'no_asistio'].includes(estado));
 const rechazarCambioEstado = (res) => res.status(403).json({
-  message: 'No tienes permiso para cambiar la cita a ese estado. Solo administración, el director general, superadmin y marketing pueden marcarla como asistida o completada.',
+  message: 'No tienes permiso para cambiar la cita a ese estado. Solo administración, el director general, superadmin, marketing y cajeros pueden marcarla como asistida o completada.',
   code: 'APPOINTMENT_STATUS_FORBIDDEN',
 });
 const { resolverAgendadoPor } = require('../utils/appointmentBooker');

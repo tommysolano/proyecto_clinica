@@ -137,8 +137,8 @@ router.put('/:id', requireRole('admin', 'cajero', 'call_center', 'marketing'), u
 router.patch('/:id/clear-first-visit', requireRole('admin', 'marketing'), clearFirstVisit);
 router.post('/:id/start', requireRole('admin', 'doctor'), startConsultation);
 router.post('/:id/end', requireRole('admin', 'doctor'), endConsultation);
-router.post('/:id/confirm', requireRole('admin', 'marketing', 'call_center'), markConfirmed);
-router.post('/:id/attended', requireRole('admin', 'marketing'), markAttended);
+router.post('/:id/confirm', requireRole('admin', 'cajero', 'marketing', 'call_center'), markConfirmed);
+router.post('/:id/attended', requireRole('admin', 'cajero', 'marketing'), markAttended);
 // Servicio y valor de la cita: SOLO mostrador (admin/cajero), y a diferencia del
 // PUT general vale también con la cita ya completada. Es lo único que se puede
 // corregir después de atender; quién atendió, nunca.
@@ -173,7 +173,7 @@ router.patch('/:id/cobro-items', requireRole('admin', 'cajero'), updateCobroItem
  * repartir la atención de los demás. Ver `assignDoctor`.
  */
 router.post('/:id/assign-doctor', requireRole('admin', 'cajero', 'enfermero', 'odontologia', 'odontologia_neurofocal'), assignDoctor);
-router.post('/:id/no-show', requireRole('admin', 'marketing', 'call_center'), markNoShow);
+router.post('/:id/no-show', requireRole('admin', 'cajero', 'marketing', 'call_center'), markNoShow);
 router.post('/:id/nurse-claim', requireRole('admin', 'enfermero'), nurseClaim);
 router.post('/:id/nurse-complete', requireRole('admin', 'enfermero'), nurseComplete);
 /**

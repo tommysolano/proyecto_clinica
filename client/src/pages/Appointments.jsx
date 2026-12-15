@@ -640,7 +640,7 @@ export default function Appointments() {
   // como mostrador, igual que ya editaba y borraba.
   const canWrite = hasRole('admin', 'cajero', 'call_center', 'marketing', 'odontologia', 'odontologia_neurofocal');
   const isAdmin = hasRole('admin') || user?.isSuperAdmin;
-  const canMarkAttended = !!user?.isSuperAdmin || hasRole('admin', 'marketing');
+  const canMarkAttended = !!user?.isSuperAdmin || hasRole('admin', 'marketing', 'cajero');
   const canChangeStatus = canMarkAttended || hasRole('call_center');
   // 'optica' no se expande desde 'doctor' en el cliente, por eso va aparte.
   const isDoctor = roleSatisfies(role, ['doctor']) || role === 'optica';

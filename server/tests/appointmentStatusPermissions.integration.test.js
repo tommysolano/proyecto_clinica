@@ -26,7 +26,7 @@ async function seed() {
   return { appointment, req };
 }
 
-test('call center puede confirmar y marcar ausencia; solo administración y marketing marcan asistencia', () => {
+test('call center puede confirmar y marcar ausencia; solo administración, marketing y cajeros marcan asistencia', () => {
   for (const path of ['/:id/confirm', '/:id/attended', '/:id/no-show']) {
     const route = router.stack.find((l) => l.route?.path === path && l.route.methods.post).route;
     const guard = route.stack[0].handle;
@@ -35,7 +35,7 @@ test('call center puede confirmar y marcar ausencia; solo administración y mark
       let status;
       const res = { status(c) { status = c; return this; }, json() {} };
       guard({ role, user: {} }, res, () => { allowed = true; });
-      assert.equal(allowed, ['admin', 'administrador', 'marketing'].includes(role) || (role === 'call_center' && path !== '/:id/attended'), `${path}: ${role}`);
+      assert.equal(allowed, ['admin', 'administrador', 'marketing', 'cajero'].includes(role) || (role === 'call_center' && path !== '/:id/attended'), `${path}: ${role}`);
       if (!allowed) assert.equal(status, 403);
     }
     let superAllowed = false;
@@ -46,7 +46,7 @@ test('call center puede confirmar y marcar ausencia; solo administración y mark
 
 test('los controladores también impiden cambiar estado sin permiso, sin modificar la cita', async () => {
   const { appointment, req } = await seed();
-  for (const role of ['call_center', 'cajero', 'enfermero', 'doctor']) {
+  for (const role of ['call_center', 'enfermero', 'doctor']) {
     for (const method of role === 'call_center' ? [ctrl.markAttended] : [ctrl.markConfirmed, ctrl.markAttended, ctrl.markNoShow]) {
       const response = await H.runController(method, req(role));
       assert.equal(response.statusCode, 403, `${role}: ${JSON.stringify(response.payload)}`);
@@ -58,9 +58,9 @@ test('los controladores también impiden cambiar estado sin permiso, sin modific
   assert.equal(saved.arrivedAt, null);
 });
 
-test('administrador, director general, marketing y superadmin pueden confirmar, marcar asistencia y ausencia', async () => {
+test('administrador, director general, marketing, cajero y superadmin pueden confirmar, marcar asistencia y ausencia', async () => {
   const { appointment, req } = await seed();
-  for (const [role, superAdmin] of [['admin', false], ['administrador', false], ['marketing', false], ['call_center', true]]) {
+  for (const [role, superAdmin] of [['admin', false], ['administrador', false], ['marketing', false], ['cajero', false], ['call_center', true]]) {
     for (const [method, expected] of [[ctrl.markConfirmed, 'confirmada'], [ctrl.markAttended, 'asistida'], [ctrl.markNoShow, 'no_asistio']]) {
       await Appointment.updateOne({ _id: appointment._id }, { $set: { status: 'pendiente' } });
       const response = await H.runController(method, req(role, {}, superAdmin));
@@ -72,8 +72,8 @@ test('administrador, director general, marketing y superadmin pueden confirmar, 
 
 test('PUT impide a call center marcar asistida o completada y conserva edición de otros datos', async () => {
   const { appointment, req } = await seed();
-  for (const role of ['call_center', 'cajero']) {
-    for (const status of role === 'call_center' ? ['asistida', 'completada'] : ['confirmada', 'asistida', 'completada', 'cancelada', 'no_asistio']) {
+  for (const role of ['call_center']) {
+    for (const status of ['asistida', 'completada']) {
       const response = await H.runController(ctrl.updateAppointment, req(role, { status, reason: 'Cambio rechazado' }));
       assert.equal(response.statusCode, 403, JSON.stringify(response.payload));
       assert.equal(response.payload.code, 'APPOINTMENT_STATUS_FORBIDDEN');
@@ -88,7 +88,7 @@ test('PUT impide a call center marcar asistida o completada y conserva edición 
 
 test('PUT permite cambiar estado a los roles autorizados', async () => {
   const { appointment, req } = await seed();
-  for (const [role, superAdmin] of [['admin', false], ['administrador', false], ['marketing', false], ['call_center', true]]) {
+  for (const [role, superAdmin] of [['admin', false], ['administrador', false], ['marketing', false], ['cajero', false], ['call_center', true]]) {
     await Appointment.updateOne({ _id: appointment._id }, { $set: { status: 'pendiente' } });
     const response = await H.runController(ctrl.updateAppointment, req(role, { status: 'cancelada' }, superAdmin));
     assert.equal(response.statusCode, 200, JSON.stringify(response.payload));
@@ -103,12 +103,12 @@ test('call center no puede eludir el permiso al crear una cita como completada',
   assert.equal(response.payload.code, 'APPOINTMENT_STATUS_FORBIDDEN');
 });
 
-test('call center puede reagendar citas canceladas o ausentes y reabrirlas como pendientes', async () => {
+test('call center y cajero pueden reagendar citas canceladas o ausentes y reabrirlas como pendientes', async () => {
   const { appointment, req } = await seed();
   const tomorrow = new Date(Date.now() + 86400000).toLocaleDateString('en-CA', { timeZone: 'America/Guayaquil' });
-  for (const status of ['cancelada', 'no_asistio']) {
+  for (const role of ['call_center', 'cajero']) for (const status of ['cancelada', 'no_asistio']) {
     await Appointment.updateOne({ _id: appointment._id }, { $set: { status, date: appointment.date, startTime: '10:00' } });
-    const response = await H.runController(ctrl.updateAppointment, req('call_center', { date: tomorrow, startTime: '12:00' }));
+    const response = await H.runController(ctrl.updateAppointment, req(role, { date: tomorrow, startTime: '12:00' }));
     assert.equal(response.statusCode, 200, JSON.stringify(response.payload));
     const saved = await Appointment.findById(appointment._id);
     assert.equal(saved.status, 'pendiente');
@@ -140,4 +140,13 @@ test('call center puede editar una cita ya asistida sin cambiar su estado ni la 
   assert.equal(saved.status, 'asistida');
   assert.equal(saved.reason, 'Corrección del motivo');
   assert.equal(saved.arrivedAt.getTime(), arrivedAt.getTime());
+});
+
+test('cajero puede poner cualquier estado desde la edición', async () => {
+  const { appointment, req } = await seed();
+  for (const status of ['confirmada', 'cancelada', 'no_asistio', 'pendiente', 'asistida', 'completada']) {
+    const response = await H.runController(ctrl.updateAppointment, req('cajero', { status, reason: 'Control' }));
+    assert.equal(response.statusCode, 200, JSON.stringify(response.payload));
+    assert.equal((await Appointment.findById(appointment._id)).status, status);
+  }
 });
