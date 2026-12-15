@@ -427,11 +427,22 @@ export default function AssignAttentionModal({
     // Uno nuevo abre el catálogo de una vez, igual que el principal.
     if (!fu) setCatalogoDe({ idx, extra: posicion });
   };
-  /** Sueros de la ficha que este paso YA usa (no se ofrecen dos veces). */
+  /** Recetas ya asignadas: una misma aplicación no debe ocupar dos pasos. */
   const suerosDeFichaUsados = (paso) => new Set(
-    [paso.serumFollowUp, ...(paso.extraSerums || []).map((x) => x.serumFollowUp)]
+    [...cola.filter((p) => p !== paso), paso, ...completados]
+      .flatMap((p) => [p.serumFollowUp, ...(p.extraSerums || []).map((x) => x.serumFollowUp)])
       .filter(Boolean)
       .map(String)
+  );
+
+  // Solo un bloque continúa la bolsa del servicio. Los siguientes preparan
+  // sueros independientes, aunque los atienda la misma persona.
+  const bolsaServicioAsignada = completados.some((t) => t.serumFollowUp &&
+    String(t.serumFollowUp) === String(apt?.autoSerumFollowUp || ''));
+  const pasoDelServicio = bolsaServicioAsignada ? null : (
+    cola.find((p) => p.kind === ENFERMERIA && (p.serumMergeIntoService ||
+      (p.serumFollowUp && String(p.serumFollowUp) === String(apt?.autoSerumFollowUp || '')))) ||
+    cola.find((p) => p.kind === ENFERMERIA)
   );
 
   /**
@@ -862,6 +873,8 @@ export default function AssignAttentionModal({
             {cola.map((paso, idx) => {
               const esEnf = paso.kind === ENFERMERIA;
               const d = esEnf ? null : porId.get(paso.user);
+              const sueroDelServicio = paso === pasoDelServicio && servicio?.autoSerum?.enabled
+                ? servicio : null;
               return (
                 <li
                   key={paso.key}
@@ -1026,11 +1039,7 @@ export default function AssignAttentionModal({
                           <div className="grid gap-1.5 max-h-60 overflow-y-auto pr-1">
                             {suerosDeFicha.map((fu) => {
                               const elegido = paso.serumFollowUp === String(fu._id);
-                              // Ya va como suero ADICIONAL de este paso: dos veces
-                              // el mismo sería escribirlo dos veces.
-                              const comoAdicional = (paso.extraSerums || []).some(
-                                (x) => String(x.serumFollowUp || '') === String(fu._id)
-                              );
+                              const yaAsignado = !elegido && suerosDeFichaUsados(paso).has(String(fu._id));
                               const fecha = fu?.fecha
                                 ? new Date(fu.fecha).toLocaleDateString('es-EC')
                                 : '';
@@ -1039,8 +1048,8 @@ export default function AssignAttentionModal({
                                   key={fu._id}
                                   type="button"
                                   onClick={() => escogerSueroDeFicha(idx, fu)}
-                                  disabled={comoAdicional}
-                                  title={comoAdicional ? 'Ya está escogido como suero adicional de este paso' : undefined}
+                                  disabled={yaAsignado}
+                                  title={yaAsignado ? 'Este suero ya está asignado en la atención' : undefined}
                                   className={`text-left w-full rounded-lg border px-2.5 py-2 cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
                                     elegido
                                       ? 'border-violet-500 bg-white ring-2 ring-violet-300'
@@ -1381,10 +1390,7 @@ export default function AssignAttentionModal({
             <button
               type="button"
               onClick={agregarEnfermeria}
-              disabled={cola.some((p) => p.kind === ENFERMERIA)}
-              title={cola.some((p) => p.kind === ENFERMERIA)
-                ? 'Ya hay un paso de enfermería: dentro de él escoge a todos los enfermeros que van a atender'
-                : undefined}
+              title="Añadir otra atención consecutiva con su propio suero y enfermero"
               className="flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-sky-200 bg-sky-50 text-sm font-medium text-sky-800 cursor-pointer hover:bg-sky-100 shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <HiOutlineHeart className="w-4 h-4" /> Añadir enfermería
@@ -1393,8 +1399,8 @@ export default function AssignAttentionModal({
 
           {cola.length > 1 && (
             <p className="text-[11px] text-slate-500 mt-1.5">
-              La cita pasa sola al siguiente cuando cada uno guarda su seguimiento. Solo le
-              aparece a quien le toca.
+              Cada bloque de enfermería tiene su propio suero y puede atenderlo la misma persona
+              u otra. La cita pasa al siguiente cuando termina el anterior; solo le aparece a quien le toca.
             </p>
           )}
           {/* DÓNDE ESTÁ EL SUERO. Cuelga del paso de enfermería —es quien lo

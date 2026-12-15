@@ -127,7 +127,7 @@ async function confirmLegacy(req, dose, ctx, prepaid, service, session) {
   return app;
 }
 
-async function confirm(req, requestedDose, { automatic = false } = {}) {
+async function confirm(req, requestedDose, { automatic = false, session: existingSession = null } = {}) {
   if (automatic && !req.body.operationId) req = { ...req, body: { ...req.body, operationId: require('crypto').randomUUID() } };
   if (!req.body.operationId || String(req.body.operationId).length > 100) fail('Falta el identificador de esta aplicación. Actualiza la pantalla.');
   if (['prepaid', 'applicationService', 'legacySale', 'appointment', 'warehouse'].some((key) => req.body[key] && !isValidObjectId(req.body[key]))) fail('Revisa el servicio, la sesión, la cita y la bodega seleccionados.');
@@ -408,7 +408,7 @@ async function confirm(req, requestedDose, { automatic = false } = {}) {
     }
     record.updatedBy = req.user._id; await record.save({ session });
     return app;
-  });
+  }, { session: existingSession });
 }
 
 async function correct(req, appId) {

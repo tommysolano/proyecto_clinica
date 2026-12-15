@@ -68,6 +68,49 @@ async function automaticSetup(options) {
   return { ...s, apt, apply };
 }
 
+test('corregir una aplicación omitida simula sin cambios y luego descuenta una vez conservando la fecha y el parte', async () => {
+  const s = await automaticSetup({ paid: false, quantity: 1 });
+  const User = require('../models/User');
+  const admin = await User.create({ name: 'Administrador', email: 'admin@repair.test', password: 'secreto123',
+    clinics: [{ clinic: s.clinicId, role: 'admin' }] });
+  await User.create({ _id: s.userId, name: 'Enfermera', email: 'nurse@repair.test', password: 'secreto123',
+    clinics: [{ clinic: s.clinicId, role: 'enfermero' }] });
+  const originalDate = H.docDate(-7);
+  s.record.followUps[0].createdBy = admin._id;
+  s.record.followUps.push({ kind: 'enfermeria', createdBy: s.userId, fecha: originalDate,
+    motivoConsulta: 'Aplicación de enfermería', observaciones: 'Servicio aplicado por enfermería.' });
+  const part = s.record.followUps.at(-1);
+  await s.record.save();
+  s.apt.status = 'completada'; s.apt.date = originalDate;
+  s.apt.turns[0].status = 'completado'; s.apt.turns[0].startedAt = originalDate;
+  s.apt.turns[0].completedAt = originalDate; s.apt.turns[0].followUp = part._id;
+  await s.apt.save();
+  ok(await s.sell([{ product: s.component._id, quantity: 2, delivery: 'en_clinica' }]));
+  const holding = await PatientItem.findOne({ product: s.component._id });
+  const args = { appointmentId: String(s.apt._id), patientId: s.params.patientId,
+    itemId: s.params.itemId, recordedBy: String(admin._id) };
+  const { repair } = require('../scripts/repairMissedSerumApplication');
+  const simulation = await repair(args);
+  assert.equal(simulation.applied, false);
+  assert.equal(await s.stock(), 10);
+  assert.equal((await PatientItem.findById(holding._id)).remaining, 2);
+  assert.equal(await CareApplication.countDocuments(), 0);
+  const first = await repair(args, { apply: true });
+  const repeated = await repair(args, { apply: true });
+  assert.equal(repeated.alreadyRepaired, true);
+  assert.equal(String(repeated.application), String(first.application));
+  assert.equal(await s.stock(), 9);
+  assert.equal((await PatientItem.findById(holding._id)).remaining, 1);
+  assert.equal(await CareApplication.countDocuments(), 1);
+  const rec = await ClinicalRecord.findById(s.record._id);
+  const dose = rec.followUps[0].recetaItems[0].administrations[0];
+  assert.equal(dose.at.toISOString(), originalDate.toISOString());
+  assert.equal(String(dose.by), String(s.userId));
+  assert.equal(rec.followUps.id(part._id).aplicaciones.length, 1);
+  assert.equal(String(rec.followUps.id(part._id).updatedBy), String(admin._id));
+  assert.equal((await require('../models/Appointment').findById(s.apt._id)).status, 'completada');
+});
+
 test('confirmación habitual resuelve bodega, materiales y saldo a favor sin selectores y sin duplicados', async () => {
   const s = await automaticSetup();
   ok(await s.sell([{ product: s.component._id, quantity: 3, delivery: 'en_clinica' }]));

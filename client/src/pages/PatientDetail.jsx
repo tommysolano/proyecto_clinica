@@ -7,6 +7,7 @@ import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
 import { useSocket, useSocketEvent } from '../context/SocketContext';
 import { fmtDate, fmtDateTime, nowEcHHMM, todayEc } from '../utils/date';
+import { turnoVigente } from '../utils/appointmentTurns';
 import TagEditor from '../components/TagEditor';
 import NumericInput from '../components/NumericInput';
 import CareApplicationHistory from '../components/CareApplicationHistory';
@@ -395,7 +396,7 @@ export default function PatientDetail() {
   const miTurnoPendienteEnf = enTramite
     && aptData?.currentTurnKind === 'enfermeria'
     ? (aptData?.turns || []).find(
-        (t) => t.kind === 'enfermeria' && t.status === 'pendiente' && idDe(t.user) === miId
+        (t) => t.kind === 'enfermeria' && t.status === 'pendiente' && t.order === turnoVigente(aptData)?.order && idDe(t.user) === miId
       )
     : null;
   const enfermeriaLibre = enTramite && !retenidaPorSuero && (
@@ -413,7 +414,7 @@ export default function PatientDetail() {
           aptData.currentTurnKind === 'enfermeria' && (
             idDe(aptData.currentTurnUser) === miId
             || (aptData.turns || []).some(
-              (t) => t.kind === 'enfermeria' && t.status === 'pendiente' && idDe(t.user) === miId
+              (t) => t.kind === 'enfermeria' && t.status === 'pendiente' && t.order === turnoVigente(aptData)?.order && idDe(t.user) === miId
             )
           )
         )
@@ -426,7 +427,7 @@ export default function PatientDetail() {
    */
   const miTurnoVigente = enTramite && (aptData.turns || []).length
     ? (aptData.turns || []).find(
-        (t) => t.kind === 'enfermeria' && t.status === 'pendiente' && idDe(t.user) === miId
+        (t) => t.kind === 'enfermeria' && t.status === 'pendiente' && t.order === turnoVigente(aptData)?.order && idDe(t.user) === miId
       )
     : null;
   // Con la guardia de `enTramite`: la ficha se abre ANTES de que llegue la cita
@@ -530,7 +531,7 @@ export default function PatientDetail() {
    */
   const terminarTurnoEnfermeria = async ({ todos = false } = {}) => {
     if (cerrandoTurno) return;
-    if (todos && !window.confirm('¿Terminar la atención completa? Se cierran también las partes de enfermería que quedan pendientes.')) return;
+    if (todos && !window.confirm('¿Terminar este bloque compartido? Se cierran las partes de sus enfermeros. Los siguientes bloques siguen pendientes.')) return;
     setCerrandoTurno(true);
     try {
       const { data } = await api.post(
@@ -546,7 +547,7 @@ export default function PatientDetail() {
       toast.success(quedaAlguien ? 'Tu parte quedó cerrada. La cita sigue con el siguiente.' : 'Atención finalizada.');
       navigate('/appointments');
     } catch (err) {
-      toast.error(err.response?.data?.message || 'No se pudo cerrar tu parte');
+      toast.error(err.response?.data?.message || 'No se pudo cerrar tu parte', { duration: 9000 });
     } finally {
       setCerrandoTurno(false);
     }
@@ -559,7 +560,7 @@ export default function PatientDetail() {
    */
   const hayOtrosPendientesEnf = enTramite
     && (aptData?.turns || []).some(
-      (t) => t.kind === 'enfermeria' && t.status === 'pendiente' && idDe(t.user) !== miId
+      (t) => t.kind === 'enfermeria' && t.status === 'pendiente' && t.order === turnoVigente(aptData)?.order && idDe(t.user) !== miId
     );
 
   const timerStyle = timerSeconds === null ? null
@@ -693,6 +694,9 @@ export default function PatientDetail() {
                 </span>
               )}
             </span>
+            <span className="text-xs text-sky-800">
+              Antes de terminar, registra «Administrar» o «No se pudo aplicar» en cada suero de este bloque.
+            </span>
             {enfermeriaLibre || !reclameMiTurno ? (
               <button
                 type="button"
@@ -720,7 +724,7 @@ export default function PatientDetail() {
                 onClick={() => terminarTurnoEnfermeria({ todos: true })}
                 disabled={cerrandoTurno}
                 className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 text-white text-xs font-semibold border-none cursor-pointer disabled:opacity-50"
-                title="Cierra tu parte y las partes de enfermería que quedan pendientes — la cita pasa a completada"
+                title="Cierra las partes de este bloque compartido después de registrar el resultado de sus sueros"
               >
                 {cerrandoTurno ? 'Cerrando…' : 'Terminar la atención completa'}
               </button>

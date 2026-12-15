@@ -1361,6 +1361,17 @@ const avanzarTurnoDeCita = async ({ req, appointmentId, patientId, followUpId })
    */
   if (!atiendePacientes(req.role)) return null;
 
+  // Guardar una nota no sustituye la confirmación de la aplicación. Se conserva
+  // el seguimiento, pero el turno de enfermería sigue abierto hasta resolverla.
+  if (req.role === 'enfermero') {
+    const { turnoVigente } = require('../utils/appointmentTurns');
+    const current = turnoVigente(apt);
+    if (apt.turns.length && (current?.kind !== 'enfermeria' || !apt.turns.some((t) =>
+      t.kind === 'enfermeria' && t.status === 'pendiente' && t.order === current.order
+      && String(t.user) === String(req.user._id)))) return null;
+    if ((await require('../utils/nursingSerumCompletion').pendingNursingSerums(apt)).length) return null;
+  }
+
   const { cerrado, siguiente, terminado } = completarTurno(apt, {
     userId: req.user._id,
     followUpId,

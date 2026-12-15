@@ -9,7 +9,7 @@ import { downloadFile } from '../utils/download';
 import ProductAutocomplete from '../components/ProductAutocomplete';
 import ServiceItemPicker from '../components/ServiceItemPicker';
 import DerivacionesPendientes from '../components/DerivacionesPendientes';
-import { inicioDeMiTurno } from '../utils/appointmentTurns';
+import { inicioDeMiTurno, turnoVigente } from '../utils/appointmentTurns';
 import { todosSinCobro, tipoSinCobro, ETIQUETA_SIN_COBRO } from '../utils/serviciosSinCobro';
 import SameSlotPanel from '../components/SameSlotPanel';
 import AssignAttentionModal from '../components/AssignAttentionModal';
@@ -2398,7 +2398,7 @@ export default function Appointments() {
          * cita SOLO aparece cuando ya le toca a enfermería (la cola manda).
          */
         const miTurno = (apt.turns || []).find(
-          (t) => t.kind === 'enfermeria' && t.status === 'pendiente' && idDeCampo(t.user) === miId
+          (t) => t.kind === 'enfermeria' && t.status === 'pendiente' && t.order === turnoVigente(apt)?.order && idDeCampo(t.user) === miId
         );
         if (idDeCampo(apt.currentTurnUser) === miId) {
           return miTurno?.startedAt ? 'atendido' : 'pendiente';
@@ -3286,7 +3286,7 @@ export default function Appointments() {
                       && (
                         esMiTurno
                         || (apt.turns || []).some(
-                          (t) => t.kind === 'enfermeria' && t.status === 'pendiente' && idDe(t.user) === String(user?.id)
+                          (t) => t.kind === 'enfermeria' && t.status === 'pendiente' && t.order === turnoVigente(apt)?.order && idDe(t.user) === String(user?.id)
                         )
                       )
                     : idDe(apt.attendedByNurse) === String(user?.id);
@@ -3560,7 +3560,7 @@ export default function Appointments() {
                        * puede darle a terminar.
                        */
                       const hayOtrosEnfPendientes = conTurnos && (apt.turns || []).some(
-                        (t) => t.kind === 'enfermeria' && t.status === 'pendiente' && idDe(t.user) !== String(user?.id)
+                        (t) => t.kind === 'enfermeria' && t.status === 'pendiente' && t.order === turnoVigente(apt)?.order && idDe(t.user) !== String(user?.id)
                       );
                       if (hayOtrosEnfPendientes) {
                         opciones.push({
@@ -5764,7 +5764,7 @@ function NurseActionModal({ appointment, working = false, onClose, onAtender, on
   const vigenteEnfermeria = conTurnos && apt.currentTurnKind === 'enfermeria';
   const miTurnoPendiente = vigenteEnfermeria
     ? (apt.turns || []).find(
-        (t) => t.kind === 'enfermeria' && t.status === 'pendiente' && idDe(t.user) === miId
+        (t) => t.kind === 'enfermeria' && t.status === 'pendiente' && t.order === turnoVigente(apt)?.order && idDe(t.user) === miId
       )
     : null;
   const esMio = vigenteEnfermeria && idDe(apt.currentTurnUser) === miId;
@@ -5781,7 +5781,7 @@ function NurseActionModal({ appointment, working = false, onClose, onAtender, on
    * pulse "Terminar". Quien cierra SU parte puede cerrar la atención entera.
    */
   const hayOtrosPendientes = conTurnos && (apt.turns || []).some(
-    (t) => t.kind === 'enfermeria' && t.status === 'pendiente' && idDe(t.user) !== miId
+    (t) => t.kind === 'enfermeria' && t.status === 'pendiente' && t.order === turnoVigente(apt)?.order && idDe(t.user) !== miId
   );
   const nombre = `${apt.patient?.firstName || ''} ${apt.patient?.lastName || ''}`.trim() || 'el paciente';
   const servicio = apt.serviceName || (apt.turns || []).map((t) => t.serviceName).filter(Boolean)[0] || '';

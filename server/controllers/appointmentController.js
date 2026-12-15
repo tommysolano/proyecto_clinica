@@ -4400,10 +4400,12 @@ exports.nurseClaim = async (req, res) => {
      * mostrador asigna el suero — la cola manda, sin excepciones.
      */
     const miIdStr = String(req.user._id);
+    const pasoVigente = turnoVigente(previa);
     const miTurnoPendiente = (previa.turns || []).find(
       (t) =>
         t.kind === 'enfermeria' &&
         t.status === 'pendiente' &&
+        t.order === pasoVigente?.order &&
         String(t.user?._id || t.user || '') === miIdStr
     );
     if (conTurnos && previa.currentTurnKind !== 'enfermeria') {
@@ -4566,7 +4568,8 @@ exports.nurseComplete = async (req, res) => {
      * acababa de hacer ella misma.
      */
     const miTurno = (apt.turns || []).find(
-      (t) => t.kind === 'enfermeria' && t.status === 'pendiente' && String(t.user) === String(req.user._id)
+      (t) => t.kind === 'enfermeria' && t.status === 'pendiente'
+        && t.order === turnoVigente(apt)?.order && String(t.user) === String(req.user._id)
     );
     const conTurnos = (apt.turns || []).length > 0;
     if (conTurnos && !miTurno && !isAdmin) {
@@ -4582,6 +4585,14 @@ exports.nurseComplete = async (req, res) => {
     }
     if (!conTurnos && String(apt.attendedByNurse) !== String(req.user._id) && !isAdmin) {
       return res.status(403).json({ message: 'Solo el enfermero/a que reclamó la cita puede finalizarla.' });
+    }
+    const pendingSerums = await require('../utils/nursingSerumCompletion').pendingNursingSerums(apt);
+    if (pendingSerums.length) {
+      return res.status(409).json({
+        code: 'NURSING_SERUM_ACTION_REQUIRED',
+        message: 'Antes de terminar, registra «Administrar» o «No se pudo aplicar» para cada suero de esta atención.',
+        pendingSerums,
+      });
     }
     /**
      * Cierra EL TURNO de enfermería, no la cita entera.
@@ -4609,12 +4620,11 @@ exports.nurseComplete = async (req, res) => {
      * no puede ser obligatorio que TODOS pulsen «Terminar»: si una se va o se
      * olvida, la cita se quedaba 'asistida' para siempre. Con
      * `terminarParaTodos`, quien cierra SU parte cierra también los pendientes
-     * de enfermería que quedan (SOLO los de enfermería: un doctor pendiente no
-     * lo toca — la cita sigue siendo suya).
+     * del mismo bloque. Los siguientes bloques conservan sus sueros pendientes.
      */
     if (req.body?.terminarParaTodos && conTurnos) {
       for (const t of apt.turns || []) {
-        if (t.kind === 'enfermeria' && t.status === 'pendiente') {
+        if (t.kind === 'enfermeria' && t.status === 'pendiente' && t.order === turnoCerrado?.order) {
           t.status = 'completado';
           t.completedAt = new Date();
         }

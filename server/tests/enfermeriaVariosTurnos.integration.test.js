@@ -27,6 +27,7 @@ const Patient = require('../models/Patient');
 const User = require('../models/User');
 const ClinicalRecord = require('../models/ClinicalRecord');
 const appt = require('../controllers/appointmentController');
+const clinical = require('../controllers/clinicalRecordController');
 
 test.before(async () => { await H.startDb(); });
 test.after(async () => { await H.stopDb(); });
@@ -60,6 +61,22 @@ const params = (id) => ({ params: { id: String(id) } });
 const comoEnfermero = (clinicId, userId, id, body = {}) =>
   H.mockReq(clinicId, userId, body, { role: 'enfermero', ...params(id) });
 
+async function registrarNoAplicado(clinicId, userId, appointmentId) {
+  const a = await Appointment.findById(appointmentId).lean();
+  const vigente = a.turns.find((t) => t.status === 'pendiente');
+  const record = await ClinicalRecord.findOne({ patient: a.patient }).lean();
+  const refs = new Set(a.turns.filter((t) => t.order === vigente.order)
+    .map((t) => String(t.serumFollowUp)));
+  for (const fu of record.followUps.filter((f) => refs.has(String(f._id)))) {
+    for (const item of (fu.recetaItems || []).filter((i) => i.isSerum)) {
+      const r = await H.runController(clinical.registerSerumNotApplied, H.mockReq(clinicId, userId,
+        { reason: 'Paciente decidió no aplicarlo en esta visita' }, { role: 'enfermero',
+          params: { patientId: String(a.patient), followUpId: String(fu._id), itemId: String(item._id) } }));
+      assert.ok(r.statusCode < 400, JSON.stringify(r.payload));
+    }
+  }
+}
+
 /** Ids de las citas que este enfermero ve en su bandeja. */
 async function bandeja(clinicId, userId) {
   const r = await H.runController(
@@ -71,6 +88,63 @@ async function bandeja(clinicId, userId) {
 }
 
 // ───────────────────── dos turnos en secuencia ─────────────────────
+
+for (const mismaPersona of [false, true]) {
+  test(`dos sueros independientes consecutivos con ${mismaPersona ? 'el mismo enfermero' : 'distintos enfermeros'}`, async () => {
+    const { clinicId, userId, patient, enf1, enf2, cita } = await seed();
+    const segundo = mismaPersona ? enf1 : enf2;
+    const steps = [enf1, segundo].map((enfermero, i) => ({
+      kind: 'enfermeria', users: [String(enfermero._id)],
+      serviceName: `Suero ${i + 1}`,
+      serum: { base: { volumeMl: i ? 500 : 250 },
+        components: [{ name: i ? 'BERBERIS 2ML AMP' : 'APIMEL 2ML AMP', quantity: 1 }] },
+    }));
+    const asignar = (pasos) => H.runController(appt.assignDoctor,
+      H.mockReq(clinicId, userId, { steps: pasos }, params(cita._id)));
+    const asignada = await asignar(steps);
+    assert.ok(asignada.statusCode < 400, JSON.stringify(asignada.payload));
+    let a = await Appointment.findById(cita._id).lean();
+    const referencias = a.turns.map((t) => String(t.serumFollowUp));
+    assert.ok(a.turns.every((t) => t.serumFollowUp));
+    assert.notEqual(referencias[0], referencias[1]);
+    assert.notEqual(a.turns[0].order, a.turns[1].order);
+
+    // Reabrir y guardar conserva las dos recetas y sus composiciones.
+    const guardada = await asignar(steps.map((p, i) => ({ ...p, serumFollowUp: referencias[i] })));
+    assert.ok(guardada.statusCode < 400, JSON.stringify(guardada.payload));
+    const rec = await ClinicalRecord.findOne({ patient: patient._id }).lean();
+    const sueros = rec.followUps.flatMap((f) => f.recetaItems || []).filter((i) => i.isSerum);
+    assert.equal(sueros.length, 2);
+    assert.deepEqual(sueros.map((s) => s.serumComponents[0].name).sort(),
+      ['APIMEL 2ML AMP', 'BERBERIS 2ML AMP']);
+
+    if (!mismaPersona) {
+      const anticipada = await H.runController(appt.nurseClaim, comoEnfermero(clinicId, segundo._id, cita._id));
+      assert.equal(anticipada.statusCode, 409, 'el segundo no puede empezar antes');
+      const cierreAnticipado = await H.runController(appt.nurseComplete, comoEnfermero(clinicId, segundo._id, cita._id));
+      assert.equal(cierreAnticipado.statusCode, 403, 'tampoco puede cerrar su paso antes');
+    }
+    const inicio = await H.runController(appt.nurseClaim, comoEnfermero(clinicId, enf1._id, cita._id));
+    assert.ok(inicio.statusCode < 400, JSON.stringify(inicio.payload));
+    await registrarNoAplicado(clinicId, enf1._id, cita._id);
+    const fin1 = await H.runController(appt.nurseComplete,
+      comoEnfermero(clinicId, enf1._id, cita._id, { terminarParaTodos: true }));
+    assert.ok(fin1.statusCode < 400, JSON.stringify(fin1.payload));
+    a = await Appointment.findById(cita._id).lean();
+    assert.equal(a.status, 'asistida');
+    assert.equal(a.turns[0].status, 'completado');
+    assert.equal(a.turns[1].status, 'pendiente', 'terminar el primer bloque conserva el segundo');
+    assert.equal(String(a.currentTurnUser), String(segundo._id));
+    const inicio2 = await H.runController(appt.nurseClaim, comoEnfermero(clinicId, segundo._id, cita._id));
+    assert.ok(inicio2.statusCode < 400, JSON.stringify(inicio2.payload));
+    await registrarNoAplicado(clinicId, segundo._id, cita._id);
+    const fin2 = await H.runController(appt.nurseComplete, comoEnfermero(clinicId, segundo._id, cita._id));
+    assert.ok(fin2.statusCode < 400, JSON.stringify(fin2.payload));
+    a = await Appointment.findById(cita._id).lean();
+    assert.equal(a.status, 'completada');
+    assert.deepEqual(a.turns.map((t) => String(t.serumFollowUp)), referencias);
+  });
+}
 
 test('un detox con dos pasos de enfermería: los atiende uno y luego el otro', async () => {
   const { clinicId, userId, enf1, enf2, cita } = await seed();
@@ -220,6 +294,7 @@ test('cada uno cierra su parte, y UNO puede cerrar la atención completa', async
   await H.runController(appt.nurseClaim, comoEnfermero(clinicId, enf2._id, cita._id));
 
   // Enf1 cierra SOLO su parte: la cita sigue viva con el turno de Enf2.
+  await registrarNoAplicado(clinicId, enf1._id, cita._id);
   const fin1 = await H.runController(appt.nurseComplete, comoEnfermero(clinicId, enf1._id, cita._id));
   assert.equal(fin1.statusCode < 400, true, JSON.stringify(fin1.payload));
   let a = await Appointment.findById(cita._id).lean();
@@ -247,6 +322,7 @@ test('terminar para TODOS no toca un doctor pendiente (la cita sigue siendo suya
     }, { kind: 'doctor', user: String(docA._id) }],  }, params(cita._id)));
 
   await H.runController(appt.nurseClaim, comoEnfermero(clinicId, enf1._id, cita._id));
+  await registrarNoAplicado(clinicId, enf1._id, cita._id);
   const fin = await H.runController(appt.nurseComplete, comoEnfermero(clinicId, enf1._id, cita._id, {
     terminarParaTodos: true,
   }));
