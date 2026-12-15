@@ -14,6 +14,7 @@ import JournalEntryViewModal from '../../components/JournalEntryViewModal';
 import TransferStockModal from '../../components/TransferStockModal';
 import WarehouseCountPanel from './WarehouseCountPanel';
 import StockHistoryPanel from './StockHistoryPanel';
+import WarehouseProductsModal from './WarehouseProductsModal';
 
 // Clave de la bodega en el resumen; las capas sin bodega se agrupan como «Sin bodega».
 const SIN_BODEGA = '__sin__';
@@ -24,7 +25,7 @@ const EMPTY_WH = {
 };
 
 export default function Warehouses() {
-  const { restrictedAdmin } = useAuth();
+  const { restrictedAdmin, hasRole } = useAuth();
   const [tab, setTab] = useState('list');
   const [list, setList] = useState([]);
 
@@ -41,6 +42,7 @@ export default function Warehouses() {
   const [show, setShow] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(EMPTY_WH);
+  const [productsWarehouse, setProductsWarehouse] = useState(null);
 
   // Traslado (modal compartido con la página de Inventario: mismo documento
   // multi-producto, para que no haya dos formas distintas de trasladar).
@@ -207,7 +209,7 @@ export default function Warehouses() {
               {list.map((w) => (
                 <tr key={w._id} className={`border-t ${w.active === false ? 'opacity-60' : ''}`}>
                   <td className="px-3 py-2 font-mono">{w.code}</td>
-                  <td className="px-3 py-2">{w.name}</td>
+                  <td className="px-3 py-2">{w.name}<div className="text-xs text-slate-500">{Array.isArray(w.managedProducts) ? `${w.managedProducts.length} productos habilitados` : 'Todos los productos'}</div></td>
                   <td className="px-3 py-2 text-slate-500">{w.address}</td>
                   <td className="px-3 py-2 text-slate-600">{w.costCenter?.name || '—'}</td>
                   <td className="px-3 py-2 text-center">
@@ -217,6 +219,7 @@ export default function Warehouses() {
                   </td>
                   <td className="px-3 py-2 text-center">{w.isMain ? '✓' : '—'}</td>
                   <td className="px-3 py-2 flex gap-1 justify-end">
+                    <button disabled={restrictedAdmin || !hasRole('admin', 'contabilidad')} type="button" onClick={() => setProductsWarehouse(w)} className="text-xs text-emerald-700 px-2 py-1 rounded-lg bg-emerald-50 disabled:opacity-40" title="Configurar los productos que maneja esta bodega">Productos</button>
                     <button disabled={restrictedAdmin} onClick={() => {
                       setEditing(w);
                       setForm({
@@ -349,7 +352,8 @@ export default function Warehouses() {
       )}
 
       {/* --- Pestaña Toma física: sistema vs. lo contado, por Excel --- */}
-      {tab === 'count' && <WarehouseCountPanel warehouses={list} initialWarehouse={bodegaToma} />}
+      {tab === 'count' && <WarehouseCountPanel warehouses={list} initialWarehouse={bodegaToma}
+        onConfigure={!restrictedAdmin && hasRole('admin', 'contabilidad') ? setProductsWarehouse : undefined} />}
 
       {/* --- Pestaña Movimiento por fechas: existencias y rotación --- */}
       {tab === 'history' && <StockHistoryPanel warehouses={list} />}
@@ -409,6 +413,10 @@ export default function Warehouses() {
           </table>
         </div>
       )}
+
+      {productsWarehouse && <WarehouseProductsModal warehouse={productsWarehouse}
+        onClose={() => setProductsWarehouse(null)}
+        onSaved={(updated) => setList((prev) => prev.map((w) => w._id === updated._id ? { ...w, managedProducts: updated.managedProducts } : w))} />}
 
       {/* Modal CRUD bodega */}
       <Modal isOpen={show} onClose={() => setShow(false)} title={editing ? 'Editar bodega' : 'Nueva bodega'}>

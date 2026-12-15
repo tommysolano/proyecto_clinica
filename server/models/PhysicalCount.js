@@ -18,6 +18,8 @@ const countItemSchema = new mongoose.Schema(
     systemQty: { type: Number, default: 0 },             // stock del sistema EN LA BODEGA
     countedQty: { type: Number, default: 0 },
     counted: { type: Boolean, default: false },          // ¿alguien lo contó de verdad?
+    automaticZero: { type: Boolean, default: false },
+    quantityBeforeZero: { type: Number, default: null },
     difference: { type: Number, default: 0 },
     unitCost: { type: Number, default: 0 },              // costo real de las capas (no purchasePrice)
     adjustmentValue: { type: Number, default: 0 },
@@ -40,6 +42,8 @@ const physicalCountSchema = new mongoose.Schema(
     description: String,
     notes: String,
     items: { type: [countItemSchema], default: [] },
+    // Selección de la bodega al iniciar: cambios posteriores no alteran esta toma.
+    managedProducts: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Product' }], default: null },
     // Snapshot: qué se congeló y cuándo (auditoría).
     snapshotAt: { type: Date, default: null },
     snapshotBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },

@@ -12,6 +12,7 @@ const verInventario = requireRole('admin', 'contabilidad', 'cajero', 'enfermeria
 
 // Bodegas
 router.get('/warehouses', verInventario, requireCap('warehouse.view'), c.listWarehouses);
+router.get('/warehouses/:id/products', requireRole('admin', 'contabilidad'), requireCap('warehouse.manage'), c.warehouseProducts);
 router.post('/warehouses', requireRole('admin', 'contabilidad'), requireCap('warehouse.manage'), c.createWarehouse);
 router.put('/warehouses/:id', requireRole('admin', 'contabilidad'), requireCap('warehouse.manage'), c.updateWarehouse);
 // Inactivar / reactivar (nov-2026): no se inactiva con stock, si es la principal o si la usan puntos.

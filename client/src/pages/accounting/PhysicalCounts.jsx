@@ -16,6 +16,7 @@ import { fmt, fmtDate, today } from './_utils';
 import NumericInput from '../../components/NumericInput';
 import DateInput from '../../components/DateInput';
 import { soloActivos } from '../../utils/activeUsers';
+import CountSelectionNotice from './CountSelectionNotice';
 
 /**
  * TOMA FÍSICA de UNA bodega.
@@ -107,6 +108,10 @@ export default function PhysicalCounts() {
   const setCounted = (productId, qty) => {
     const items = selected.items.map((it) => {
       if (String(it.product) !== String(productId)) return it;
+      if (it.automaticZero) return it;
+      if (Array.isArray(selected.managedProducts) && qty === '') {
+        return { ...it, countedQty: null, counted: false, difference: 0, adjustmentValue: 0 };
+      }
       const contado = qty === '' ? 0 : Number(qty);
       const difference = +(contado - (it.systemQty || 0)).toFixed(4);
       return {
@@ -129,7 +134,8 @@ export default function PhysicalCounts() {
       });
       setSelected(r.data);
       toast.success('Conteo guardado');
-    } catch (e) { toast.error(e.response?.data?.message || 'Error'); }
+      return r.data;
+    } catch (e) { toast.error(e.response?.data?.message || 'Error'); return null; }
   };
 
   /** Resumen que se muestra ANTES de confirmar: nadie ajusta el inventario a ciegas. */
@@ -152,7 +158,7 @@ export default function PhysicalCounts() {
     if (busy) return;
     setBusy(true);
     try {
-      await guardar();
+      if (!await guardar()) return;
       const r = await api.post(`/inventory-advanced/counts/${selected._id}/confirm`, { date: selected.date });
       setSelected(r.data);
       setConfirmar(false);
@@ -286,6 +292,7 @@ export default function PhysicalCounts() {
                 className="flex-1 border border-slate-200 rounded-lg px-3 py-1.5 text-sm" />
             </div>
 
+            <CountSelectionNotice count={selected} />
             <div className="overflow-x-auto max-h-[60vh] overflow-y-auto">
               <table className="min-w-full text-xs">
                 <thead className="bg-slate-100 text-[10px] uppercase sticky top-0">
@@ -303,14 +310,15 @@ export default function PhysicalCounts() {
                 </thead>
                 <tbody>
                   {visibles.map((it) => {
-                    const est = ESTADO_DIF(it.difference);
+                    const est = it.counted ? ESTADO_DIF(it.difference) : { label: 'SIN CONTAR', cls: 'text-slate-500 bg-slate-100' };
                     return (
                       <tr key={String(it.product)} className="border-t">
                         <td className="px-2 py-1 font-mono">{it.productCode}</td>
                         <td className="px-2 py-1">{it.productName}</td>
                         <td className="px-2 py-1 text-right font-mono">{it.systemQty}</td>
                         <td className="px-2 py-1 text-right">
-                          <NumericInput disabled={!esBorrador} value={it.countedQty}
+                          <NumericInput disabled={!esBorrador || it.automaticZero}
+                            value={Array.isArray(selected.managedProducts) && !it.counted ? '' : it.countedQty}
                             onChange={(e) => setCounted(it.product, e.target.value)}
                             className="w-20 border border-slate-200 rounded px-1 py-0.5 text-right" />
                         </td>
@@ -319,7 +327,7 @@ export default function PhysicalCounts() {
                         </td>
                         {/* Estado en TEXTO, no solo por color. */}
                         <td className="px-2 py-1">
-                          <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${est.cls}`}>{est.label}</span>
+                          <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${it.automaticZero ? 'text-amber-800 bg-amber-50' : est.cls}`}>{it.automaticZero ? 'CERO POR EXCLUSIÓN' : est.label}</span>
                         </td>
                         {conCostos && <td className="px-2 py-1 text-right font-mono">{fmt(it.unitCost)}</td>}
                         {conCostos && <td className="px-2 py-1 text-right font-mono">{fmt(it.adjustmentValue)}</td>}
@@ -412,6 +420,7 @@ export default function PhysicalCounts() {
       {confirmar && selected && (
         <Modal isOpen onClose={() => setConfirmar(false)} size="md" title="Confirmar la toma física">
           <div className="space-y-3 text-sm">
+            <CountSelectionNotice count={selected} />
             <div className="bg-slate-50 rounded-xl p-3 grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
               <p><span className="text-slate-500">Bodega:</span> <b>{selected.warehouse?.name}</b></p>
               <p><span className="text-slate-500">Categoría:</span> <b>{selected.category?.name || 'Todas'}</b></p>
@@ -427,7 +436,9 @@ export default function PhysicalCounts() {
               )}
             </div>
             <p className="text-xs text-slate-600">
-              Se aplicará al mismo inventario <b>de esa bodega</b> la diferencia entre lo contado y las existencias al iniciar la toma, únicamente para los productos contados. Las compras, ventas y traslados posteriores se conservan. Se generará el asiento contable cuando corresponda.
+              Para los productos contados se aplica la diferencia contra las existencias al iniciar la toma, conservando las compras, ventas y traslados posteriores.
+              {Array.isArray(selected.managedProducts) && ' Los productos excluidos se ajustan a cero con el saldo vigente de esta bodega al confirmar.'}
+              {' '}Se generará el asiento contable cuando corresponda.
               {resumen.conDif === 0 && ' No hay diferencias: la toma se cerrará sin asiento.'}
               {' '}Una toma confirmada <b>no se puede editar</b>.
             </p>
@@ -435,7 +446,7 @@ export default function PhysicalCounts() {
               <button onClick={() => setConfirmar(false)} className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600">
                 Cancelar
               </button>
-              <button onClick={ejecutarConfirmacion} disabled={busy}
+              <button onClick={ejecutarConfirmacion} disabled={busy || (Array.isArray(selected.managedProducts) && selected.items.some((it) => !it.automaticZero && !it.counted))}
                 className="px-4 py-2 rounded-xl bg-emerald-600 text-white disabled:opacity-50">
                 {busy ? 'Ajustando…' : 'Confirmar y ajustar'}
               </button>

@@ -17,6 +17,8 @@ const warehouseSchema = new mongoose.Schema(
     costCenter: { type: mongoose.Schema.Types.ObjectId, ref: 'CostCenter', default: null },
     isMain: { type: Boolean, default: false },
     active: { type: Boolean, default: true },
+    // null = catálogo completo; [] = la bodega no maneja ningún producto.
+    managedProducts: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Product' }], default: null },
   },
   { timestamps: true }
 );

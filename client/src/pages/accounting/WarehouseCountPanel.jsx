@@ -9,6 +9,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { fmt, fmtDate, today } from './_utils';
 import { downloadFile } from '../../utils/download';
+import CountSelectionNotice from './CountSelectionNotice';
 
 /**
  * TOMA FÍSICA DESDE BODEGAS (nov-2026).
@@ -26,9 +27,11 @@ const FILTROS = [
   ['diferencia', 'Con diferencia'],
   ['contados', 'Contados'],
   ['pendientes', 'Sin contar'],
+  ['excluidos', 'A cero por exclusión'],
 ];
 
 const estado = (it) => {
+  if (it.automaticZero) return { label: 'CERO POR EXCLUSIÓN', cls: 'text-amber-800 bg-amber-50' };
   if (!it.counted) return { label: 'SIN CONTAR', cls: 'text-slate-500 bg-slate-100' };
   if (!it.difference) return { label: 'CUADRA', cls: 'text-sky-700 bg-sky-50' };
   return it.difference > 0
@@ -36,7 +39,7 @@ const estado = (it) => {
     : { label: 'FALTANTE', cls: 'text-rose-700 bg-rose-50' };
 };
 
-export default function WarehouseCountPanel({ warehouses, initialWarehouse = '' }) {
+export default function WarehouseCountPanel({ warehouses, initialWarehouse = '', onConfigure }) {
   const activas = warehouses.filter((w) => w.active !== false);
   // Descartar un borrador es de quien puede confirmar tomas (admin, contabilidad y su asistente).
   const { hasRole } = useAuth();
@@ -191,6 +194,7 @@ export default function WarehouseCountPanel({ warehouses, initialWarehouse = '' 
         if (filtro === 'diferencia') return it.counted && Math.abs(it.difference || 0) > 0.00001;
         if (filtro === 'contados') return it.counted;
         if (filtro === 'pendientes') return !it.counted;
+        if (filtro === 'excluidos') return it.automaticZero;
         return true;
       })
       .filter((it) => !t || `${it.productName} ${it.productCode} ${it.barcode || ''}`.toLowerCase().includes(t))
@@ -200,6 +204,12 @@ export default function WarehouseCountPanel({ warehouses, initialWarehouse = '' 
   return (
     <div className="space-y-3">
       <div className="bg-white rounded-2xl shadow-md shadow-slate-200/60 p-4 space-y-3">
+        {bodega && <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
+          <span>{Array.isArray(warehouses.find((w) => w._id === bodega)?.managedProducts)
+            ? `${warehouses.find((w) => w._id === bodega).managedProducts.length} productos habilitados en esta bodega`
+            : 'Esta bodega usa todos los productos del catálogo.'}</span>
+          {onConfigure && <button type="button" onClick={() => onConfigure(warehouses.find((w) => w._id === bodega))} className="text-emerald-700 underline">Configurar productos</button>}
+        </div>}
         <div className="flex flex-wrap items-end gap-3">
           <label className="text-sm">
             <span className="block text-xs text-slate-500 mb-1">Bodega</span>
@@ -280,9 +290,11 @@ export default function WarehouseCountPanel({ warehouses, initialWarehouse = '' 
 
       {toma && (
         <>
+          <CountSelectionNotice count={toma} />
           {resumenCarga && (
             <div className="bg-sky-50 border border-sky-200 rounded-xl p-3 text-xs text-sky-900 space-y-1">
               <p className="m-0"><b>{resumenCarga.actualizados}</b> producto(s) actualizados · <b>{resumenCarga.sinContar}</b> sin cantidad (no se tocaron).</p>
+              {resumenCarga.enCero !== undefined && <p><b>{resumenCarga.enCero}</b> excluidos quedarán en cero al confirmar la toma.</p>}
               {resumenCarga.noEncontrados.length > 0 && (
                 <p className="m-0 text-amber-800">No están en esta toma: {resumenCarga.noEncontrados.slice(0, 15).join(', ')}{resumenCarga.noEncontrados.length > 15 ? '…' : ''}</p>
               )}

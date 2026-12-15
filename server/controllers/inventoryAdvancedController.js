@@ -305,6 +305,7 @@ async function validateWarehouseCostCenter(clinicId, costCenterId) {
 
 exports.createWarehouse = async (req, res) => {
   try {
+    if (req.body.managedProducts !== undefined) req.body.managedProducts = await validateManagedProducts(req.clinicId, req.body.managedProducts);
     const costCenter = await validateWarehouseCostCenter(req.clinicId, req.body.costCenter);
     const w = await Warehouse.create({ ...req.body, costCenter, clinic: req.clinicId });
     res.status(201).json(w);
@@ -354,6 +355,7 @@ exports.updateWarehouse = async (req, res) => {
   try {
     const w = await Warehouse.findOne({ _id: req.params.id, clinic: bodegasDeLaEmpresa(req.clinicId) });
     if (!w) return res.status(404).json({ message: 'No encontrada' });
+    if (req.body.managedProducts !== undefined) req.body.managedProducts = await validateManagedProducts(w.clinic, req.body.managedProducts);
     // Inactivar desde el formulario pasa por las MISMAS comprobaciones que el botón.
     if (req.body.active === false && w.active !== false) {
       const motivo = await motivoParaNoInactivar(w);
@@ -374,6 +376,34 @@ exports.deleteWarehouse = async (req, res) => {
 };
 
 // ----- Categorías -----
+async function validateManagedProducts(clinicId, value) {
+  if (value === null) return null;
+  if (!Array.isArray(value) || value.some((id) => !mongoose.isValidObjectId(id))) {
+    throw Object.assign(new Error('Selecciona productos válidos para la bodega.'), { status: 400 });
+  }
+  await require('../utils/companies').ensureCompanyCache();
+  const ids = [...new Set(value.map(String))];
+  const found = await Product.countDocuments({ _id: { $in: ids },
+    clinic: { $in: catalogoDeEmpresa(clinicId) }, unlimited: { $ne: true },
+    category: { $ne: 'servicio' }, isComposite: { $ne: true } });
+  if (found !== ids.length) throw Object.assign(new Error('Solo puedes seleccionar productos físicos del catálogo de esta empresa.'), { status: 400 });
+  return ids;
+}
+
+exports.warehouseProducts = async (req, res) => {
+  try {
+    await require('../utils/companies').ensureCompanyCache();
+    const warehouse = await Warehouse.findOne({ _id: req.params.id, clinic: bodegasDeLaEmpresa(req.clinicId) });
+    if (!warehouse) return res.status(404).json({ message: 'Bodega no encontrada' });
+    const products = await Product.find({ clinic: { $in: catalogoDeEmpresa(warehouse.clinic) },
+      unlimited: { $ne: true }, category: { $ne: 'servicio' }, isComposite: { $ne: true } })
+      .select('code name barcode inventoryCategory active disabled').populate('inventoryCategory', 'code name').sort({ name: 1 }).lean();
+    const ids = new Set(products.map((p) => String(p._id)));
+    res.json({ products, totalPhysical: products.length,
+      managedProducts: warehouse.managedProducts?.filter((pid) => ids.has(String(pid))) ?? null });
+  } catch (e) { res.status(e.status || 400).json({ message: e.message }); }
+};
+
 exports.listCategories = async (req, res) => {
   const filter = { clinic: req.clinicId };
   if (req.query.catalog === 'company') {
@@ -1364,6 +1394,14 @@ const catalogoDeEmpresa = (clinicId) => {
  */
 function countForRole(req, pc) {
   const doc = pc.toObject ? pc.toObject() : pc;
+  if (Array.isArray(doc.managedProducts) && Array.isArray(doc.items)) {
+    doc.selectionSummary = {
+      toCount: doc.items.filter((it) => !it.automaticZero).length,
+      pending: doc.items.filter((it) => !it.automaticZero && !it.counted).length,
+      automaticZeros: doc.items.filter((it) => it.automaticZero).length,
+      zerosWithStock: doc.items.filter((it) => it.automaticZero && it.systemQty !== 0).length,
+    };
+  }
   if (canReq(req, 'inventory.costs')) return doc;
   return {
     ...doc,
@@ -1439,7 +1477,18 @@ exports.startCount = async (req, res) => {
       disabled: { $ne: true },
     };
     if (!includeInactive) filtro.active = true;
-    if (cat) filtro.inventoryCategory = cat._id;
+    const configured = Array.isArray(wh.managedProducts);
+    const managed = new Set((wh.managedProducts || []).map(String));
+    if (configured) {
+      const enabledFilter = { _id: { $in: wh.managedProducts }, disabled: { $ne: true } };
+      if (!includeInactive) enabledFilter.active = true;
+      if (cat) enabledFilter.inventoryCategory = cat._id;
+      // También limpiar existencias residuales de productos excluidos que
+      // fueron inactivados. Nunca se incluyen servicios ni composiciones.
+      delete filtro.active;
+      delete filtro.disabled;
+      filtro.$or = [{ _id: { $nin: wh.managedProducts } }, enabledFilter];
+    } else if (cat) filtro.inventoryCategory = cat._id;
     const products = await Product.find(filtro).select('code name barcode categoria inventoryCategory').lean();
 
     // Stock y costo REALES de la bodega, leídos de las capas (nunca `Product.stock`, que es global).
@@ -1448,6 +1497,7 @@ exports.startCount = async (req, res) => {
 
     const items = products.map((p) => {
       const e = porProducto.get(String(p._id)) || { qty: 0, unitCost: 0 };
+      const automaticZero = configured && !managed.has(String(p._id));
       return {
         product: p._id,
         productCode: p.code,
@@ -1456,11 +1506,12 @@ exports.startCount = async (req, res) => {
         inventoryCategory: p.inventoryCategory || null,
         categoria: p.categoria || '',
         systemQty: e.qty,
-        countedQty: e.qty,
-        counted: false,
-        difference: 0,
+        countedQty: automaticZero ? 0 : e.qty,
+        counted: automaticZero,
+        automaticZero,
+        difference: automaticZero ? kardex.round4(-e.qty) : 0,
         unitCost: e.unitCost,
-        adjustmentValue: 0,
+        adjustmentValue: automaticZero ? kardex.round2(-e.qty * e.unitCost) : 0,
       };
     });
 
@@ -1474,6 +1525,7 @@ exports.startCount = async (req, res) => {
       description,
       notes,
       items,
+      managedProducts: configured ? wh.managedProducts : null,
       snapshotAt: new Date(),
       snapshotBy: req.user._id,
       createdBy: req.user._id,
@@ -1496,6 +1548,15 @@ exports.updateCount = async (req, res) => {
       for (const it of req.body.items) {
         const base = porProducto.get(String(it.product));
         if (!base) continue;
+        if (base.automaticZero) {
+          if (Number(it.countedQty ?? 0) !== 0 || it.counted === false) {
+            return res.status(400).json({ message: 'Los productos excluidos de la bodega deben quedar en cero. Cambia la configuración e inicia otra toma para contarlos.' });
+          }
+          continue;
+        }
+        if (Array.isArray(pc.managedProducts) && (it.countedQty === '' || it.countedQty === null || it.countedQty === undefined)) {
+          return res.status(400).json({ message: 'Completa la cantidad de cada producto habilitado; escribe 0 cuando no haya existencias.' });
+        }
         const contado = Number(it.countedQty ?? base.systemQty);
         if (!Number.isFinite(contado) || contado < 0) return res.status(400).json({ message: 'La cantidad contada debe ser un número mayor o igual a cero.' });
         base.countedQty = contado;
@@ -1539,6 +1600,9 @@ const COUNT_SHEET_ALIASES = {
  */
 async function sincronizarToma(pc) {
   if (!pc || pc.status !== 'BORRADOR' || !pc.warehouse) return { agregados: 0, quitados: 0 };
+  // Una toma con selección explícita conserva tanto lo contable como lo que
+  // debe quedar en cero. Cambiar la bodega no reinterpreta un Excel ya enviado.
+  if (Array.isArray(pc.managedProducts)) return { agregados: 0, quitados: 0 };
   await require('../utils/companies').ensureCompanyCache();
   const filtro = {
     clinic: { $in: catalogoDeEmpresa(pc.clinic) }, active: true, unlimited: { $ne: true }, category: { $ne: 'servicio' },
@@ -1635,7 +1699,8 @@ exports.downloadCountSheet = async (req, res) => {
     ];
     ws.getRow(1).font = { bold: true };
     ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD1FAE5' } };
-    const items = [...pc.items].sort((a, b) => String(a.productName || '').localeCompare(String(b.productName || '')));
+    const items = pc.items.filter((it) => !it.automaticZero)
+      .sort((a, b) => String(a.productName || '').localeCompare(String(b.productName || '')));
     items.forEach((it, i) => {
       const r = i + 2;
       const row = ws.addRow({
@@ -1664,11 +1729,23 @@ exports.downloadCountSheet = async (req, res) => {
       ['Fecha', pc.date ? new Date(pc.date).toLocaleDateString('es-EC', { timeZone: 'America/Guayaquil' }) : ''],
       ['Estado', pc.status],
       [],
-      ['Cómo llenarla', 'Escribe en la columna amarilla «Stock físico» lo que cuentas en la bodega. Deja vacía la celda de lo que no contaste.'],
+      ['Cómo llenarla', Array.isArray(pc.managedProducts)
+        ? 'Completa todas las cantidades de «Stock físico». Escribe 0 si no hay unidades. Una celda vacía impide completar la toma.'
+        : 'Escribe en la columna amarilla «Stock físico» lo que cuentas en la bodega. Deja vacía la celda de lo que no contaste.'],
       ['', '«Stock sistema» es lo que el sistema decía al iniciar la toma: no lo cambies, no se tiene en cuenta al subir.'],
       ['', 'No cambies la columna «Código» ni el nombre de la hoja. Puedes escribir una observación por producto.'],
       ['', 'Cuando termines, súbela en Bodegas → Toma física → «Subir Excel contado».'],
     ].forEach((r) => info.addRow(r));
+    if (Array.isArray(pc.managedProducts)) {
+      info.addRow(['Productos habilitados', items.length]);
+      info.addRow(['Productos a cero', pc.items.filter((it) => it.automaticZero).length]);
+      info.addRow(['Al confirmar', 'Los productos excluidos de la bodega quedan en cero, incluidos los de otras categorías. Los habilitados de otras categorías conservan sus existencias.']);
+      const excluded = wb.addWorksheet('Productos a cero');
+      excluded.columns = [{ header: 'Código', key: 'code', width: 18 },
+        { header: 'Producto', key: 'name', width: 50 }, { header: 'Stock sistema', key: 'qty', width: 18 }];
+      pc.items.filter((it) => it.automaticZero).forEach((it) => excluded.addRow({ code: it.productCode, name: it.productName, qty: it.systemQty }));
+      excluded.getRow(1).font = { bold: true };
+    }
     info.getColumn(1).font = { bold: true };
 
     const nombre = `toma_${pc.code}_${(pc.warehouse?.code || 'bodega').replace(/[^\w-]+/g, '_')}.xlsx`;
@@ -1707,24 +1784,43 @@ exports.uploadCountSheet = async (req, res) => {
 
     const porCodigo = new Map(pc.items.map((it) => [norm(it.productCode), it]));
     const resumen = { actualizados: 0, sinContar: 0, noEncontrados: [], invalidos: [] };
+    const configured = Array.isArray(pc.managedProducts);
+    const received = new Set();
+    const duplicates = [];
     for (const row of rowsToObjects(ws, headers)) {
       const code = String(row.code ?? '').trim();
       if (!code) continue;
       const it = porCodigo.get(norm(code));
       if (!it) { resumen.noEncontrados.push(code); continue; }
+      if (configured && it.automaticZero) { resumen.noEncontrados.push(`${code} (excluido de la bodega)`); continue; }
+      if (configured && received.has(norm(code))) { duplicates.push(code); continue; }
+      received.add(norm(code));
       const raw = row.counted;
       if (raw === null || raw === undefined || String(raw).trim() === '') {
         resumen.sinContar += 1;
         continue;
       }
-      const contado = parseNumber(raw);
-      if (contado === null || contado < 0) { resumen.invalidos.push(`${code} (fila ${row.__row})`); continue; }
+      const contado = configured ? Number(String(raw).trim().replace(',', '.')) : parseNumber(raw);
+      if (contado === null || !Number.isFinite(contado) || contado < 0) { resumen.invalidos.push(`${code} (fila ${row.__row})`); continue; }
       it.countedQty = kardex.round4(contado);
       it.counted = true;
       it.difference = kardex.round4(it.countedQty - it.systemQty);
       it.adjustmentValue = kardex.round2(it.difference * it.unitCost);
       if (row.notes !== undefined && row.notes !== null) it.notes = String(row.notes).trim();
       resumen.actualizados += 1;
+    }
+    if (configured) {
+      // Validar el archivo completo antes de guardar una sola cantidad: ni las
+      // filas omitidas ni los blancos pueden heredar el stock incorrecto.
+      const missing = pc.items.filter((it) => !it.automaticZero && !received.has(norm(it.productCode)));
+      if (resumen.sinContar || resumen.invalidos.length || resumen.noEncontrados.length || duplicates.length || missing.length) {
+        return res.status(400).json({
+          message: `No se cargó el conteo. Completa todas las cantidades (usa 0 si no hay unidades) y revisa los códigos. ${resumen.sinContar + missing.length} producto(s) sin cantidad, ${resumen.invalidos.length} cantidad(es) inválida(s), ${resumen.noEncontrados.length} código(s) fuera de la toma y ${duplicates.length} duplicado(s).`,
+          resumen, missing: missing.map((it) => it.productCode), duplicates,
+        });
+      }
+      resumen.enCero = pc.items.filter((it) => it.automaticZero).length;
+      resumen.enCeroConExistencias = pc.items.filter((it) => it.automaticZero && it.systemQty !== 0).length;
     }
     pc.markModified('items');
     await pc.save();
@@ -1767,6 +1863,24 @@ exports.confirmCount = async (req, res) => {
       const wh = await Warehouse.findOne({ _id: pc.warehouse, clinic: bodegasDeLaEmpresa(req.clinicId) }).session(session);
       if (!wh) throw Object.assign(new Error('La bodega de la toma ya no existe'), { status: 400 });
       const costCenter = wh.costCenter || null;
+      if (Array.isArray(pc.managedProducts) && pc.items.some((it) => !it.automaticZero && !it.counted)) {
+        throw Object.assign(new Error('Falta contar productos habilitados. Completa todas las cantidades antes de confirmar; escribe 0 si no hay unidades.'), { status: 400 });
+      }
+      const zeros = pc.items.filter((it) => it.automaticZero);
+      if (zeros.length) {
+        const balances = await InventoryLayer.aggregate([
+          { $match: { warehouse: pc.warehouse, product: { $in: zeros.map((it) => it.product) } } },
+          { $group: { _id: '$product', qty: { $sum: '$qtyRemaining' } } },
+        ]).session(session);
+        const byProduct = new Map(balances.map((b) => [String(b._id), kardex.round4(b.qty)]));
+        for (const it of zeros) {
+          it.countedQty = 0;
+          it.counted = true;
+          it.quantityBeforeZero = byProduct.get(String(it.product)) || 0;
+          it.difference = kardex.round4(-it.quantityBeforeZero);
+          it.adjustmentValue = kardex.round2(it.difference * it.unitCost);
+        }
+      }
 
       /**
        * EN BLOQUE (nov-2026). Antes cada producto con diferencia hacía 6–8 viajes a la base
@@ -1780,7 +1894,7 @@ exports.confirmCount = async (req, res) => {
        */
       const conDiferencia = pc.items
         .filter((it) => it.counted)
-        .map((it) => ({ it, diff: kardex.round4((it.countedQty || 0) - (it.systemQty || 0)) }))
+        .map((it) => ({ it, diff: kardex.round4((it.countedQty || 0) - (it.automaticZero ? it.quantityBeforeZero : it.systemQty || 0)) }))
         .filter((x) => Math.abs(x.diff) >= 0.00001);
       const ajustes = conDiferencia.length;
       let positive = 0;
