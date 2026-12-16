@@ -37,6 +37,8 @@ const journalEntrySchema = new mongoose.Schema(
     sourceModel: { type: String, default: null },
     sourceAction: { type: String, default: null },
     cashDeposit: { type: mongoose.Schema.Types.ObjectId, ref: 'CashDeposit', default: null },
+    // Dueño del cajón al que corresponde una corrección hecha por otro usuario.
+    cashOwner: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     lines: { type: [journalLineSchema], default: [] },
     totalDebit: { type: Number, default: 0 },
     totalCredit: { type: Number, default: 0 },

@@ -182,6 +182,17 @@ const saleSchema = new mongoose.Schema(
     // Para ventas antiguas (antes del pago dividido) queda vacío y se interpreta
     // como un solo pago = { method: paymentMethod, amount: total }.
     payments: { type: [salePaymentSchema], default: [] },
+    paymentRevision: { type: Number, default: 0 },
+    paymentCorrections: { type: [{
+      at: Date, by: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }, byName: String,
+      reason: String, operationId: String, requestFingerprint: String, paymentIndex: Number,
+      before: mongoose.Schema.Types.Mixed, after: mongoose.Schema.Types.Mixed,
+      beforeAccount: { type: mongoose.Schema.Types.ObjectId, ref: 'ChartOfAccount' },
+      afterAccount: { type: mongoose.Schema.Types.ObjectId, ref: 'ChartOfAccount' },
+      journalEntry: { type: mongoose.Schema.Types.ObjectId, ref: 'JournalEntry', default: null },
+      cashClosing: { type: mongoose.Schema.Types.ObjectId, ref: 'CashClosing' },
+      closingBefore: mongoose.Schema.Types.Mixed, closingAfter: mongoose.Schema.Types.Mixed,
+    }], default: [] },
     // El origen declaró que la venta está cobrada, pero no expuso el medio o el valor
     // de uno de sus cobros. Se conserva el total contable sin inventar efectivo.
     paymentEvidenceStatus: { type: String, enum: ['COMPLETA', 'INCOMPLETA'], default: 'COMPLETA', index: true },

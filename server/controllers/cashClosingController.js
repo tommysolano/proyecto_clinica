@@ -44,10 +44,10 @@ const miCajaAbierta = async (req, session = null) => {
 
 /**
  * Ven las cajas de todos y de todas las sucursales: el director general,
- * el super administrador, contabilidad y marketing (solo lectura).
+ * el administrador, el super administrador, contabilidad y marketing (solo lectura).
  */
 const puedeCerrarOtra = (req) => !!req.user.isSuperAdmin || ['admin', 'contabilidad', 'asistente_contable'].includes(req.role);
-const veTodo = (req) => puedeCerrarOtra(req) || req.role === 'marketing';
+const veTodo = (req) => puedeCerrarOtra(req) || ['marketing', 'administrador'].includes(req.role);
 
 // Consulta ligera para el aviso global: no calcula saldos ni expone cajas ajenas.
 exports.sessionStatus = async (req, res) => {
@@ -68,7 +68,7 @@ exports.closingSummary = async (req, res) => {
 };
 
 /**
- * Cajero y administrador restringido ven solo SUS cajas (las que abrieron o cerraron).
+ * El cajero ve solo SUS cajas (las que abrió o cerró).
  */
 const soloPropias = (req) => !veTodo(req) && ['cajero', 'admin', 'administrador'].includes(req.role);
 
@@ -125,11 +125,12 @@ const cajaLedgerNet = async (clinicIds, start, end, session = null, createdBy = 
     // (nov-2026: una venta en efectivo anulada por contabilidad seguía sumando en el
     // «efectivo esperado» de la cajera, porque la reversión la había registrado otro).
     let propios = JournalEntry.distinct('_id', {
-      clinic: { $in: ids.map(oid) }, createdBy: oid(createdBy), isReversed: true, 'lines.account': { $in: cuentas },
+      clinic: { $in: ids.map(oid) }, isReversed: true, 'lines.account': { $in: cuentas },
+      $or: [{ createdBy: oid(createdBy), cashOwner: null }, { cashOwner: oid(createdBy) }],
     });
     if (session) propios = propios.session(session);
     const reversados = await propios;
-    match.$or = [{ createdBy: oid(createdBy) }, { reverses: { $in: reversados } }];
+    match.$or = [{ createdBy: oid(createdBy), cashOwner: null }, { cashOwner: oid(createdBy) }, { reverses: { $in: reversados } }];
   }
   const pipeline = [
     { $match: match },
@@ -154,7 +155,7 @@ const dayRange = (dateStr) => {
  * Agrega las ventas (por método de pago) en un rango de fechas. Con `puntoEmision` solo
  * cuenta las ventas registradas desde ese punto de venta (caja por punto).
  */
-const salesByMethod = async (clinicIds, start, end, puntoEmision = null, owner = null) => {
+const salesByMethod = async (clinicIds, start, end, puntoEmision = null, owner = null, session = null) => {
   const ids = Array.isArray(clinicIds) ? clinicIds : [clinicIds];
   const match = { clinic: { $in: ids.map(oid) }, status: 'completada', createdAt: { $gte: start, $lte: end } };
   if (puntoEmision) match.puntoEmision = oid(puntoEmision);
@@ -162,7 +163,7 @@ const salesByMethod = async (clinicIds, start, end, puntoEmision = null, owner =
   // sumar a varios métodos). Ventas antiguas sin `payments` se interpretan como un
   // solo pago = { method: paymentMethod, amount: total }. El conteo de ventas y el
   // total sí son por venta (no por renglón de pago).
-  const rows = await Sale.aggregate([
+  const rowsQuery = Sale.aggregate([
     { $match: match },
     {
       $project: {
@@ -179,10 +180,12 @@ const salesByMethod = async (clinicIds, start, end, puntoEmision = null, owner =
     { $unwind: '$pays' },
     { $group: { _id: '$pays.method', amount: { $sum: '$pays.amount' } } },
   ]);
-  const totals = await Sale.aggregate([
+  const totalsQuery = Sale.aggregate([
     { $match: match },
     { $group: { _id: null, count: { $sum: 1 }, total: { $sum: '$total' } } },
   ]);
+  const rows = await rowsQuery.session(session);
+  const totals = await totalsQuery.session(session);
   const byMethod = { efectivo: 0, tarjeta: 0, transferencia: 0 };
   rows.forEach((r) => { if (r._id in byMethod) byMethod[r._id] = +Number(r.amount || 0).toFixed(2); });
   // Los anticipos y cobros de cartera entran a caja antes o después de la venta.
@@ -190,7 +193,7 @@ const salesByMethod = async (clinicIds, start, end, puntoEmision = null, owner =
   const receipts = await require('../models/Payment').aggregate([
     { $match: { clinic: { $in: ids.map(oid) }, type: 'COBRO', status: 'REGISTRADO', date: { $gte: start, $lte: end }, ...(owner ? { createdBy: oid(owner) } : {}) } },
     { $group: { _id: '$method', total: { $sum: '$total' } } },
-  ]);
+  ]).session(session);
   const methods = { EFECTIVO: 'efectivo', TARJETA: 'tarjeta', TRANSFERENCIA: 'transferencia', DEPOSITO: 'transferencia' };
   for (const row of receipts) if (methods[row._id]) byMethod[methods[row._id]] = +((byMethod[methods[row._id]] || 0) + row.total).toFixed(2);
   return { byMethod, salesCount: totals[0]?.count || 0, totalSales: +Number(totals[0]?.total || 0).toFixed(2) };
@@ -206,7 +209,7 @@ const resumenSesion = async (closing, end, session = null) => {
   const duenio = punto ? (closing.openedBy?._id || closing.openedBy) : null;
   // Con punto, lo cobrado desde cualquier sucursal de la empresa (la caja es del punto).
   const clinicId = await sucursalesDeLaCaja(closing);
-  const { byMethod, salesCount, totalSales } = await salesByMethod(clinicId, closing.openedAt, end, punto, duenio);
+  const { byMethod, salesCount, totalSales } = await salesByMethod(clinicId, closing.openedAt, end, punto, duenio, session);
   // Efectivo esperado = fondo inicial + neto de la cuenta Caja en el mayor
   // (incluye ventas de contado, cobros de crédito en efectivo, gastos de caja
   //  chica, retiros y depósitos), sin doble conteo.
@@ -535,6 +538,7 @@ exports.detail = async (req, res) => {
       byClinic: redondear([...byClinic.values()]).sort((a, b) => b.total - a.total),
       sales: sales.map((s) => ({
         _id: s._id,
+        cashClosingId: s._closing._id,
         saleNumber: s.saleNumber,
         createdAt: s.createdAt,
         clinic: s.clinic?.name || s._closing.clinic?.name || '',
@@ -617,7 +621,7 @@ exports.invoicesExcel = async (req, res) => {
  * motivo para avisar al usuario en vez de fallar en silencio. El cierre físico
  * de caja NO se bloquea por esto.
  */
-const postDifferenceEntry = async (clinicId, closing, userId, session) => {
+const postDifferenceEntry = async (clinicId, closing, userId, session, sourceAction = 'DIFFERENCE', cashOwner = null) => {
   const diff = closing.difference;
   if (!diff || Math.abs(diff) < 0.01) return { entry: null, error: null };
   await assertPeriodOpen(clinicId, closing.closedAt || new Date(), { session });
@@ -643,11 +647,13 @@ const postDifferenceEntry = async (clinicId, closing, userId, session) => {
     const entry = await createEntry({
       clinicId, date: closing.closedAt || new Date(),
       description: `Ajuste cierre de caja ${closing.date.toISOString().slice(0, 10)}`,
-      source: 'CIERRE', sourceRef: closing._id, sourceModel: 'CashClosing', sourceAction: 'DIFFERENCE',
-      lines, userId, session,
+      source: 'CIERRE', sourceRef: closing._id, sourceModel: 'CashClosing', sourceAction,
+      lines, userId, session, cashOwner,
     });
   return { entry, error: null };
 };
+
+exports.paymentCorrectionHelpers = { sucursalesEmpresa, sucursalesDeLaCaja, ventanaDeCaja, resumenSesion, postDifferenceEntry };
 
 /** Cierra la caja abierta indicada: cuenta efectivo y registra la diferencia. */
 exports.close = async (req, res) => {

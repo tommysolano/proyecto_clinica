@@ -20,8 +20,8 @@ router.get('/:id/detalle', requireRole('admin', 'contabilidad', 'cajero'), getSa
 router.get('/:id', requireRole('admin', 'contabilidad', 'cajero'), getSale);
 router.post('/', requireRole('admin', 'cajero', 'contabilidad'), createSale);
 router.post('/:id/collect', requireRole('admin', 'contabilidad', 'cajero'), collectSale);
-// NO existe endpoint para editar el asiento de una venta: un asiento contabilizado es
-// inmutable. Para corregirlo se ANULA la venta (que reversa sus asientos) y se rehace.
+// Los asientos originales son inmutables. El medio de cobro se corrige desde
+// cash-closings/:id/sales/:saleId/payment-method mediante una reclasificación.
 router.put('/:id/cancel', requireRole('admin', 'contabilidad'), cancelSale);
 
 module.exports = router;

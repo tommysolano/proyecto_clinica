@@ -1,6 +1,7 @@
 const router = require('express').Router();
 const { auth, requireClinic, requireRole } = require('../middleware/auth');
 const c = require('../controllers/cashClosingController');
+const paymentCorrection = require('../controllers/cashPaymentCorrectionController');
 
 router.use(auth, requireClinic);
 
@@ -17,6 +18,8 @@ router.post('/movements/:id/void', operan, c.voidMovement);
 router.get('/branches', consultan, c.branches);
 router.get('/', consultan, c.list);
 router.get('/:id/detail', consultan, c.detail);
+router.get('/:id/sales/:saleId/payment-method', operan, paymentCorrection.options);
+router.post('/:id/sales/:saleId/payment-method', operan, paymentCorrection.correct);
 router.get('/:id/closing-summary', operan, c.closingSummary);
 router.get('/:id/invoices.xlsx', consultan, c.invoicesExcel);
 router.post('/open', operan, c.open);

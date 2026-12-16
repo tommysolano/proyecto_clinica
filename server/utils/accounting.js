@@ -284,6 +284,7 @@ async function createEntry({
   userId,
   doctor = null,
   costCenter = null,
+  cashOwner = null,
   allowExisting = true,
   session,
 }) {
@@ -316,6 +317,7 @@ async function createEntry({
       status: 'CONTABILIZADO',
       doctor: doctor || null,
       costCenter: costCenter || null,
+      cashOwner,
       createdBy: userId || null,
     }, session);
     await applyToBalances(clinicId, entryDate, entry.lines, 1, { session });
@@ -354,6 +356,7 @@ async function reverseEntry({ clinicId, entryId, userId, reason, date, session }
     sourceModel: 'JournalEntry',
     sourceAction: 'REVERSAL',
     lines: inverted,
+    cashOwner: orig.cashOwner || null,
     userId,
     allowExisting: false,
     session,

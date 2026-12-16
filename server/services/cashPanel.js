@@ -192,7 +192,8 @@ function claveDeAsiento(asiento, entra, original) {
   return 'otras_salidas';
 }
 
-const esAsientoDeVenta = (a) => a.source === 'VENTA' && a.sourceModel === 'Sale' && a.sourceAction === 'POST';
+const esAsientoDeVenta = (a) => a.source === 'VENTA' && a.sourceModel === 'Sale'
+  && (a.sourceAction === 'POST' || a.sourceAction?.startsWith('PAYMENT_CORRECTION:'));
 
 /** Colector de líneas con su detalle documento a documento (topado). */
 function crearLineas() {

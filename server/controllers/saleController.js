@@ -1758,6 +1758,11 @@ async function reverseSaleTx(session, { clinicId, saleId, userId, reversalDate, 
       session,
     });
   }
+  const paymentCorrections = await JournalEntry.find({ clinic: clinicId, sourceModel: 'Sale', sourceRef: sale._id,
+    sourceAction: /^PAYMENT_CORRECTION:/, status: 'CONTABILIZADO', isReversed: false }).session(session);
+  for (const correction of paymentCorrections) {
+    await reverseEntry({ clinicId, entryId: correction._id, userId, reason: 'Anulacion venta (correccion de cobro)', date: reversalDate, session });
+  }
   // Anula TAMBIÉN el asiento de costo de venta (segundo asiento de la venta). Se reversa
   // solo si sigue vigente: un asiento ya reversado (p.ej. por una edición previa) lanzaría.
   if (sale.costJournalEntry) {

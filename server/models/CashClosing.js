@@ -33,6 +33,7 @@ const cashClosingSchema = new mongoose.Schema(
     // ABIERTA = caja en curso; CERRADO = cerrada/cuadrada; ANULADO = anulada
     status: { type: String, enum: ['ABIERTA', 'CERRADO', 'ANULADO'], default: 'CERRADO' },
     notes: { type: String, default: '' },
+    paymentRevision: { type: Number, default: 0 },
     closedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
     // Asiento contable del ajuste por diferencia (sobrante/faltante) al cerrar.
     journalEntry: { type: mongoose.Schema.Types.ObjectId, ref: 'JournalEntry', default: null },

@@ -11,6 +11,7 @@ import { useAuth } from '../../context/AuthContext';
 import DateInput from '../../components/DateInput';
 import { fmt, fmtDate } from './_utils';
 import { downloadFile } from '../../utils/download';
+import PaymentCorrectionModal from './PaymentCorrectionModal';
 
 /**
  * Detalle de una sesión de caja (se abre en pestaña nueva desde Caja → ojo): todo lo vendido
@@ -160,7 +161,8 @@ export default function CashClosingDetail() {
   const { id } = useParams();
   const { user, role } = useAuth();
   // Las mismas personas a las que el servidor deja ver todas las cajas (veTodo).
-  const puedeSumar = !!user?.isSuperAdmin || ['contabilidad', 'asistente_contable', 'marketing'].includes(role);
+  const puedeSumar = !!user?.isSuperAdmin || ['admin', 'administrador', 'contabilidad', 'asistente_contable', 'marketing'].includes(role);
+  const puedeCorregir = !!user?.isSuperAdmin || ['admin', 'administrador', 'contabilidad', 'asistente_contable', 'cajero'].includes(role);
   // Marketing no entra a Ventas: el enlace a la venta solo lo devolvería al inicio.
   const soloLectura = role === 'marketing' && !user?.isSuperAdmin;
   const [searchParams, setSearchParams] = useSearchParams();
@@ -172,6 +174,8 @@ export default function CashClosingDetail() {
   const [abiertas, setAbiertas] = useState({});
   const [sumarOpen, setSumarOpen] = useState(false);
   const [exportando, setExportando] = useState(false);
+  const [correction, setCorrection] = useState(null);
+  const [revision, setRevision] = useState(0);
 
   useEffect(() => {
     api.get(`/cash-closings/${id}/detail`, { params: add ? { add } : {} })
@@ -181,7 +185,7 @@ export default function CashClosingDetail() {
         setError(msg);
         toast.error(msg);
       });
-  }, [id, add]);
+  }, [id, add, revision]);
 
   const aplicarSuma = (ids) => {
     setSumarOpen(false);
@@ -573,6 +577,9 @@ export default function CashClosingDetail() {
                         <td className="px-2 py-1.5 text-right font-mono">{money(s.tax)}</td>
                         <td className="px-2 py-1.5 text-right font-mono font-semibold">{money(s.total)}</td>
                         <td className="px-2 py-1.5 text-right print:hidden">
+                          {puedeCorregir && s.status === 'completada' && (
+                            <button type="button" onClick={(e) => { e.stopPropagation(); setCorrection(s); }} className="text-xs text-emerald-700 hover:underline mr-2">Corregir cobro</button>
+                          )}
                           {!soloLectura && (
                             <button onClick={(e) => { e.stopPropagation(); window.open(`/sales?doc=${s._id}`, '_blank'); }} title="Abrir venta"
                               className="text-slate-400 hover:text-emerald-700 bg-transparent border-none cursor-pointer"><HiOutlineArrowTopRightOnSquare className="w-4 h-4" /></button>
@@ -643,6 +650,7 @@ export default function CashClosingDetail() {
           </table>
         ) : <Vacio>Sin movimientos de caja</Vacio>}
       </Card>
+      {correction && <PaymentCorrectionModal closingId={correction.cashClosingId || id} saleId={correction._id} onClose={() => setCorrection(null)} onSaved={() => { setCorrection(null); setRevision((v) => v + 1); }} />}
     </div>
   );
 }
