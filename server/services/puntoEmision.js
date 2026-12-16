@@ -112,7 +112,11 @@ function ambienteDelPunto(punto, config) {
  * `punto` es null en el modo anterior (serie de la configuración).
  */
 async function serieDelEmisor(clinicId, userId, config) {
-  const punto = await puntoRequerido(clinicId, userId);
+  return serieDePunto(await puntoRequerido(clinicId, userId), config);
+}
+
+/** Serie de un punto concreto (null = la de la configuración). */
+function serieDePunto(punto, config) {
   const dirConfig = config.direccionEstablecimiento || config.direccionMatriz || '';
   if (!punto) {
     return {
@@ -130,6 +134,21 @@ async function serieDelEmisor(clinicId, userId, config) {
     dirEstablecimiento: punto.direccionEstablecimiento || dirConfig,
     ambiente: ambienteDelPunto(punto, config),
   };
+}
+
+/**
+ * Serie de una NOTA DE CRÉDITO (dic-2026): el punto de quien la emite y, si no tiene uno
+ * (contabilidad no tiene caja), el punto que emitió la factura que se acredita.
+ */
+async function serieParaNotaCredito(clinicId, userId, config, invoice) {
+  if (await puntoDelUsuario(clinicId, userId) || !(await sucursalUsaPuntos(clinicId))) return serieDelEmisor(clinicId, userId, config);
+  const punto = await PuntoEmision.findOne({
+    clinic: await sucursalSri(clinicId), activo: true, establecimiento: invoice.estab, codigo: invoice.ptoEmi,
+  });
+  if (!punto) {
+    throw httpError(400, `No tienes un punto de emisión asignado y el de la factura (${invoice.estab}-${invoice.ptoEmi}) no está activo. Pide al administrador que te asigne uno en Configuración SRI → Puntos de emisión.`, 'SIN_PUNTO_EMISION');
+  }
+  return serieDePunto(punto, config);
 }
 
 /**
@@ -228,6 +247,7 @@ module.exports = {
   puntoDelUsuario,
   puntoRequerido,
   serieDelEmisor,
+  serieParaNotaCredito,
   ambienteDelPunto,
   ambienteDeSerie,
   reservarSecuencial,

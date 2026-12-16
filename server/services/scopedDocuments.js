@@ -13,4 +13,21 @@ function scopedDocuments(req, costCenterField = 'costCenter') {
   return { $or: [historical, { clinic: req.userClinicId }] };
 }
 
-module.exports = { scopedDocuments };
+/**
+ * DOCUMENTO SOBRE EL QUE SE ACTÚA (anular, reintentar, acreditar): cualquiera de la EMPRESA
+ * de la sucursal activa (el super admin, cualquiera). Las escrituras no pasan por
+ * accountingScope; la operación se hace luego en la sucursal del documento.
+ */
+async function documentoDeLaEmpresa(Model, req, id) {
+  const doc = await Model.findById(id).catch(() => null);
+  if (!doc) return null;
+  if (req.user?.isSuperAdmin) return doc;
+  const activas = [req.clinicId, req.userClinicId].filter(Boolean).map(String);
+  if (activas.includes(String(doc.clinic))) return doc;
+  const { ensureCompanyCache, companyOfClinicSync } = require('../utils/companies');
+  await ensureCompanyCache();
+  const empresa = companyOfClinicSync(doc.clinic);
+  return empresa && activas.some((c) => companyOfClinicSync(c) === empresa) ? doc : null;
+}
+
+module.exports = { scopedDocuments, documentoDeLaEmpresa };

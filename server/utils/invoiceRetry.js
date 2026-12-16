@@ -223,6 +223,13 @@ async function runInvoiceRetryQueue(opts = {}) {
     .sort({ proximoReintento: 1, createdAt: 1 })
     .limit(limit);
 
+  // Las notas de crédito electrónicas pasan por los mismos estados (dic-2026). Solo las
+  // firmadas aquí: las importadas no tienen XML.
+  pendientes.push(...await require('../models/CreditDebitNote')
+    .find({ ...query, kind: 'NC', direction: 'EMITIDA', xmlFirmado: { $type: 'string' } })
+    .sort({ proximoReintento: 1, createdAt: 1 })
+    .limit(limit));
+
   let processed = 0;
   let autorizadas = 0;
   for (const inv of pendientes) {
@@ -249,7 +256,7 @@ function startInvoiceRetryJob() {
       .then((r) => {
         if (r.found) {
           console.log(
-            `[invoiceRetry] ${r.processed}/${r.found} facturas procesadas, ${r.autorizadas} autorizada(s).`
+            `[invoiceRetry] ${r.processed}/${r.found} comprobantes procesados, ${r.autorizadas} autorizada(s).`
           );
         }
       })

@@ -146,6 +146,8 @@ const invoiceSchema = new mongoose.Schema(
     anuladaAt: { type: Date, default: null },
     anuladaBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
     motivoAnulacion: { type: String, default: null },
+    // Sube con cada nota de crédito: dos notas a la vez sobre la misma factura chocan aquí.
+    creditNoteRevision: { type: Number, default: 0 },
     xmlAnulacion: { type: String, default: null },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   },

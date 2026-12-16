@@ -74,7 +74,8 @@ function noteBreakdown(n) {
 async function loadCreditNotes({ clinicId, start, end, direction, refModel }) {
   const notes = await CreditDebitNote.find({
     clinic: clinicId, kind: 'NC', direction, refModel,
-    estado: { $ne: 'ANULADA' },
+    // Una nota rechazada por el SRI no existe para la declaración.
+    estado: { $nin: ['ANULADA', 'NO_AUTORIZADO', 'DEVUELTA', 'ERROR'] },
     fechaEmision: { $gte: start, $lte: end },
   }).lean();
   const agg = { baseGravada: 0, base0: 0, baseExento: 0, baseNoObjeto: 0, iva: 0, count: notes.length };

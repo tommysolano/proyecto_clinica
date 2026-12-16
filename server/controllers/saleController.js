@@ -1552,6 +1552,14 @@ async function reverseSaleTx(session, { clinicId, saleId, userId, reversalDate, 
     );
   }
 
+  // Con una nota de crédito vigente, parte de la venta ya se dio de baja: anularla entera
+  // devolvería dos veces el dinero y el inventario.
+  if (sale.invoice && await require('../models/CreditDebitNote').exists({
+    refModel: 'Invoice', refDoc: sale.invoice._id, kind: 'NC', estado: { $ne: 'ANULADA' },
+  }).session(session)) {
+    throw Object.assign(new Error('La factura de esta venta tiene una nota de crédito. Anula primero la nota de crédito.'), { status: 409 });
+  }
+
   // Una venta ya incluida en un depósito o liquidación no puede desaparecer del
   // submayor mientras el documento de Tesorería siga vigente. Deshacer primero
   // esos documentos conserva la trazabilidad del dinero hasta el banco.

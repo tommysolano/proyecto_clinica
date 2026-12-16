@@ -50,6 +50,53 @@ const creditDebitNoteSchema = new mongoose.Schema(
     },
     xmlFirmado: String,
     xmlAutorizado: String,
+    /**
+     * NOTA DE CRÉDITO ELECTRÓNICA HECHA DESDE LA FACTURA (dic-2026, services/creditNotes y
+     * services/creditNoteEmission).
+     * `items` guarda cada línea acreditada con su `lineIndex` en la venta: de ahí sale
+     * cuánto queda por acreditar de la factura.
+     */
+    sale: { type: mongoose.Schema.Types.ObjectId, ref: 'Sale', default: null },
+    patient: { type: mongoose.Schema.Types.ObjectId, ref: 'Patient', default: null },
+    costCenter: { type: mongoose.Schema.Types.ObjectId, ref: 'CostCenter', default: null },
+    ambiente: { type: String, default: null },
+    dirEstablecimiento: { type: String, default: '' },
+    // Comprador (copiado de la factura, para el XML, el PDF y el correo).
+    tipoIdentificacionComprador: String,
+    razonSocialComprador: String,
+    identificacionComprador: String,
+    direccionComprador: String,
+    emailComprador: String,
+    telefonoComprador: String,
+    // Respuesta del SRI: los mismos campos de la factura (utils/invoiceRetry los maneja igual).
+    numeroAutorizacion: { type: String, default: null },
+    fechaAutorizacion: { type: Date, default: null },
+    mensajesSri: { type: Array, default: [] },
+    errorUltimo: { type: String, default: null },
+    reintentos: { type: Number, default: 0 },
+    proximoReintento: { type: Date, default: null },
+    intentos: { type: Array, default: [] },
+    emailDelivery: {
+      status: { type: String, enum: ['NO_CONFIGURADO', 'SIN_CORREO', 'PENDIENTE', 'ENVIANDO', 'ENVIADO', 'ERROR'], default: 'NO_CONFIGURADO' },
+      recipient: { type: String, default: '' },
+      attempts: { type: Number, default: 0 },
+      nextAttempt: { type: Date, default: null },
+      lockedUntil: { type: Date, default: null },
+      sentAt: { type: Date, default: null },
+      error: { type: String, default: '' },
+    },
+    // Lo que movió, para poder deshacerlo exactamente al anularla.
+    appliedToBalance: { type: Number, default: null }, // bajó la deuda del documento
+    receivables: { type: Array, default: [] },         // [{ sourceModel, sourceRef, amount }]
+    creditedToPatient: { type: Number, default: 0 },   // quedó como saldo a favor
+    deferred: { type: Array, default: [] },            // [{ ref, amount }] ingreso diferido
+    stockReturns: { type: Array, default: [] },        // [{ lineIndex, product, quantity, warehouse, cost, consumption: [{ layer, qty, unitCost }] }]
+    sessionsRemoved: { type: Array, default: [] },     // [{ lineIndex, ref, quantity }]
+    holdingsRemoved: { type: Array, default: [] },     // [{ ref, quantity }]
+    costJournalEntry: { type: mongoose.Schema.Types.ObjectId, ref: 'JournalEntry', default: null },
+    anuladaAt: { type: Date, default: null },
+    anuladaBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    motivoAnulacion: { type: String, default: null },
     journalEntry: { type: mongoose.Schema.Types.ObjectId, ref: 'JournalEntry', default: null },
     // Trazabilidad e idempotencia de una nota importada. Los asientos históricos
     // se importan desde /contabilidad/asiento y por eso no se recrean al proyectar
@@ -65,5 +112,14 @@ creditDebitNoteSchema.index(
   { clinic: 1, sourceModel: 1, sourceRef: 1 },
   { unique: true, partialFilterExpression: { sourceModel: { $type: 'string' }, sourceRef: { $type: 'objectId' } } }
 );
+
+creditDebitNoteSchema.index({ refDoc: 1 });
+creditDebitNoteSchema.index({ estado: 1, 'emailDelivery.status': 1 });
+
+// Los reportes (ATS) leen `autorizacion`; la respuesta del SRI llega en `numeroAutorizacion`.
+creditDebitNoteSchema.pre('save', function copiarAutorizacion(next) {
+  if (this.numeroAutorizacion) this.autorizacion = this.numeroAutorizacion;
+  next();
+});
 
 module.exports = mongoose.model('CreditDebitNote', creditDebitNoteSchema);

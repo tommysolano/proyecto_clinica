@@ -103,6 +103,7 @@ async function revertirDe({ clinicId, filtro, userId, date = new Date(), session
       date,
       sale: m.sale,
       payment: m.payment,
+      creditNote: m.creditNote,
       reverses: m._id,
       description: `Anulación: ${m.description || m.type}`,
       createdBy: userId || null,

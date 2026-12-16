@@ -19,7 +19,7 @@ const {
 } = require('../utils/invoiceRetry');
 const { isPastDocumentDate } = require('../utils/fiscalDocumentDate');
 const { serieDelEmisor, reservarSecuencial, puntoDelUsuario, ambienteDelPunto, configDeEmpresa, assertCajaAbiertaParaFacturar } = require('../services/puntoEmision');
-const { scopedDocuments } = require('../services/scopedDocuments');
+const { scopedDocuments, documentoDeLaEmpresa } = require('../services/scopedDocuments');
 const { invoiceListFilter } = require('../utils/invoiceListFilter');
 
 exports.queueEmail = async (req, res) => {
@@ -222,6 +222,9 @@ function armarFactura({ sale, config, clinic, serie, secuencial, claveAcceso, fe
 }
 
 exports._armarFactura = armarFactura;
+exports._datosComprador = datosComprador;
+exports._tipoIdentificacion = tipoIdentificacion;
+exports._fmtFechaEmision = fmtFechaEmision;
 
 /**
  * Emite una factura electrónica a partir de una venta.
@@ -580,15 +583,7 @@ exports.getRidePdf = async (req, res) => {
  * sucursal de la factura, no en la activa.
  */
 async function facturaDeLaEmpresa(req, id) {
-  const invoice = await Invoice.findById(id).catch(() => null);
-  if (!invoice) return null;
-  if (req.user?.isSuperAdmin) return invoice;
-  const activas = [req.clinicId, req.userClinicId].filter(Boolean).map(String);
-  if (activas.includes(String(invoice.clinic))) return invoice;
-  const { ensureCompanyCache, companyOfClinicSync } = require('../utils/companies');
-  await ensureCompanyCache();
-  const empresa = companyOfClinicSync(invoice.clinic);
-  return empresa && activas.some((c) => companyOfClinicSync(c) === empresa) ? invoice : null;
+  return documentoDeLaEmpresa(Invoice, req, id);
 }
 
 const ESTADOS_REFIRMABLES = ['EN_COLA', 'ERROR', 'DEVUELTA'];

@@ -56,16 +56,19 @@ function texto(parent, tag) {
 function parseInvoiceXml(xml) {
   const parser = new DOMParser();
   const doc = parser.parseFromString(xml, 'text/xml');
-  let factura = doc.getElementsByTagName('factura')[0];
+  // Factura o nota de crédito (dic-2026): mismo formato, cambian los nombres de las etiquetas.
+  const raiz = (d) => d.getElementsByTagName('factura')[0] || d.getElementsByTagName('notaCredito')[0];
+  let factura = raiz(doc);
   if (!factura) {
     const comprobante = doc.getElementsByTagName('comprobante')[0];
     const interno = comprobante?.firstChild?.nodeValue;
-    if (interno) factura = parser.parseFromString(interno.replace(/<!\[CDATA\[|\]\]>/g, ''), 'text/xml').getElementsByTagName('factura')[0];
+    if (interno) factura = raiz(parser.parseFromString(interno.replace(/<!\[CDATA\[|\]\]>/g, ''), 'text/xml'));
   }
   if (!factura) throw new Error('No se encontró el elemento factura en el XML');
 
   const it = factura.getElementsByTagName('infoTributaria')[0];
-  const inf = factura.getElementsByTagName('infoFactura')[0];
+  const esNota = factura.tagName === 'notaCredito';
+  const inf = factura.getElementsByTagName(esNota ? 'infoNotaCredito' : 'infoFactura')[0];
   const aut = doc.getElementsByTagName('autorizacion')[0];
 
   const totalImpuestos = [];
@@ -83,7 +86,7 @@ function parseInvoiceXml(xml) {
   }));
   const detallesNode = factura.getElementsByTagName('detalles')[0];
   const productos = Array.from(detallesNode ? detallesNode.getElementsByTagName('detalle') : []).map((d) => ({
-    codigoPrincipal: texto(d, 'codigoPrincipal'),
+    codigoPrincipal: texto(d, 'codigoPrincipal') || texto(d, 'codigoInterno'),
     codigoAuxiliar: texto(d, 'codigoAuxiliar'),
     descripcion: texto(d, 'descripcion'),
     cantidad: num(texto(d, 'cantidad')),
@@ -126,8 +129,13 @@ function parseInvoiceXml(xml) {
       totalSinImpuestos: num(texto(inf, 'totalSinImpuestos')),
       totalDescuento: num(texto(inf, 'totalDescuento')),
       propina: num(texto(inf, 'propina')),
-      importeTotal: num(texto(inf, 'importeTotal')),
+      importeTotal: num(texto(inf, esNota ? 'valorModificacion' : 'importeTotal')),
     },
+    nota: esNota ? {
+      numDocModificado: texto(inf, 'numDocModificado'),
+      fechaDocModificado: texto(inf, 'fechaEmisionDocSustento'),
+      motivo: texto(inf, 'motivo'),
+    } : null,
     totalImpuestos,
     productos,
     pagos,
@@ -235,7 +243,7 @@ function barcodeSvg(code) {
 }
 
 function rideHtml(data, logoUrl) {
-  const { emisor, factura, productos, pagos, camposAdicionales, totalImpuestos } = data;
+  const { emisor, factura, productos, pagos, camposAdicionales, totalImpuestos, nota } = data;
   const numero = `${emisor.estab}-${emisor.ptoEmi}-${String(emisor.secuencial || '').padStart(9, '0')}`;
 
   // Subtotales e IVA por tarifa. 15% (o la tarifa general vigente), 0%, no objeto y exento
@@ -283,7 +291,7 @@ function rideHtml(data, logoUrl) {
 <html lang="es">
 <head>
 <meta charset="UTF-8">
-<title>RIDE - Factura ${escape(numero)}</title>
+<title>RIDE - ${nota ? 'Nota de crédito' : 'Factura'} ${escape(numero)}</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   body { font-family: Arial, Helvetica, sans-serif; font-size: 9pt; line-height: 1.3; color: #000; background: #fff; }
@@ -357,7 +365,7 @@ function rideHtml(data, logoUrl) {
     </div>
     <div class="header-right">
       <div class="ruc-line"><span class="ruc-label">R.U.C.:</span><span class="ruc-value">${escape(emisor.ruc)}</span></div>
-      <div class="doc-type">FACTURA</div>
+      <div class="doc-type">${nota ? 'NOTA DE CRÉDITO' : 'FACTURA'}</div>
       <div class="doc-number"><span class="doc-number-label">No.</span>${escape(numero)}</div>
       <div class="auth-title">NÚMERO DE AUTORIZACIÓN</div>
       <div class="auth-number">${escape(data.numeroAutorizacion)}</div>
@@ -376,6 +384,9 @@ function rideHtml(data, logoUrl) {
       <tr><td class="lbl">Identificación:</td><td>${escape(factura.identificacionComprador)}</td></tr>
       <tr><td class="lbl">Fecha de Emisión:</td><td>${escape(factura.fechaEmision)}${factura.guiaRemision ? ` &nbsp;&nbsp; Guía de Remisión: ${escape(factura.guiaRemision)}` : ''}</td></tr>
       <tr><td class="lbl">Dirección:</td><td>${factura.direccionComprador && factura.direccionComprador !== 'S/N' ? escape(factura.direccionComprador) : ''}</td></tr>
+      ${nota ? `<tr><td class="lbl">Comprobante que se modifica:</td><td>FACTURA ${escape(nota.numDocModificado)}</td></tr>
+      <tr><td class="lbl">Fecha de ese comprobante:</td><td>${escape(nota.fechaDocModificado)}</td></tr>
+      <tr><td class="lbl">Razón de modificación:</td><td>${escape(nota.motivo)}</td></tr>` : ''}
     </table>
   </div>
 
@@ -395,10 +406,10 @@ function rideHtml(data, logoUrl) {
         <div class="info-adicional-title">Información Adicional</div>
         <table class="info-adicional-table">${infoAdicionalHtml}</table>
       </div>
-      <table class="pagos-table">
+      ${nota ? '' : `<table class="pagos-table">
         <thead><tr><th>Forma de pago</th><th>Valor</th></tr></thead>
         <tbody>${pagosHtml}</tbody>
-      </table>
+      </table>`}
     </div>
     <div class="footer-right">
       <table class="totals-table">
@@ -413,7 +424,7 @@ function rideHtml(data, logoUrl) {
         ${fila('IVA 15%', iva(['4']))}
         ${otrasTarifas.map((c) => fila(`IVA ${TARIFAS_IVA[c] || c}`, iva([c]))).join('')}
         ${fila('IRBPNR', irbpnr)}
-        ${fila('PROPINA', factura.propina)}
+        ${nota ? '' : fila('PROPINA', factura.propina)}
         <tr class="total-final"><td class="total-label">VALOR TOTAL</td><td class="total-value">${n2(factura.importeTotal)}</td></tr>
       </table>
     </div>

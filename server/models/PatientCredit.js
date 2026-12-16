@@ -12,7 +12,8 @@ const mongoose = require('mongoose');
  * El saldo es la SUMA de `amount` (con signo) de la sucursal: el anticipo vive
  * en la contabilidad de la sede donde se cobró y se usa en esa misma sede.
  *
- *  · ANTICIPO   (+) excedente de una venta o anticipo de un cobro (Payment).
+ *  · ANTICIPO   (+) excedente de una venta, anticipo de un cobro (Payment) o lo ya pagado de
+ *                   una factura que se acreditó con una nota de crédito.
  *  · APLICACION (−) se usó para pagar una venta.
  *  · REVERSO    (±) se anuló la venta o el cobro que lo movió.
  *
@@ -27,6 +28,7 @@ const patientCreditSchema = new mongoose.Schema(
     date: { type: Date, default: Date.now },
     sale: { type: mongoose.Schema.Types.ObjectId, ref: 'Sale', default: null, index: true },
     payment: { type: mongoose.Schema.Types.ObjectId, ref: 'Payment', default: null, index: true },
+    creditNote: { type: mongoose.Schema.Types.ObjectId, ref: 'CreditDebitNote', default: null, index: true },
     // El movimiento que este REVERSO deshace (un reverso por movimiento).
     reverses: { type: mongoose.Schema.Types.ObjectId, ref: 'PatientCredit', default: null },
     description: { type: String, trim: true, default: '' },

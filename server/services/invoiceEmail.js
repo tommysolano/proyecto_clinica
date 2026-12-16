@@ -56,7 +56,11 @@ async function verifyTransport(config) {
   try { await transport.verify(); } finally { transport.close(); }
 }
 
+/** Envía el PDF y el XML de una factura o de una nota de crédito autorizada. */
 async function deliverInvoice(invoice, config, deps = {}) {
+  const doc = invoice.constructor?.modelName === 'CreditDebitNote'
+    ? { titulo: 'Nota de crédito electrónica', nombre: 'nota de crédito electrónica', archivo: 'nota-credito' }
+    : { titulo: 'Factura electrónica', nombre: 'factura electrónica', archivo: 'factura' };
   const recipient = invoice.emailDelivery?.recipient || invoice.emailComprador;
   if (!validEmail(recipient)) throw new Error('La factura no tiene un correo de comprador válido.');
   if (!invoice.xmlAutorizado) throw new Error('La factura no tiene XML autorizado.');
@@ -71,11 +75,11 @@ async function deliverInvoice(invoice, config, deps = {}) {
     const message = {
       from: { name: config.nombreComercial || config.razonSocial || 'Facturación', address: config.emailRemitente },
       to: recipient.trim(),
-      subject: `Factura electrónica ${number}`,
-      text: `Adjuntamos su factura electrónica ${number} autorizada por el SRI.`,
+      subject: `${doc.titulo} ${number}`,
+      text: `Adjuntamos su ${doc.nombre} ${number} autorizada por el SRI.`,
       attachments: [
-        { filename: `factura-${number}.pdf`, content: pdf, contentType: 'application/pdf' },
-        { filename: `factura-${number}.xml`, content: invoice.xmlAutorizado, contentType: 'application/xml' },
+        { filename: `${doc.archivo}-${number}.pdf`, content: pdf, contentType: 'application/pdf' },
+        { filename: `${doc.archivo}-${number}.xml`, content: invoice.xmlAutorizado, contentType: 'application/xml' },
       ],
     };
     if (gmail) await require('./gmailApi').send(config, message);
@@ -86,11 +90,16 @@ async function deliverInvoice(invoice, config, deps = {}) {
   } finally { if (transport) transport.close(); }
 }
 
-async function processInvoiceEmails({ limit = 20, deliver = deliverInvoice, getConfig = configDeEmpresa } = {}) {
+async function processInvoiceEmails(options = {}) {
+  await enviarPendientes(Invoice, options);
+  await enviarPendientes(require('../models/CreditDebitNote'), options);
+}
+
+async function enviarPendientes(Model, { limit = 20, deliver = deliverInvoice, getConfig = configDeEmpresa } = {}) {
   for (let i = 0; i < limit; i++) {
     const now = new Date();
     const lockedUntil = new Date(now.getTime() + 5 * 60 * 1000);
-    const invoice = await Invoice.findOneAndUpdate({
+    const invoice = await Model.findOneAndUpdate({
       estado: 'AUTORIZADO',
       $or: [
         { 'emailDelivery.status': 'PENDIENTE', $or: [{ 'emailDelivery.nextAttempt': null }, { 'emailDelivery.nextAttempt': { $lte: now } }] },
@@ -103,11 +112,11 @@ async function processInvoiceEmails({ limit = 20, deliver = deliverInvoice, getC
     try {
       const config = await getConfig(invoice.clinic);
       await deliver(invoice, config);
-      await Invoice.updateOne(claim, { $set: { 'emailDelivery.status': 'ENVIADO', 'emailDelivery.sentAt': new Date(), 'emailDelivery.error': '', 'emailDelivery.lockedUntil': null } });
+      await Model.updateOne(claim, { $set: { 'emailDelivery.status': 'ENVIADO', 'emailDelivery.sentAt': new Date(), 'emailDelivery.error': '', 'emailDelivery.lockedUntil': null } });
     } catch (error) {
       const attempts = invoice.emailDelivery.attempts;
       const final = attempts >= 5 || !validEmail(invoice.emailDelivery?.recipient || invoice.emailComprador);
-      await Invoice.updateOne(claim, { $set: { 'emailDelivery.status': final ? 'ERROR' : 'PENDIENTE',
+      await Model.updateOne(claim, { $set: { 'emailDelivery.status': final ? 'ERROR' : 'PENDIENTE',
         'emailDelivery.error': 'No se pudo enviar. Revise el correo del comprador y la configuración de correo.',
         'emailDelivery.nextAttempt': final ? null : new Date(Date.now() + Math.min(60, 2 ** attempts) * 60000), 'emailDelivery.lockedUntil': null } });
       console.error('[invoiceEmail] No se pudo enviar factura', String(invoice._id), error.code || error.name);
