@@ -118,3 +118,93 @@ test('resolver el bloque actual no exige aplicar por adelantado el suero del sig
     { role: 'enfermero', params: { id: String(a._id) } }));
   assert.equal(r.statusCode, 409);
 });
+
+// ── PASO COMPARTIDO: uno hace la hidroterapia y otro pone el suero (16-12-2026) ──
+async function compartida({ pasos } = {}) {
+  const { clinicId, userId } = await H.seedClinic();
+  const patient = await Patient.create({ clinic: clinicId, firstName: 'Ana', lastName: 'Perez' });
+  await ClinicalRecord.create({ clinic: clinicId, patient: patient._id, createdBy: userId });
+  const crear = (name) => User.create({ name, email: `${name.toLowerCase()}@test.com`, password: 'secreto123',
+    clinics: [{ clinic: clinicId, role: 'enfermero' }] });
+  const enrique = await crear('Enrique'); const emmily = await crear('Emmily');
+  const cita = await Appointment.create({ clinic: clinicId, patient: patient._id, date: H.docDate(), startTime: '10:00', status: 'pendiente' });
+  const serum = { base: { volumeMl: 100 }, components: [{ name: 'DETOX PLUS', quantity: 1 }] };
+  const asignar = async (steps) => ok(await H.runController(appt.assignDoctor,
+    H.mockReq(clinicId, userId, { steps }, { params: { id: String(cita._id) } })));
+  await asignar(pasos ? pasos({ enrique, emmily, serum })
+    : [{ kind: 'enfermeria', users: [enrique._id, emmily._id], serum, hidroterapia: true }]);
+  const como = (fn, user, body = {}) => H.runController(fn, H.mockReq(clinicId, user._id, body,
+    { role: 'enfermero', params: { id: String(cita._id) } }));
+  const leer = () => Appointment.findById(cita._id).lean();
+  const ficha = () => ClinicalRecord.findOne({ patient: patient._id }).lean();
+  const ponerSuero = async (user) => {
+    const ref = String((await leer()).turns.find((t) => t.serumFollowUp).serumFollowUp);
+    const fu = (await ficha()).followUps.find((f) => String(f._id) === ref);
+    return ok(await H.runController(clinical.administerSerum, H.mockReq(clinicId, user._id, { baseVolumeMl: 100 },
+      { role: 'enfermero', params: { patientId: String(patient._id), followUpId: ref, itemId: String(fu.recetaItems[0]._id) } })));
+  };
+  const parteDe = async (user) => (await ficha()).followUps.find((f) => f.kind === 'enfermeria' && String(f.createdBy) === String(user._id));
+  return { clinicId, userId, patient, cita, enrique, emmily, serum, asignar, como, leer, ficha, ponerSuero, parteDe };
+}
+
+test('quien hizo la hidroterapia cierra su parte sin registrar el suero, y le queda a su compañera', async () => {
+  const s = await compartida();
+  ok(await s.como(appt.nurseClaim, s.enrique));
+  ok(await s.como(appt.marcarHidroterapia, s.enrique, { realizada: true }));
+  ok(await s.como(appt.nurseComplete, s.enrique));
+
+  let a = await s.leer();
+  assert.equal(a.status, 'asistida'); assert.equal(String(a.currentTurnUser), String(s.emmily._id));
+  const suero = (await s.ficha()).followUps.find((f) => String(f._id) === String(a.turns[1].serumFollowUp));
+  assert.equal(suero.recetaItems[0].administrations.length, 0, 'nadie figura poniendo el suero');
+  const suyo = await s.parteDe(s.enrique);
+  assert.equal(suyo.aplicaciones.length, 0); assert.equal(suyo.observaciones, 'Hidroterapia: realizada.');
+
+  // Ella es la última del paso: a ella sí se le exige.
+  ok(await s.como(appt.nurseClaim, s.emmily));
+  const r = await s.como(appt.nurseComplete, s.emmily, { dejarSueroPendiente: true });
+  assert.equal(r.statusCode, 409); assert.equal(r.payload.code, 'NURSING_SERUM_ACTION_REQUIRED');
+  await s.ponerSuero(s.emmily);
+  ok(await s.como(appt.nurseComplete, s.emmily));
+  a = await s.leer(); assert.equal(a.status, 'completada');
+  const deElla = await s.parteDe(s.emmily);
+  assert.equal(deElla.aplicaciones[0].byName, 'Emmily');
+  assert.match(deElla.observaciones, /Hidroterapia: realizada por Enrique\.$/);
+});
+
+test('sin hidroterapia marcada se pregunta antes de dejarle el suero al compañero; para todos no se puede', async () => {
+  const s = await compartida();
+  ok(await s.como(appt.nurseClaim, s.enrique));
+  const r = await s.como(appt.nurseComplete, s.enrique);
+  assert.equal(r.statusCode, 409); assert.equal(r.payload.code, 'NURSING_SERUM_LEFT_TO_PARTNER');
+  assert.match(r.payload.message, /Emmily/);
+  assert.ok((await s.leer()).turns.every((t) => t.status === 'pendiente'));
+  const todos = await s.como(appt.nurseComplete, s.enrique, { terminarParaTodos: true, dejarSueroPendiente: true });
+  assert.equal(todos.payload.code, 'NURSING_SERUM_ACTION_REQUIRED');
+  ok(await s.como(appt.nurseComplete, s.enrique, { dejarSueroPendiente: true }));
+  assert.equal((await s.parteDe(s.enrique)).observaciones, 'Servicio aplicado por enfermería.', 'aún la puede hacer su compañera');
+});
+
+test('reasignar después no vuelve a pedir la hidroterapia que ya hizo el compañero', async () => {
+  const s = await compartida();
+  ok(await s.como(appt.nurseClaim, s.enrique));
+  ok(await s.como(appt.marcarHidroterapia, s.enrique, { realizada: true }));
+  ok(await s.como(appt.nurseComplete, s.enrique));
+  const antes = (await s.leer()).turns[1];
+  await s.asignar([{ kind: 'enfermeria', users: [s.emmily._id], hidroterapia: true, serumFollowUpId: String(antes.serumFollowUp), nurseInstructions: 'despacio' }]);
+  const suyo = (await s.leer()).turns.find((t) => String(t.user) === String(s.emmily._id));
+  assert.equal(suyo.hidroterapia.realizada, true); assert.equal(String(suyo.hidroterapia.realizadaBy), String(s.enrique._id));
+});
+
+test('en pasos separados, el suero de serie no se le pide a quien solo hace la hidroterapia', async () => {
+  const s = await compartida({ pasos: ({ enrique, emmily }) => [
+    { kind: 'enfermeria', user: enrique._id, hidroterapia: true }, { kind: 'enfermeria', user: emmily._id }] });
+  const rec = await ClinicalRecord.findOne({ patient: s.patient._id });
+  rec.followUps.push({ createdBy: s.userId, descripcion: 'Suero de serie', recetaItems: [{ name: 'DETOX', isSerum: true, quantity: 1 }] });
+  await rec.save();
+  await Appointment.updateOne({ _id: s.cita._id }, { $set: { autoSerumFollowUp: rec.followUps.at(-1)._id, serumStatus: null } });
+  ok(await s.como(appt.nurseClaim, s.enrique));
+  ok(await s.como(appt.nurseComplete, s.enrique));
+  ok(await s.como(appt.nurseClaim, s.emmily));
+  assert.equal((await s.como(appt.nurseComplete, s.emmily)).payload.code, 'NURSING_SERUM_ACTION_REQUIRED');
+});

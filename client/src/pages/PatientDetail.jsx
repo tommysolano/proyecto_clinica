@@ -7,7 +7,8 @@ import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
 import { useSocket, useSocketEvent } from '../context/SocketContext';
 import { fmtDate, fmtDateTime, nowEcHHMM, todayEc } from '../utils/date';
-import { turnoVigente } from '../utils/appointmentTurns';
+import { hidroDelPaso, turnoVigente } from '../utils/appointmentTurns';
+import { terminarParteDeEnfermeria } from '../utils/terminarEnfermeria';
 import TagEditor from '../components/TagEditor';
 import NumericInput from '../components/NumericInput';
 import CareApplicationHistory from '../components/CareApplicationHistory';
@@ -477,10 +478,13 @@ export default function PatientDetail() {
         .find((t) => t.status === 'pendiente' && t.kind === 'enfermeria')
     : null;
   const hidroterapiaDelPaso = enfermeriaLibre || enfermeriaMia
-    ? (miTurnoVigente?.hidroterapia?.solicitada
-        ? miTurnoVigente.hidroterapia
-        : (pasoEnfermeriaVigente?.hidroterapia || null))
+    ? (hidroDelPaso(aptData, miTurnoVigente) || pasoEnfermeriaVigente?.hidroterapia || null)
     : null;
+  // Si la hizo un compañero del paso, se dice quién y no se ofrece marcarla otra vez.
+  const hidroLaHiceYo = idDe(hidroterapiaDelPaso?.realizadaBy) === miId;
+  const quienHizoLaHidro = hidroterapiaDelPaso?.realizadaBy?.name
+    || (aptData?.turns || []).find((t) => t.user?.name && idDe(t.user) === idDe(hidroterapiaDelPaso?.realizadaBy))?.user?.name
+    || 'otro enfermero';
   // Cualquier enfermero de la cita la puede marcar (oct-2026, ver
   // `marcarHidroterapia` en el servidor): ya no hace falta tomar el paso antes.
   const puedoMarcarHidroterapia = !!hidroterapiaDelPaso?.solicitada;
@@ -534,13 +538,11 @@ export default function PatientDetail() {
     if (todos && !window.confirm('¿Terminar este bloque compartido? Se cierran las partes de sus enfermeros. Los siguientes bloques siguen pendientes.')) return;
     setCerrandoTurno(true);
     try {
-      const { data } = await api.post(
-        `/appointments/${appointmentId}/nurse-complete`,
-        // TERMINAR LA ATENCIÓN (sep-2026): cierra también los pendientes de
-        // enfermería de la cita — el paso es compartido y la cita no puede
-        // quedarse 'asistida' esperando a quien no puede darle a terminar.
-        todos ? { terminarParaTodos: true } : {}
-      );
+      // TERMINAR LA ATENCIÓN (sep-2026): con `todos` cierra también los pendientes
+      // de enfermería de la cita — el paso es compartido y la cita no puede
+      // quedarse 'asistida' esperando a quien no puede darle a terminar.
+      const data = await terminarParteDeEnfermeria(appointmentId, { todos });
+      if (!data) return;
       // Se dice la verdad sobre lo que pasó: si detrás queda otro profesional, la
       // cita NO está completada y decirlo evita que alguien la dé por cerrada.
       const quedaAlguien = data?.status !== 'completada';
@@ -558,10 +560,12 @@ export default function PatientDetail() {
    * cita, así que se ofrece cerrar la atención entera — no puede ser
    * obligatorio que la compañera pulse «Terminar».
    */
-  const hayOtrosPendientesEnf = enTramite
-    && (aptData?.turns || []).some(
-      (t) => t.kind === 'enfermeria' && t.status === 'pendiente' && t.order === turnoVigente(aptData)?.order && idDe(t.user) !== miId
-    );
+  const companerosDelPaso = enTramite
+    ? (aptData?.turns || [])
+        .filter((t) => t.kind === 'enfermeria' && t.status === 'pendiente' && t.order === turnoVigente(aptData)?.order && idDe(t.user) !== miId)
+        .map((t) => t.user?.name || 'otro enfermero')
+    : [];
+  const hayOtrosPendientesEnf = companerosDelPaso.length > 0;
 
   const timerStyle = timerSeconds === null ? null
     : timerSeconds >= 19 * 60 ? 'bg-red-50 border-red-300 text-red-600'
@@ -664,18 +668,20 @@ export default function PatientDetail() {
                   </span>
                   {hidroterapiaDelPaso.realizada ? (
                     <span className="text-[11px] text-cyan-800">
-                      La marcaste como realizada
+                      {hidroLaHiceYo ? 'La marcaste como realizada' : `Ya la realizó ${quienHizoLaHidro}`}
                       {hidroterapiaDelPaso.realizadaAt
                         ? ` · ${new Date(hidroterapiaDelPaso.realizadaAt).toLocaleString('es-EC', { dateStyle: 'short', timeStyle: 'short' })}`
                         : ''}
-                      <button
-                        type="button"
-                        onClick={() => marcarHidroterapia(false)}
-                        disabled={marcandoHidro}
-                        className="ml-1.5 underline text-cyan-700 hover:text-cyan-900 bg-transparent border-none cursor-pointer p-0"
-                      >
-                        Desmarcar
-                      </button>
+                      {hidroLaHiceYo && (
+                        <button
+                          type="button"
+                          onClick={() => marcarHidroterapia(false)}
+                          disabled={marcandoHidro}
+                          className="ml-1.5 underline text-cyan-700 hover:text-cyan-900 bg-transparent border-none cursor-pointer p-0"
+                        >
+                          Desmarcar
+                        </button>
+                      )}
                     </span>
                   ) : !puedoMarcarHidroterapia ? (
                     // Paso libre: hasta que no la tome, el turno no es suyo y
@@ -695,7 +701,9 @@ export default function PatientDetail() {
               )}
             </span>
             <span className="text-xs text-sky-800">
-              Antes de terminar, registra «Administrar» o «No se pudo aplicar» en cada suero de este bloque.
+              {companerosDelPaso.length
+                ? `Registra solo lo que hagas tú. Si el suero lo pone ${companerosDelPaso.join(' o ')}, no lo registres: termina tu parte y le queda pendiente.`
+                : 'Antes de terminar, registra «Administrar» o «No se pudo aplicar» en cada suero de este bloque.'}
             </span>
             {enfermeriaLibre || !reclameMiTurno ? (
               <button
@@ -4476,6 +4484,10 @@ function SeguimientosTab({ patientId, appointmentId, comoTerapeuta = false, cita
                         tarjeta y otro día, así que quien leía el parte no sabía
                         ni qué suero ni qué ampollas se pusieron. */}
                     <AplicacionesEnfermeria lista={fu.aplicaciones} />
+                    {/* Un parte sin sueros (solo la hidroterapia) tiene que decir qué se hizo. */}
+                    {soloReceta && fu.kind === 'enfermeria' && !(fu.aplicaciones || []).length && fu.observaciones && (
+                      <div className="mt-1 text-xs text-slate-600">{fu.observaciones}</div>
+                    )}
                     {!soloReceta && (<>
                     {fu.enfermedadActual && (
                       <div className="mt-1 text-xs text-slate-600 whitespace-pre-wrap">
@@ -4667,7 +4679,8 @@ function SeguimientosTab({ patientId, appointmentId, comoTerapeuta = false, cita
                         se muestra: SOLO los sueros, no la receta entera. */}
                     {soloReceta
                       && !((fu.recetaItems || []).some((it) => !it.isService && it.isSerum))
-                      && !(fu.aplicaciones || []).length && (
+                      && !(fu.aplicaciones || []).length
+                      && !(fu.kind === 'enfermeria' && fu.observaciones) && (
                       <div className="mt-1 text-[11px] text-slate-400 italic">
                         Esta consulta no dejó suero por aplicar.
                       </div>
@@ -5547,12 +5560,18 @@ const MOTIVOS_NO_APLICADO = [
 ];
 
 function SueroLinea({ item, patientId, followUpId, appointmentId, puedeAdministrar, onCambio }) {
-  const { hasRole } = useAuth();
+  const { hasRole, user } = useAuth();
   const applicationPath = `/clinical-records/${patientId}/follow-ups/${followUpId}/receta/${item._id}`;
   const [confirmar, setConfirmar] = useState(false);
   const [operationId, setOperationId] = useState('');
   const [nota, setNota] = useState('');
   const [busy, setBusy] = useState(false);
+  /**
+   * CORREGIR LO REGISTRADO (16-12-2026). Es el mismo formulario de «Administrar», ya
+   * lleno con lo que se anotó: `corrigiendo` guarda esa dosis y cómo estaba al abrirla.
+   */
+  const [corrigiendo, setCorrigiendo] = useState(null);
+  const [motivo, setMotivo] = useState('');
 
   const recetados = Math.max(0, Number(item.quantity) || 0);
   const puestos = (item.administrations || []).length;
@@ -5604,13 +5623,41 @@ function SueroLinea({ item, patientId, followUpId, appointmentId, puedeAdministr
   const [motivoNo, setMotivoNo] = useState('');
   const [notaNo, setNotaNo] = useState('');
 
-  const abrirConfirmacion = () => {
+  // Lo que se guardaría ahora mismo. Sirve también para saber si la corrección cambia algo.
+  const firmaDe = (d, vol, m, n) => JSON.stringify([m, m === 'directa' ? '' : String(vol ?? ''), n.trim(),
+    d.map((c) => [c.quantityApplied, c.quantityApplied < c.quantityPrescribed ? c.omitReason.trim() : '',
+      m === 'directa' || c.via === 'directa', c.substituteProduct || ''])]);
+
+  // Sin `registrada` es una dosis nueva; con ella, se corrige lo que ya se anotó.
+  const abrirConfirmacion = (registrada = null) => {
     setOperationId(crypto.randomUUID());
     // Se rearma cada vez: la dosis de ayer no puede venir marcada a medias.
-    setDosis(dosisInicial());
-    setVolumen(item.serumBase?.volumeMl ?? '');
-    setModo('suero');
-    setNota('');
+    let lista = dosisInicial();
+    let vol = item.serumBase?.volumeMl ?? '';
+    let m = 'suero';
+    let n = '';
+    if (registrada) {
+      vol = registrada.baseVolumeMl ?? '';
+      m = registrada.via === 'directa' ? 'directa' : 'suero';
+      n = registrada.note || '';
+      lista = lista.map((c, i) => {
+        const p = registrada.components?.[i];
+        if (!p || p.code !== c.code || p.name !== c.name) return c;
+        return {
+          ...c,
+          quantityApplied: Math.min(c.quantityPrescribed, Number(p.quantityApplied) || 0),
+          omitReason: p.omitReason || '',
+          via: p.via === 'directa' ? 'directa' : 'suero',
+          ...(p.substitute?.product ? { substituteProduct: String(p.substitute.product), substituteName: p.substitute.name } : {}),
+        };
+      });
+    }
+    setDosis(lista);
+    setVolumen(vol);
+    setModo(m);
+    setNota(n);
+    setMotivo('');
+    setCorrigiendo(registrada ? { dosis: registrada, firma: firmaDe(lista, vol, m, n) } : null);
     setCambiando(null);
     setReemplazos([]);
     setConfirmar(true);
@@ -5666,16 +5713,21 @@ function SueroLinea({ item, patientId, followUpId, appointmentId, puedeAdministr
 
   const omitidas = dosis.filter((c) => c.quantityApplied < c.quantityPrescribed);
 
+  const sinCambios = !!corrigiendo && corrigiendo.firma === firmaDe(dosis, volumen, modo, nota);
+
   const registrar = async () => {
-    if (busy) return;
+    if (busy || sinCambios) return;
     setBusy(true);
     try {
-      const { data } = await api.post(
-        `/clinical-records/${patientId}/follow-ups/${followUpId}/receta/${item._id}/administer`,
+      const { data } = await api[corrigiendo ? 'put' : 'post'](
+        corrigiendo
+          ? `${applicationPath}/applications/${corrigiendo.dosis.careApplication}`
+          : `${applicationPath}/administer`,
         {
           appointment: appointmentId || undefined,
           operationId,
           note: nota.trim(),
+          ...(corrigiendo ? { reason: motivo.trim() } : {}),
           // Inyectado directamente no lleva bolsa: el servidor deja el cloruro vacío.
           ...(modo === 'directa' ? { via: 'directa' } : { baseVolumeMl: volumen ? Number(volumen) : null }),
           // Solo se manda si el suero TIENE composición: sin ella el servidor
@@ -5686,7 +5738,8 @@ function SueroLinea({ item, patientId, followUpId, appointmentId, puedeAdministr
       onCambio(data);
       for (const warning of data.application?.warnings || []) toast(warning, { icon: '⚠️', duration: 8000 });
       const que = modo === 'directa' ? 'Aplicación directa registrada' : 'Suero administrado';
-      toast.success(
+      if (corrigiendo) toast.success('Registro corregido');
+      else toast.success(
         faltan - 1 > 0
           ? `${que}. Faltan ${faltan - 1}.`
           : `${que}. Ya no queda ninguno.`
@@ -5694,27 +5747,14 @@ function SueroLinea({ item, patientId, followUpId, appointmentId, puedeAdministr
       setConfirmar(false);
       setNota('');
     } catch (err) {
-      toast.error(err.response?.data?.message || 'No se pudo registrar');
+      toast.error(err.response?.data?.message || (corrigiendo ? 'No se pudo corregir' : 'No se pudo registrar'));
     } finally {
       setBusy(false);
     }
   };
 
+  // Solo las aplicaciones anteriores al control de inventario; las demás se corrigen.
   const deshacer = async () => {
-    const lastApplication = item.administrations?.at(-1)?.careApplication;
-    if (lastApplication) {
-      const reason = window.prompt('¿Por qué deseas deshacer esta aplicación?');
-      if (!reason?.trim()) return;
-      try {
-        await api.post(`${applicationPath}/applications/${lastApplication}/correct`, { reason: reason.trim() });
-        const { data } = await api.get(`/clinical-records/${patientId}`);
-        onCambio(data);
-        toast.success('Aplicación deshecha. Los materiales utilizados quedan registrados.');
-      } catch (err) {
-        toast.error(err.response?.data?.message || 'No se pudo deshacer');
-      }
-      return;
-    }
     if (!window.confirm('¿Deshacer la última aplicación registrada?')) return;
     try {
       const { data } = await api.delete(
@@ -5728,6 +5768,10 @@ function SueroLinea({ item, patientId, followUpId, appointmentId, puedeAdministr
   };
 
   const ultima = (item.administrations || [])[puestos - 1];
+  // La corrige quien la registró, o administración (el servidor lo vuelve a comprobar).
+  const puedeCorregir = puedeAdministrar && !!ultima?.careApplication
+    && (hasRole('admin') || String(ultima.by?._id || ultima.by) === String(user?.id || user?._id));
+  const correccion = (ultima?.corrections || []).at(-1);
 
   return (
     <div className="my-1 rounded-lg border border-sky-200 bg-sky-50/70 px-2.5 py-2">
@@ -5771,7 +5815,7 @@ function SueroLinea({ item, patientId, followUpId, appointmentId, puedeAdministr
         {puedeAdministrar && !completo && (
           <button
             type="button"
-            onClick={abrirConfirmacion}
+            onClick={() => abrirConfirmacion()}
             className="text-xs font-medium px-2.5 py-1 rounded-lg bg-sky-600 text-white border-none cursor-pointer hover:bg-sky-700"
           >
             Administrar
@@ -5797,6 +5841,16 @@ function SueroLinea({ item, patientId, followUpId, appointmentId, puedeAdministr
             Deshacer la última
           </button>
         )}
+        {puedeCorregir && (
+          <button
+            type="button"
+            onClick={() => abrirConfirmacion(ultima)}
+            className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-lg bg-white text-sky-700 border border-sky-300 cursor-pointer hover:bg-sky-50"
+          >
+            <HiOutlinePencilSquare className="w-3.5 h-3.5" />
+            {puestos > 1 ? 'Corregir la última' : 'Corregir'}
+          </button>
+        )}
       </div>
 
       {ultima && (
@@ -5804,6 +5858,10 @@ function SueroLinea({ item, patientId, followUpId, appointmentId, puedeAdministr
           <p className="m-0">
             Última: {fmtDateTime(ultima.at)}
             {ultima.byName ? ` · ${ultima.byName}` : ''}
+            {/* El cloruro que entró de verdad: sin verlo aquí, nadie notaba que se quedó sin anotar. */}
+            {ultima.via !== 'directa' && (ultima.baseVolumeMl
+              ? <b className="text-slate-700"> · {item.serumBase?.name || SUERO_CLORURO_NOMBRE} {ultima.baseVolumeMl} ml</b>
+              : <b className="text-amber-700"> · {(item.serumBase?.name || SUERO_CLORURO_NOMBRE).toLowerCase()} sin anotar</b>)}
             {ultima.via === 'directa' && <b className="text-violet-700"> · inyectada directamente, sin suero</b>}
             {ultima.via === 'mixta' && <b className="text-violet-700"> · parte inyectada directamente</b>}
             {ultima.note ? ` · ${ultima.note}` : ''}
@@ -5836,6 +5894,13 @@ function SueroLinea({ item, patientId, followUpId, appointmentId, puedeAdministr
                 .filter((c) => c.quantityApplied < c.quantityPrescribed)
                 .map((c) => `${c.name}${c.omitReason ? ` (${c.omitReason})` : ''}`)
                 .join(' · ')}
+            </p>
+          )}
+          {correccion && (
+            <p className="m-0 mt-0.5">
+              Corregida: {fmtDateTime(correccion.at)}
+              {correccion.byName ? ` · ${correccion.byName}` : ''}
+              {correccion.reason ? ` · ${correccion.reason}` : ''}. Antes decía: {correccion.before}
             </p>
           )}
         </div>
@@ -5940,17 +6005,31 @@ function SueroLinea({ item, patientId, followUpId, appointmentId, puedeAdministr
 
       <Modal
         isOpen={confirmar}
-        onClose={() => setConfirmar(false)}
-        title="Administrar suero"
+        onClose={() => !busy && setConfirmar(false)}
+        title={corrigiendo ? 'Corregir lo registrado' : 'Administrar suero'}
         size="md"
       >
         <div className="space-y-3">
-          <p className="text-sm text-slate-700 m-0">
-            ¿Confirmas que se le administró <b>{item.name}</b> al paciente?
-          </p>
-          <p className="text-xs text-slate-500 m-0">
-            Van {puestos} de {recetados}. Con este quedarían {Math.max(0, faltan - 1)} por poner.
-          </p>
+          {corrigiendo ? (
+            <>
+              <p className="text-sm text-slate-700 m-0">
+                Deja escrito lo que de verdad se le puso de <b>{item.name}</b>.
+              </p>
+              <p className="text-xs text-slate-500 m-0">
+                Es la misma aplicación del {fmtDateTime(corrigiendo.dosis.at)}: no cuenta como otra dosis y el
+                inventario se ajusta solo.
+              </p>
+            </>
+          ) : (
+            <>
+              <p className="text-sm text-slate-700 m-0">
+                ¿Confirmas que se le administró <b>{item.name}</b> al paciente?
+              </p>
+              <p className="text-xs text-slate-500 m-0">
+                Van {puestos} de {recetados}. Con este quedarían {Math.max(0, faltan - 1)} por poner.
+              </p>
+            </>
+          )}
 
           {/* CÓMO SE APLICÓ. Hay pacientes a los que las ampollas no se les
               ponen en suero sino inyectadas directamente: entonces no hay bolsa
@@ -6019,6 +6098,10 @@ function SueroLinea({ item, patientId, followUpId, appointmentId, puedeAdministr
             </span>
             {item.serumBase?.volumeMl && Number(volumen) !== item.serumBase.volumeMl && (
               <span className="text-amber-700">Se recetó {item.serumBase.volumeMl} ml</span>
+            )}
+            {/* Avisa, no bloquea: la mitad de los sueros se guardaban sin el cloruro por no verlo. */}
+            {!volumen && !item.serumBase?.volumeMl && (
+              <span className="text-amber-700 font-medium">Escoge cuánto cloruro se puso</span>
             )}
           </label>
           )}
@@ -6184,6 +6267,18 @@ function SueroLinea({ item, patientId, followUpId, appointmentId, puedeAdministr
               className="block w-full mt-1 border border-slate-200 rounded-xl px-3 py-2 text-sm"
             />
           </label>
+          {corrigiendo && (
+            <label className="block text-sm">
+              ¿Qué se corrige? <span className="text-slate-400 font-normal">(opcional)</span>
+              <input
+                type="text"
+                value={motivo}
+                onChange={(e) => setMotivo(e.target.value)}
+                placeholder="Me equivoqué en el cloruro…"
+                className="block w-full mt-1 border border-slate-200 rounded-xl px-3 py-2 text-sm"
+              />
+            </label>
+          )}
           <div className="flex justify-end gap-2">
             <button
               type="button"
@@ -6195,10 +6290,12 @@ function SueroLinea({ item, patientId, followUpId, appointmentId, puedeAdministr
             <button
               type="button"
               onClick={registrar}
-              disabled={busy}
+              disabled={busy || sinCambios}
               className="px-4 py-2 rounded-lg bg-sky-600 text-white text-sm font-medium border-none cursor-pointer disabled:opacity-50"
             >
-              {busy ? 'Registrando…' : 'Sí, se administró'}
+              {corrigiendo
+                ? (busy ? 'Guardando…' : 'Guardar corrección')
+                : (busy ? 'Registrando…' : 'Sí, se administró')}
             </button>
           </div>
         </div>

@@ -9,7 +9,8 @@ import { downloadFile } from '../utils/download';
 import ProductAutocomplete from '../components/ProductAutocomplete';
 import ServiceItemPicker from '../components/ServiceItemPicker';
 import DerivacionesPendientes from '../components/DerivacionesPendientes';
-import { inicioDeMiTurno, turnoVigente } from '../utils/appointmentTurns';
+import { hidroDelPaso, inicioDeMiTurno, turnoVigente } from '../utils/appointmentTurns';
+import { terminarParteDeEnfermeria } from '../utils/terminarEnfermeria';
 import { todosSinCobro, tipoSinCobro, ETIQUETA_SIN_COBRO } from '../utils/serviciosSinCobro';
 import SameSlotPanel from '../components/SameSlotPanel';
 import AssignAttentionModal from '../components/AssignAttentionModal';
@@ -552,7 +553,8 @@ function ColaProfesionales({ apt }) {
         {/* HIDROTERAPIA (oct-2026): el check de mostrador. Antes se escribía
             en «Qué hace» y salía aquí; con el check dejó de verse en la
             agenda y la enfermera no se enteraba de que tocaba. */}
-        {esEnf && t.hidroterapia?.solicitada && (
+        {/* Si ya la hizo un compañero del paso, sale solo en el nombre de quien la hizo. */}
+        {esEnf && t.hidroterapia?.solicitada && (t.hidroterapia.realizada || !hidroDelPaso(apt, t)?.realizada) && (
           <span className="text-cyan-700 font-semibold">
             {' · 💦 Hidroterapia'}
             {t.hidroterapia.realizada ? ' ✓' : ''}
@@ -2175,13 +2177,10 @@ export default function Appointments() {
   const nurseFinish = async (apt, { todos = false } = {}) => {
     setNurseWorking(true);
     try {
-      await api.post(
-        `/appointments/${apt._id}/nurse-complete`,
-        // TERMINAR LA ATENCIÓN (sep-2026): cierra también los pendientes de
-        // enfermería de la cita, para que no quede 'asistida' esperando a
-        // alguien que no puede darle a terminar.
-        todos ? { terminarParaTodos: true } : {}
-      );
+      // TERMINAR LA ATENCIÓN (sep-2026): con `todos` cierra también los pendientes
+      // de enfermería de la cita, para que no quede 'asistida' esperando a
+      // alguien que no puede darle a terminar.
+      if (!await terminarParteDeEnfermeria(apt._id, { todos })) return;
       toast.success(todos ? 'Atención finalizada' : 'Atención registrada');
       // Que la fila cambie de bandeja AL MOMENTO, sin esperar al socket: en iOS
       // el evento a veces llega tarde y la cita parecía seguir pendiente.

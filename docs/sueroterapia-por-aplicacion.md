@@ -33,7 +33,8 @@ La migración es idempotente y afecta únicamente al servicio activo `STSU01` (S
 - Las sesiones de una cita pendiente de aplicación siguen apartadas aunque la cita figure asistida o completada. Cancelar sin aplicación las libera.
 - Para una atención anterior que no tenga bodega, caja debe volver a asignarla desde su punto antes de confirmar una aplicación nueva.
 - Las compras anteriores conservan su política. La vinculación con su venta y sus movimientos se resuelve automáticamente. Las configuraciones incompletas o ambiguas se corrigen desde caja o administración; no abren nuevos selectores para enfermería.
-- Corregir una aplicación conserva la trazabilidad; los materiales consumidos quedan como merma salvo devolución física confirmada por administración.
+- **Corregir lo registrado** (botón «Corregir» en el suero): para cuando el suero se puso pero se anotó mal (cloruro, ampolla, vía o nota). Lo usa quien lo registró o administración, incluso con el turno ya cerrado. En una sola transacción se anula el registro equivocado y entra el correcto: no cuenta como otra dosis, el inventario queda con lo que de verdad se usó y se conservan quién lo puso y la hora. Queda escrito quién corrigió, cuándo y qué decía antes, y se actualiza el parte de enfermería.
+- **Anular una aplicación** (administración, en «Ver trazabilidad»): para cuando el suero no se puso. Los materiales consumidos quedan como merma salvo devolución física confirmada.
 
 ## Comprobación después de activar
 

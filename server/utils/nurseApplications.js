@@ -15,6 +15,58 @@
  * alguien corrija la receta.
  */
 
+/** Una dosis de la receta, tal como se copia al parte de enfermería. */
+function copiaDeLaDosis(item, adm) {
+  return {
+    itemName: item.name || '',
+    baseVolumeMl: adm.baseVolumeMl ?? null,
+    baseName: item.serumBase?.name || '',
+    components: (adm.components || []).map((c) => ({
+      code: c.code || '',
+      name: c.name || '',
+      grupo: c.grupo || '',
+      quantityPrescribed: Number(c.quantityPrescribed || 0),
+      quantityApplied: Number(c.quantityApplied || 0),
+      omitReason: c.omitReason || '',
+      via: c.via === 'directa' ? 'directa' : 'suero',
+      ...(c.substitute?.name ? { substitute: { product: c.substitute.product || null, code: c.substitute.code || '', name: c.substitute.name } } : {}),
+    })),
+    estado: 'aplicado',
+    via: adm.via || 'suero',
+    note: adm.note || '',
+    at: adm.at || null,
+    by: adm.by || null,
+    byName: adm.byName || '',
+  };
+}
+
+/**
+ * CORREGIDA UNA DOSIS, SE CORRIGE SU COPIA en el parte que ya se cerró.
+ *
+ * El parte se copia a propósito (dice lo que se hizo ese día), pero si lo que se
+ * anotó estaba mal, la copia está mal igual: la ficha diría «Cloruro 250 ml» en la
+ * receta y otra cosa en el parte. Se reconoce por suero + quién + a qué hora, que la
+ * corrección no toca. El texto «Se aplicó: …» se cambia solo si sigue tal cual lo
+ * escribió el sistema; lo redactado a mano no se toca.
+ */
+function corregirCopiaEnPartes(record, antes, ahora) {
+  const misma = (a) => fueAplicada(a) && a.itemName === antes.itemName
+    && String(a.by || '') === String(antes.by || '')
+    && new Date(a.at || 0).getTime() === new Date(antes.at || 0).getTime();
+  let cambiadas = 0;
+  for (const fu of record.followUps || []) {
+    const i = (fu.aplicaciones || []).findIndex(misma);
+    if (i < 0) continue;
+    const textoViejo = resumenAplicacion(fu.aplicaciones[i]);
+    fu.aplicaciones.set(i, ahora);
+    if (textoViejo && fu.observaciones?.includes(textoViejo)) {
+      fu.observaciones = fu.observaciones.replace(textoViejo, () => resumenAplicacion(ahora));
+    }
+    cambiadas += 1;
+  }
+  return cambiadas;
+}
+
 /**
  * Administraciones hechas por `userId` en este `record` desde `desde`.
  *
@@ -47,27 +99,7 @@ function aplicacionesDelTurno(record, userId, desde = null) {
         // Sin fecha de aplicación no se puede saber si es de este turno; se deja
         // fuera antes que atribuirle a alguien algo que puso la semana pasada.
         if (limite !== null && (cuando === null || cuando < limite)) continue;
-        salida.push({
-          itemName: item.name || '',
-          baseVolumeMl: adm.baseVolumeMl ?? null,
-          baseName: item.serumBase?.name || '',
-          components: (adm.components || []).map((c) => ({
-            code: c.code || '',
-            name: c.name || '',
-            grupo: c.grupo || '',
-            quantityPrescribed: Number(c.quantityPrescribed || 0),
-            quantityApplied: Number(c.quantityApplied || 0),
-            omitReason: c.omitReason || '',
-            via: c.via === 'directa' ? 'directa' : 'suero',
-            ...(c.substitute?.name ? { substitute: { product: c.substitute.product || null, code: c.substitute.code || '', name: c.substitute.name } } : {}),
-          })),
-          estado: 'aplicado',
-          via: adm.via || 'suero',
-          note: adm.note || '',
-          at: adm.at || null,
-          by: adm.by || null,
-          byName: adm.byName || '',
-        });
+        salida.push(copiaDeLaDosis(item, adm));
       }
       /**
        * Lo que NO se pudo poner también va al parte (oct-2026): «vino a su
@@ -154,4 +186,4 @@ function desdeElUltimoParteDe(record, userId) {
   return ultimo;
 }
 
-module.exports = { aplicacionesDelTurno, resumenAplicacion, fueAplicada, desdeElUltimoParteDe };
+module.exports = { copiaDeLaDosis, corregirCopiaEnPartes, aplicacionesDelTurno, resumenAplicacion, fueAplicada, desdeElUltimoParteDe };

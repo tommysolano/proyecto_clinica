@@ -4586,12 +4586,26 @@ exports.nurseComplete = async (req, res) => {
     if (!conTurnos && String(apt.attendedByNurse) !== String(req.user._id) && !isAdmin) {
       return res.status(403).json({ message: 'Solo el enfermero/a que reclamó la cita puede finalizarla.' });
     }
-    const pendingSerums = await require('../utils/nursingSerumCompletion').pendingNursingSerums(apt);
-    if (pendingSerums.length) {
+    const bloqueo = await require('../utils/nursingSerumCompletion').bloqueoPorSuero(apt, {
+      userId: req.user._id,
+      todos: !!req.body?.terminarParaTodos,
+      confirmado: req.body?.dejarSueroPendiente === true,
+    });
+    if (bloqueo && !bloqueo.confirmable) {
       return res.status(409).json({
         code: 'NURSING_SERUM_ACTION_REQUIRED',
         message: 'Antes de terminar, registra «Administrar» o «No se pudo aplicar» para cada suero de esta atención.',
-        pendingSerums,
+        pendingSerums: bloqueo.pendingSerums,
+      });
+    }
+    if (bloqueo) {
+      // Un paso compartido: el suero le queda a quien sigue. Se pregunta, no se impide.
+      const nombres = (await require('../models/User').find({ _id: { $in: bloqueo.companeros } }).select('name').lean())
+        .map((u) => u.name);
+      return res.status(409).json({
+        code: 'NURSING_SERUM_LEFT_TO_PARTNER',
+        message: `El suero todavía no está registrado. Si terminas tu parte, le queda pendiente a ${nombres.join(' y ') || 'tu compañero de atención'}.`,
+        pendingSerums: bloqueo.pendingSerums,
       });
     }
     /**
@@ -4763,9 +4777,16 @@ exports.nurseComplete = async (req, res) => {
        * deja dicho si se realizó — es el "tal y como el suero" que pidió la
        * clínica, y queda en la historia aunque nadie escriba nada.
        */
-      const hidro = miTurno?.hidroterapia?.solicitada
-        ? ` Hidroterapia: ${miTurno.hidroterapia.realizada ? 'realizada' : 'NO realizada'}.`
+      const hidroPaso = require('../utils/appointmentTurns').hidroDelPaso(apt, miTurno);
+      const hidroEsMia = hidroPaso?.realizada && String(hidroPaso.realizadaBy || '') === String(req.user._id);
+      const quienLaHizo = hidroPaso?.realizada && !hidroEsMia && hidroPaso.realizadaBy
+        ? (await require('../models/User').findById(hidroPaso.realizadaBy).select('name').lean())?.name
         : '';
+      // «NO realizada» lo dice quien cierra el paso: antes, todavía la puede hacer el compañero.
+      const sigueElPaso = (apt.turns || []).some((t) => t.kind === 'enfermeria' && t.status === 'pendiente' && t.order === miTurno?.order);
+      const hidro = hidroPaso?.realizada
+        ? ` Hidroterapia: realizada${quienLaHizo ? ` por ${quienLaHizo}` : ''}.`
+        : hidroPaso && !sigueElPaso ? ' Hidroterapia: NO realizada.' : '';
       const vs = req.body.vitalSigns || {};
       record.followUps.push({
         fecha: new Date(),
@@ -4777,7 +4798,7 @@ exports.nurseComplete = async (req, res) => {
           req.body.note
           || (`${detalle.length
             ? `Se aplicó: ${detalle.join(' · ')}.`
-            : noPuesto.length ? '' : 'Servicio aplicado por enfermería.'}${
+            : noPuesto.length || hidroEsMia ? '' : 'Servicio aplicado por enfermería.'}${
             noPuesto.length ? `${detalle.length ? ' ' : ''}${noPuesto.join(' · ')}.` : ''}${hidro}`).trim(),
         vitalSigns: {
           // La hora de la toma la sella el sistema, no se digita.

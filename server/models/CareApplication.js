@@ -28,6 +28,8 @@ const schema = new mongoose.Schema({
   pendingCharges: { type: [mongoose.Schema.Types.Mixed], default: [] },
   journalEntry: { type: mongoose.Schema.Types.ObjectId, ref: 'JournalEntry', default: null },
   correction: { type: mongoose.Schema.Types.Mixed, default: null },
+  // Registro corregido por enfermería: la aplicación anulada a la que esta reemplaza.
+  replaces: { type: mongoose.Schema.Types.ObjectId, ref: 'CareApplication', default: null },
   treatmentProgress: { type: mongoose.Schema.Types.Mixed, default: null },
 }, { timestamps: true });
 schema.index({ record: 1, item: 1, operationId: 1 }, { unique: true });

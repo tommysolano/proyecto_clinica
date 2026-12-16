@@ -127,7 +127,7 @@ async function confirmLegacy(req, dose, ctx, prepaid, service, session) {
   return app;
 }
 
-async function confirm(req, requestedDose, { automatic = false, session: existingSession = null } = {}) {
+async function confirm(req, requestedDose, { automatic = false, session: existingSession = null, previousPrepaid = null } = {}) {
   if (automatic && !req.body.operationId) req = { ...req, body: { ...req.body, operationId: require('crypto').randomUUID() } };
   if (!req.body.operationId || String(req.body.operationId).length > 100) fail('Falta el identificador de esta aplicación. Actualiza la pantalla.');
   if (['prepaid', 'applicationService', 'legacySale', 'appointment', 'warehouse'].some((key) => req.body[key] && !isValidObjectId(req.body[key]))) fail('Revisa el servicio, la sesión, la cita y la bodega seleccionados.');
@@ -140,7 +140,7 @@ async function confirm(req, requestedDose, { automatic = false, session: existin
     const existing = await CareApplication.findOne({ record: record._id, item: item._id, operationId: req.body.operationId }).session(session);
     if (existing) return existing;
     if (automatic) {
-      const resolved = await require('./automaticCareApplication')(req, ctx, dose, session);
+      const resolved = await require('./automaticCareApplication')(req, ctx, dose, session, { prepaid: previousPrepaid });
       if (!resolved) return null;
       req = { ...req, body: { ...req.body, ...resolved } };
     }
@@ -419,43 +419,105 @@ async function correct(req, appId) {
     const app = await CareApplication.findOne({ _id: appId, record: record._id, item: item._id, clinic: { $in: clinics } }).session(session);
     if (!app || app.status === 'voided') fail('Esta aplicación ya fue corregida.', 409);
     if (!req.user?.isSuperAdmin && !['admin', 'administrador'].includes(req.role) && id(app.by) !== id(req.user._id)) fail('Solo quien la registró o administración puede corregirla.', 403);
-    if (app.sale && !app.legacySale && !app.prepaid) fail('Revisa primero el documento de cobro asociado.', 409);
-    if (app.pendingCharges.some((p) => p.sale)) fail('Anula primero el cobro de los materiales adicionales antes de corregir esta aplicación.', 409);
     if (req.body.returnUnused && (app.policy?.mode === 'sale' || app.materials.some((m) => m.source === 'billed'))) fail('La devolución de materiales descontados en una venta anterior requiere un ajuste de inventario sobre ese documento; esta corrección no puede devolverlos.', 409);
-    for (const row of app.materials) {
-      for (const h of row.holdings || []) {
-        const holding = await require('../models/PatientItem').findById(h.holding).session(session);
-        if (!holding) fail('No se encontró el pendiente utilizado.', 409);
-        holding.remaining += h.quantity;
-        for (const use of holding.uses) if (id(use.application) === id(app)) use.voidedAt = new Date();
-        await holding.save({ session });
-      }
-      for (const part of req.body.returnUnused ? (row.inventoryParts?.length ? row.inventoryParts : row.movement ? [row] : []) : []) {
-        const Movement = require('../models/InventoryMovement'); const out = await Movement.findById(part.movement).session(session);
-        await require('../utils/kardex').reverseIssue({ consumption: out.layerConsumption.map((c) => ({ layerId: c.layer, qty: c.qty })) }, session);
-        await Movement.create([{ clinic: out.clinic, product: out.product, warehouse: out.warehouse, type: 'entrada',
-          quantity: out.quantity, totalCost: part.cost, unitCost: out.quantity ? part.cost / out.quantity : 0,
-          movementDate: new Date(), reason: `Devolución física confirmada: ${reason}`, sourceModel: 'CareApplication', sourceRef: app._id,
-          createdBy: req.user._id }], { session });
-      }
+    return voidApplication({ req, app, record, item, reason, returnStock: req.body.returnUnused === true,
+      movementReason: `Devolución física confirmada: ${reason}`, session });
+  });
+}
+
+/** Anula una aplicación dentro de la transacción de quien llama: sesión, pendientes, tratamiento y (si se pide) inventario. */
+async function voidApplication({ req, app, record, item, reason, returnStock, movementReason, session }) {
+  if (app.sale && !app.legacySale && !app.prepaid) fail('Revisa primero el documento de cobro asociado.', 409);
+  if (app.pendingCharges.some((p) => p.sale)) fail('Anula primero el cobro de los materiales adicionales antes de corregir esta aplicación.', 409);
+  for (const row of app.materials) {
+    for (const h of row.holdings || []) {
+      const holding = await require('../models/PatientItem').findById(h.holding).session(session);
+      if (!holding) fail('No se encontró el pendiente utilizado.', 409);
+      holding.remaining += h.quantity;
+      for (const use of holding.uses) if (id(use.application) === id(app)) use.voidedAt = new Date();
+      await holding.save({ session });
     }
-    if (req.body.returnUnused && app.journalEntry) {
-      const reversal = await reverseEntry({ clinicId: app.clinic, entryId: app.journalEntry,
-        userId: req.user._id, reason, date: new Date(), session });
-      await require('../models/InventoryMovement').updateMany({ sourceModel: 'CareApplication', sourceRef: app._id, type: 'entrada' },
-        { $set: { journalEntry: reversal._id } }, { session });
+    for (const part of returnStock ? (row.inventoryParts?.length ? row.inventoryParts : row.movement ? [row] : []) : []) {
+      const Movement = require('../models/InventoryMovement'); const out = await Movement.findById(part.movement).session(session);
+      await require('../utils/kardex').reverseIssue({ consumption: out.layerConsumption.map((c) => ({ layerId: c.layer, qty: c.qty })) }, session);
+      await Movement.create([{ clinic: out.clinic, product: out.product, warehouse: out.warehouse, type: 'entrada',
+        quantity: out.quantity, totalCost: part.cost, unitCost: out.quantity ? part.cost / out.quantity : 0,
+        movementDate: new Date(), reason: movementReason, sourceModel: 'CareApplication', sourceRef: app._id,
+        createdBy: req.user._id }], { session });
     }
-    if (app.prepaid) {
-      const p = await Prepaid.findById(app.prepaid).session(session);
-      for (const use of p.applicationUses) if (id(use.application) === id(app)) use.voidedAt = new Date();
-      p.markModified('applicationUses'); p.rev += 1; await p.save({ session });
-    }
-    item.administrations = item.administrations.filter((a) => id(a.careApplication) !== id(app));
-    await require('../utils/applicationTreatment').undo(app, session);
-    await record.save({ session });
-    app.status = 'voided'; app.correction = { reason, returnUnused: req.body.returnUnused === true, by: req.user._id,
-      byName: req.user.name || '', at: new Date() };
-    await app.save({ session }); return app;
+  }
+  if (returnStock && app.journalEntry) {
+    const reversal = await reverseEntry({ clinicId: app.clinic, entryId: app.journalEntry,
+      userId: req.user._id, reason, date: new Date(), session });
+    await require('../models/InventoryMovement').updateMany({ sourceModel: 'CareApplication', sourceRef: app._id, type: 'entrada' },
+      { $set: { journalEntry: reversal._id } }, { session });
+  }
+  if (app.prepaid) {
+    const p = await Prepaid.findById(app.prepaid).session(session);
+    for (const use of p.applicationUses) if (id(use.application) === id(app)) use.voidedAt = new Date();
+    p.markModified('applicationUses'); p.rev += 1; await p.save({ session });
+  }
+  item.administrations = item.administrations.filter((a) => id(a.careApplication) !== id(app));
+  await require('../utils/applicationTreatment').undo(app, session);
+  await record.save({ session });
+  app.status = 'voided'; app.correction = { reason, returnUnused: returnStock, by: req.user._id,
+    byName: req.user.name || '', at: new Date() };
+  await app.save({ session }); return app;
+}
+
+/**
+ * CORREGIR LO QUE SE REGISTRÓ (16-12-2026, pedido de enfermería).
+ *
+ * Se aplicó el suero, pero se anotó mal (el cloruro, una ampolla, la vía). No es
+ * deshacer y volver a registrar: en UNA transacción se anula el registro equivocado
+ * y entra el correcto, así la historia nunca se queda sin el suero y el inventario
+ * termina con lo que de verdad se usó. Por eso aquí el material SÍ vuelve sin que
+ * administración lo confirme: no es una devolución física, el mismo material sale
+ * otra vez en el registro nuevo.
+ *
+ * Se conserva quién la puso y a qué hora; la corrección queda aparte, con lo que
+ * decía antes. Si ya se cerró el turno, también se corrige el parte de enfermería.
+ */
+async function rectify(req, buildDose) {
+  const operationId = String(req.body.operationId || '');
+  if (!operationId || operationId.length > 100) fail('Falta el identificador de esta corrección. Actualiza la pantalla.');
+  const reason = String(req.body.reason || '').trim();
+  return runInTransaction(async (session) => {
+    const { clinics, record, item } = await context(req, session);
+    // Doble clic o reintento: la corrección ya entró.
+    const done = await CareApplication.findOne({ record: record._id, item: item._id, operationId }).session(session);
+    if (done) return done;
+    const previous = item.administrations[item.administrations.length - 1];
+    if (!previous?.careApplication) fail('No hay una aplicación que se pueda corregir.', 409);
+    if (id(previous.careApplication) !== id(req.params.applicationId)) fail('Esta aplicación ya cambió. Vuelve a mirarla antes de corregirla.', 409);
+    const app = await CareApplication.findOne({ _id: previous.careApplication, record: record._id, item: item._id,
+      clinic: { $in: clinics } }).session(session);
+    if (!app || app.status !== 'confirmed') fail('Esta aplicación ya fue corregida.', 409);
+    const admin = req.user?.isSuperAdmin || ['admin', 'administrador'].includes(req.role);
+    if (!admin && id(previous.by) !== id(req.user._id)) fail('Solo quien la registró o administración puede corregirla.', 403);
+    if (app.policy?.mode === 'sale') fail('Esta aplicación corresponde a una venta anterior. Pide a administración que la revise.', 409);
+
+    const partes = require('../utils/nurseApplications');
+    const before = partes.copiaDeLaDosis(item, previous);
+    const dose = { ...await buildDose(item), _id: previous._id, operationId, at: previous.at, by: previous.by, byName: previous.byName,
+      corrections: [...(previous.toObject().corrections || []), { at: new Date(), by: req.user._id, byName: req.user.name || '',
+        reason, before: `${partes.resumenAplicacion(before)}${before.via !== 'directa' && !before.baseVolumeMl ? ', sin cloruro anotado' : ''}` }] };
+    await voidApplication({ req, app, record, item, reason: reason || 'Corrección del registro de enfermería', returnStock: true,
+      movementReason: `Corrección del registro: ${app.serviceName}`, session });
+
+    const request = { ...req, body: { operationId, appointment: app.appointment ? id(app.appointment) : undefined, note: dose.note } };
+    const replacement = await confirm(request, dose, { automatic: true, session, previousPrepaid: app.prepaid });
+    if (!replacement) fail('El servicio de esta aplicación ya no está disponible. Pide a administración que la revise.', 409);
+    // Quien la puso sigue siendo quien la puso, aunque la corrija administración.
+    replacement.by = app.by; replacement.byName = app.byName; replacement.replaces = app._id;
+    await replacement.save({ session });
+    app.correction = { ...app.correction, replacedBy: replacement._id }; await app.save({ session });
+
+    const fresh = await ClinicalRecord.findById(record._id).session(session);
+    const freshItem = fresh.followUps.id(req.params.followUpId).recetaItems.id(item._id);
+    const saved = freshItem.administrations.find((a) => id(a.careApplication) === id(replacement));
+    if (partes.corregirCopiaEnPartes(fresh, before, partes.copiaDeLaDosis(freshItem, saved))) await fresh.save({ session });
+    return replacement;
   });
 }
 
@@ -467,4 +529,4 @@ async function history(req) {
       inventoryParts: (material.inventoryParts || []).map(({ cost: partCost, ...part }) => part) })) }));
 }
 
-module.exports = { options, confirm, correct, context, history };
+module.exports = { options, confirm, correct, rectify, context, history };

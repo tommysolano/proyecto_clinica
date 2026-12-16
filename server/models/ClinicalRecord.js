@@ -207,6 +207,21 @@ const recetaItemSchema = new mongoose.Schema(
             _id: false,
           },
         ],
+        /**
+         * CORRECCIONES del registro (16-12-2026): enfermería se equivocó al
+         * anotarla (p. ej. el cloruro) y la arregló. `before` es lo que decía
+         * antes, en texto: una historia clínica se corrige, no se borra.
+         */
+        corrections: [
+          {
+            at: { type: Date, default: Date.now },
+            by: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+            byName: { type: String, trim: true, default: '' },
+            reason: { type: String, trim: true, default: '' },
+            before: { type: String, trim: true, default: '' },
+            _id: false,
+          },
+        ],
       },
     ],
 

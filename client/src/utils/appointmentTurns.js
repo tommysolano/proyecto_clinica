@@ -16,6 +16,18 @@ export function turnoVigente(apt) {
 }
 
 /**
+ * La hidroterapia del paso: es UNA aunque cada enfermero del paso la lleve en su turno.
+ * Si un compañero ya la hizo, está hecha para todos (igual que `hidroDelPaso` en el servidor).
+ */
+export function hidroDelPaso(apt, turno) {
+  if (!turno) return null;
+  const delPaso = (apt?.turns || [])
+    .filter((t) => t.kind === 'enfermeria' && t.order === turno.order && t.hidroterapia?.solicitada)
+    .map((t) => t.hidroterapia);
+  return delPaso.find((h) => h.realizada) || delPaso[0] || null;
+}
+
+/**
  * Cuándo empezó el turno en curso, en milisegundos, o null si aún no empezó.
  *
  * El cronómetro arranca de cero para cada profesional. Medir desde

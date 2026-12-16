@@ -39,6 +39,20 @@ function seguimientosDeSueroDelTurno(turno) {
   ].filter(Boolean);
 }
 
+/**
+ * LA HIDROTERAPIA DEL PASO (16-12-2026). Mostrador la marca una vez por paso, pero se guarda
+ * en el turno de cada enfermero del paso. Quien la hace la sella en el suyo, y a sus
+ * compañeros les seguía saliendo «sin realizar» —y así quedaba escrito en su parte—.
+ * Devuelve la realizada si alguien del paso ya la hizo; si no, la solicitada; o null.
+ */
+function hidroDelPaso(apt, turno) {
+  if (!turno) return null;
+  const delPaso = (apt.turns || [])
+    .filter((t) => t.kind === 'enfermeria' && t.order === turno.order && t.hidroterapia?.solicitada)
+    .map((t) => t.hidroterapia);
+  return delPaso.find((h) => h.realizada) || delPaso[0] || null;
+}
+
 /** ¿Ya terminaron todos los turnos? (una cita sin turnos NO cuenta como terminada) */
 function turnosTerminados(apt) {
   const turns = apt.turns || [];
@@ -169,9 +183,10 @@ function asignarTurnos(apt, { doctores = [], enfermeria = false, pasos = null, p
    */
   const hidroHecha = new Map();
   (apt.turns || []).forEach((t) => {
-    if (t.kind === 'enfermeria' && t.status === 'pendiente' && t.hidroterapia?.realizada) {
-      hidroHecha.set(String(t.user?._id || t.user || ''), t.hidroterapia);
-    }
+    if (t.kind !== 'enfermeria' || t.status !== 'pendiente') return;
+    // La hidroterapia es UNA por paso: si la hizo un compañero, también está hecha.
+    const hecha = hidroDelPaso(apt, t);
+    if (hecha?.realizada) hidroHecha.set(String(t.user?._id || t.user || ''), hecha);
   });
   let order = completados.length;
   const nuevos = [];
@@ -629,6 +644,7 @@ function filtroCitasConEnfermero(ids = []) {
 }
 
 module.exports = {
+  hidroDelPaso,
   turnosOrdenados,
   seguimientosDeSueroDelTurno,
   turnoVigente,

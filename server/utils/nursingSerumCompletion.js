@@ -9,10 +9,13 @@ async function pendingNursingSerums(appointment) {
   const block = (appointment.turns || []).filter((t) =>
     t.kind === 'enfermeria' && t.order === current?.order);
   const refs = new Set(block.flatMap(seguimientosDeSueroDelTurno).map(String));
-  const firstNursing = [...(appointment.turns || [])]
-    .filter((t) => t.kind === 'enfermeria').sort((a, b) => a.order - b.order)[0];
-  if (appointment.autoSerumFollowUp && (!firstNursing || firstNursing.order === current?.order)) {
-    refs.add(String(appointment.autoSerumFollowUp));
+  if (appointment.autoSerumFollowUp) {
+    const nursing = [...(appointment.turns || [])]
+      .filter((t) => t.kind === 'enfermeria').sort((a, b) => a.order - b.order);
+    // El suero de serie es del primer bloque que NO es el de la hidroterapia: con
+    // «primero la hidroterapia, después el suero», no se le pide a quien hace la hidroterapia.
+    const bloqueDelSuero = nursing.find((t) => !t.hidroterapia?.solicitada) || nursing.at(-1);
+    if (!bloqueDelSuero || bloqueDelSuero.order === current?.order) refs.add(String(appointment.autoSerumFollowUp));
   }
   const missing = block.some((t) => t.serum?.components?.length && !t.serumFollowUp)
     || block.some((t) => (t.extraSerums || []).some((s) => s.components?.length && !s.serumFollowUp));
@@ -43,4 +46,34 @@ async function pendingNursingSerums(appointment) {
   return pending;
 }
 
-module.exports = { pendingNursingSerums };
+const idDe = (v) => String(v?._id || v || '');
+
+/**
+ * ¿PUEDE ESTA PERSONA CERRAR SU PARTE CON SUEROS SIN REGISTRAR? (16-12-2026)
+ *
+ * En un paso compartido uno hace la hidroterapia y otro pone el suero. El bloqueo se lo
+ * pedía a los dos, y quien hacía la hidroterapia tenía que registrar un suero que no
+ * puso para poder salir: la historia decía que lo aplicó otra persona y a quien sí le
+ * tocaba le aparecía hecho. El suero se le exige al BLOQUE, no a cada uno:
+ *  · si en el bloque sigue alguien más, se puede cerrar y el suero le queda a esa persona.
+ *    Se pide confirmar, salvo a quien ya dejó constancia de su hidroterapia;
+ *  · quien cierra el bloque (el último, o «terminar la atención completa») sí lo resuelve.
+ *
+ * Devuelve null si puede cerrar, o { confirmable, pendingSerums, companeros }.
+ */
+async function bloqueoPorSuero(appointment, { userId, todos = false, confirmado = false } = {}) {
+  const pendingSerums = await pendingNursingSerums(appointment);
+  if (!pendingSerums.length) return null;
+  const current = turnoVigente(appointment);
+  const bloque = (appointment.turns || []).filter((t) => t.kind === 'enfermeria' && t.order === current?.order);
+  const pendientes = bloque.filter((t) => t.status === 'pendiente');
+  // El turno que se cierra: el propio o, si cierra administración, el vigente.
+  const mio = pendientes.find((t) => idDe(t.user) === idDe(userId)) || current;
+  const companeros = todos ? [] : pendientes.filter((t) => idDe(t) !== idDe(mio));
+  if (!companeros.length) return { confirmable: false, pendingSerums, companeros: [] };
+  const hizoLaHidro = bloque.some((t) => t.hidroterapia?.realizada && idDe(t.hidroterapia.realizadaBy) === idDe(userId));
+  if (confirmado || hizoLaHidro) return null;
+  return { confirmable: true, pendingSerums, companeros: companeros.map((t) => idDe(t.user)).filter(Boolean) };
+}
+
+module.exports = { pendingNursingSerums, bloqueoPorSuero };

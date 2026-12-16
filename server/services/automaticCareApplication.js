@@ -14,7 +14,7 @@ const references = (a) => [a.autoSerumFollowUp, ...(a.turns || []).flatMap((t) =
 
 // Resolver dentro de la misma transacción que confirma: enfermería solo comunica
 // la dosis real. Nunca se busca una sesión entre servicios ajenos a esta atención.
-module.exports = async function resolve(req, ctx, dose, session) {
+module.exports = async function resolve(req, ctx, dose, session, { prepaid: previousPrepaid = null } = {}) {
   const { record, followUp, clinics } = ctx;
   const scope = { patient: record.patient, clinic: { $in: clinics } };
   const associated = await Appointment.find({ ...scope,
@@ -56,7 +56,8 @@ module.exports = async function resolve(req, ctx, dose, session) {
   });
   const exempt = appointment && (appointment.isCortesia || appointment.isCanje
     || (appointment.noChargeServices || []).some((s) => agenda.some((a) => id(a.product) === id(service) && id(a) === id(s.serviceItem))));
-  const prepaid = exempt ? null : available.find((p) => p.uses.some((u) => id(u.appointment) === id(appointment))) || available[0];
+  const prepaid = exempt ? null : (previousPrepaid && available.find((p) => id(p) === id(previousPrepaid)))
+    || available.find((p) => p.uses.some((u) => id(u.appointment) === id(appointment))) || available[0];
   const policy = prepaid?.applicationPolicy?.mode === 'application' ? prepaid.applicationPolicy : snapshot(service);
   const body = { operationId: req.body.operationId, appointment: appointment?._id,
     applicationService: service._id, prepaid: prepaid?._id, materials: [], unlinkedComponents: [] };

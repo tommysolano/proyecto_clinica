@@ -12,6 +12,7 @@ const {
   downloadFollowUpAttachment,
   deleteFollowUpAttachment,
   administerSerum,
+  correctSerumAdministration,
   undoSerumAdministration,
   registerSerumNotApplied,
   undoSerumNotApplied,
@@ -131,6 +132,12 @@ router.post('/:patientId/follow-ups/:followUpId/receta/:itemId/applications/:app
     res.json({ application: app._id, status: app.status }); }
   catch (e) { res.status(e.status || 500).json({ message: e.status ? e.message : 'No se pudo corregir la aplicación.' }); }
 });
+// Enfermería corrige lo que anotó mal (cloruro, ampolla, vía) sin deshacer la aplicación.
+router.put(
+  '/:patientId/follow-ups/:followUpId/receta/:itemId/applications/:applicationId',
+  requireRole('admin', 'doctor', 'enfermero'),
+  correctSerumAdministration
+);
 router.delete(
   '/:patientId/follow-ups/:followUpId/receta/:itemId/administer',
   requireRole('admin', 'doctor', 'enfermero'),

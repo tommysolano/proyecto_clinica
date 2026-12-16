@@ -1369,7 +1369,7 @@ const avanzarTurnoDeCita = async ({ req, appointmentId, patientId, followUpId })
     if (apt.turns.length && (current?.kind !== 'enfermeria' || !apt.turns.some((t) =>
       t.kind === 'enfermeria' && t.status === 'pendiente' && t.order === current.order
       && String(t.user) === String(req.user._id)))) return null;
-    if ((await require('../utils/nursingSerumCompletion').pendingNursingSerums(apt)).length) return null;
+    if (await require('../utils/nursingSerumCompletion').bloqueoPorSuero(apt, { userId: req.user._id })) return null;
   }
 
   const { cerrado, siguiente, terminado } = completarTurno(apt, {
@@ -2386,6 +2386,35 @@ exports.updateFollowUp = async (req, res) => {
 };
 
 /**
+ * Lo que enfermería dice que puso: ampollas, vía y cloruro, cruzado con la receta.
+ * Lo usan «Administrar» y «Corregir»: las dos tienen que entender lo mismo.
+ */
+async function loQueSePuso(req, item) {
+  // Enfermería puede desmarcar una ampolla que el paciente rechaza: se aplica el
+  // resto, queda constancia de la omitida y del inventario sale solo lo aplicado.
+  const components = cruzaComponentesAplicados(item.serumComponents, req.body?.components);
+  // CAMBIO DE AMPOLLA (14-12-2026): se valida y se deja escrito qué se puso en su lugar.
+  await require('../services/serumSubstitutes').resolver({ clinicId: req.clinicId, componentes: components });
+  /**
+   * INYECTADO DIRECTAMENTE (oct-2026). Hay pacientes a los que las ampollas no
+   * se les ponen en suero: se las inyectan directamente. `via: 'directa'` en
+   * la dosis las marca todas así y entonces NO hubo bolsa — el volumen de
+   * cloruro queda vacío para que el parte no diga que entraron 500 ml que
+   * nunca se abrieron. Del inventario sale lo mismo: las ampollas puestas.
+   */
+  const todoDirecto = req.body?.via === 'directa';
+  if (todoDirecto) components.forEach((c) => { c.via = 'directa'; });
+  const via = todoDirecto ? 'directa' : viaDeLaDosis(components);
+  const volumenPedido = Number(req.body?.baseVolumeMl);
+  const baseVolumeMl = via === 'directa' || req.body.baseVolumeMl === null || req.body.baseVolumeMl === ''
+    ? null
+    : ((req.body.applicationService || req.body.prepaid) ? Number.isFinite(volumenPedido) && volumenPedido > 0 : SUERO_CLORURO_VOLUMENES.includes(volumenPedido))
+      ? volumenPedido
+      : item.serumBase?.volumeMl ?? null;
+  return { components, via, baseVolumeMl, note: String(req.body?.note || '').trim() };
+}
+
+/**
  * ADMINISTRAR UNA DOSIS de un ítem marcado como suero.
  *
  * El doctor receta "7 sueros" y enfermería los va poniendo en días distintos.
@@ -2441,32 +2470,7 @@ exports.administerSerum = async (req, res) => {
       nombre = (await User.findById(req.user._id).select('name').lean().catch(() => null))?.name || '';
     }
 
-    // Qué se pone en ESTA dosis. Enfermería puede desmarcar una ampolla que el
-    // paciente rechaza: se aplica el resto, queda constancia de la omitida y del
-    // inventario sale solo lo aplicado.
-    const componentes = cruzaComponentesAplicados(item.serumComponents, req.body?.components);
-    /**
-     * INYECTADO DIRECTAMENTE (oct-2026). Hay pacientes a los que las ampollas no
-     * se les ponen en suero: se las inyectan directamente. `via: 'directa'` en
-     * la dosis las marca todas así y entonces NO hubo bolsa — el volumen de
-     * cloruro queda vacío para que el parte no diga que entraron 500 ml que
-     * nunca se abrieron. Del inventario sale lo mismo: las ampollas puestas.
-     */
-    // CAMBIO DE AMPOLLA (14-12-2026): se valida y se deja escrito qué se puso en su lugar.
-    try {
-      await require('../services/serumSubstitutes').resolver({ clinicId: req.clinicId, componentes });
-    } catch (e) {
-      return res.status(e.status || 400).json({ message: e.message });
-    }
-    const todoDirecto = req.body?.via === 'directa';
-    if (todoDirecto) componentes.forEach((c) => { c.via = 'directa'; });
-    const via = todoDirecto ? 'directa' : viaDeLaDosis(componentes);
-    const volumenPedido = Number(req.body?.baseVolumeMl);
-    const baseVolumeMl = via === 'directa' || req.body.baseVolumeMl === null || req.body.baseVolumeMl === ''
-      ? null
-      : ((req.body.applicationService || req.body.prepaid) ? Number.isFinite(volumenPedido) && volumenPedido > 0 : SUERO_CLORURO_VOLUMENES.includes(volumenPedido))
-        ? volumenPedido
-        : item.serumBase?.volumeMl ?? null;
+    const puesto = await loQueSePuso(req, item);
 
     /**
      * RECLAMO ATÓMICO DE LA DOSIS.
@@ -2488,10 +2492,7 @@ exports.administerSerum = async (req, res) => {
       at: new Date(),
       by: req.user._id,
       byName: nombre,
-      note: String(req.body?.note || '').trim(),
-      baseVolumeMl,
-      components: componentes,
-      via,
+      ...puesto,
       // El inventario se mueve DESPUÉS de que la dosis esté guardada; aquí no se
       // sabe todavía qué salió.
       stockMoves: [],
@@ -2551,6 +2552,20 @@ exports.administerSerum = async (req, res) => {
     res.json(hideContactData(hideTherapyNotes(fresco, req), req));
   } catch (error) {
     res.status(error.status || 500).json({ message: error.status ? error.message : 'Error al registrar la administración', error: error.status ? undefined : error.message });
+  }
+};
+
+/** CORREGIR lo registrado en la última aplicación (ver `rectify` en services/careApplications). */
+exports.correctSerumAdministration = async (req, res) => {
+  try {
+    const app = await require('../services/careApplications').rectify(req, (item) => loQueSePuso(req, item));
+    const fresco = await ClinicalRecord.findById(app.record);
+    emitToClinic(req.clinicId, 'clinicalRecord:updated', { patient: req.params.patientId });
+    res.json({ ...hideContactData(hideTherapyNotes(fresco, req), req), application: {
+      _id: app._id, warnings: app.warnings, pendingCharges: app.pendingCharges, status: app.status,
+    } });
+  } catch (error) {
+    res.status(error.status || 500).json({ message: error.status ? error.message : 'No se pudo corregir la aplicación', error: error.status ? undefined : error.message });
   }
 };
 
@@ -2990,9 +3005,15 @@ exports.getFollowUpsByAppointment = async (req, res) => {
       // Las dosis anteriores conservan su composición histórica. Cuando caja
       // separó las pendientes, mostrar solo la preparación que queda por aplicar.
       followUps = followUps.map((fu) => {
-        const pending = (fu.recetaItems || []).filter((it) => it.isSerum
-          && (it.administrations || []).length < Number(it.quantity));
-        return pending.length ? { ...fu, recetaItems: pending } : fu;
+        const sueros = (fu.recetaItems || []).filter((it) => it.isSerum);
+        const falta = (it) => (it.administrations || []).length < Number(it.quantity);
+        // Lo que esta persona puso HOY se queda a la vista aunque ya esté completo:
+        // es lo que tiene que poder corregir si lo anotó mal.
+        const recienPuesto = (it) => {
+          const ultima = (it.administrations || []).at(-1);
+          return ultima?.careApplication && String(ultima.by) === String(req.user._id) && isSameLocalDay(ultima.at, new Date());
+        };
+        return sueros.some(falta) ? { ...fu, recetaItems: sueros.filter((it) => falta(it) || recienPuesto(it)) } : fu;
       });
     }
 

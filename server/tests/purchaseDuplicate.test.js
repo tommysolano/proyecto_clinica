@@ -51,7 +51,7 @@ test('helper: detecta duplicado por clave; excluye ANULADA; sin falsos positivos
 });
 
 // ── Import (POR_AUTORIZAR) + create manual → retorna la existente ──────────────
-test('1) XML importado (POR_AUTORIZAR) + create manual del mismo comprobante: retorna la existente', async () => {
+test('1) XML importado pendiente: responde conflicto explícito, nunca éxito sin guardar', async () => {
   const { clinicId, userId } = await H.seedClinic({ date: H.docDate() });
   const sup = await H.makeSupplier(clinicId);
   const imported = await PurchaseInvoice.create({
@@ -60,10 +60,38 @@ test('1) XML importado (POR_AUTORIZAR) + create manual del mismo comprobante: re
     items: [{ description: 'importado', subtotal: 100, quantity: 1, unitPrice: 100, ivaRate: 0 }], subtotal: 100, total: 100, balance: 100,
   });
   const r = await H.runController(purchase.create, H.mockReq(clinicId, userId, { supplier: sup._id, serie: '001-001-000000123' }));
-  assert.equal(r.statusCode, 200, JSON.stringify(r.payload));
-  assert.equal(r.payload.duplicate, true);
-  assert.equal(String(r.payload._id), String(imported._id), 'devuelve la factura importada pendiente');
+  assert.equal(r.statusCode, 409, JSON.stringify(r.payload));
+  assert.equal(r.payload.code, 'PURCHASE_PENDING');
+  assert.equal(String(r.payload.existing._id), String(imported._id), 'identifica la factura que debe contabilizarse');
   assert.equal(await PurchaseInvoice.countDocuments({ clinic: clinicId }), 1, 'no se creó otra');
+});
+
+test('notas 2798, 2799 y 2800 con autorización de imprenta compartida se registran y aparecen por proveedor', async () => {
+  const { clinicId, userId } = await H.seedClinic();
+  const sup = await H.makeSupplier(clinicId);
+  const gasto = await ChartOfAccount.findOne({ clinic: clinicId, code: '6.1.99' });
+  for (const numero of ['2798', '2799', '2800']) {
+    const body = { supplier: sup._id, docType: 'NOTA_VENTA', autorizacion: '1133293678',
+      serie: `001-001-${numero.padStart(9, '0')}`, fechaEmision: H.docDate(), items: [gastoLine(gasto._id, 89)] };
+    const result = await H.runController(purchase.create, H.mockReq(clinicId, userId, body));
+    assert.equal(result.statusCode, 201, JSON.stringify(result.payload));
+    const duplicate = await H.runController(purchase.create, H.mockReq(clinicId, userId, body));
+    assert.equal(duplicate.statusCode, 409, 'el mismo número sigue bloqueándose');
+  }
+  const listed = await H.runController(purchase.list, H.mockReq(clinicId, userId, {}, {
+    query: { supplier: String(sup._id), docType: 'NOTA_VENTA' },
+  }));
+  assert.equal(listed.payload.total, 3);
+});
+
+test('autorización electrónica única sigue bloqueando el mismo documento con serie distinta', async () => {
+  const { clinicId } = await H.seedClinic();
+  const sup = await H.makeSupplier(clinicId);
+  const autorizacion = '1112202601179122203200120010010002601700993404110';
+  await PurchaseInvoice.create({ clinic: clinicId, supplier: sup._id, docType: 'FACTURA',
+    serie: '001-001-000260170', autorizacion, fechaEmision: H.docDate() });
+  assert.ok(await purchase._findDuplicatePurchaseInvoice({ clinicId, supplier: sup._id,
+    docType: 'FACTURA', serie: '001-001-000260171', autorizacion }));
 });
 
 // ── create manual REGISTRADA + intento duplicado → 409, sin asiento nuevo ──────

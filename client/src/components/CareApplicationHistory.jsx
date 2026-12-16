@@ -45,7 +45,7 @@ export default function CareApplicationHistory({ path, patientId, revision, onCh
         {app.legacyReview && <p>Revisión de venta anterior: {app.legacyReview}</p>}
         {app.note && <p>Nota: {app.note}</p>}
         {app.pendingCharges.length > 0 && <p className="text-amber-800">Materiales adicionales: {app.pendingCharges.map((p) => `${p.quantity} × ${p.productName} (${p.sale ? 'cobrado' : 'pendiente de cobro'})`).join(', ')}</p>}
-        {app.correction && <p className="text-amber-900">Corrección: {app.correction.reason} · {app.correction.byName} · {new Date(app.correction.at).toLocaleString()} · {app.correction.returnUnused ? 'Devolución física confirmada' : 'Sin devolución de stock'}</p>}
+        {app.correction && <p className="text-amber-900">Corrección: {app.correction.reason} · {app.correction.byName} · {new Date(app.correction.at).toLocaleString()} · {app.correction.replacedBy ? 'Reemplazada por el registro corregido; el inventario se ajustó' : app.correction.returnUnused ? 'Devolución física confirmada' : 'Sin devolución de stock'}</p>}
         {app.status !== 'voided' && (admin || String(app.by) === String(user?._id)) && <button type="button" className="underline text-red-700 mt-1" onClick={() => { setSelected(app); setReason(''); setReturnUnused(false); }}>Corregir aplicación</button>}
       </article>)}
     </div>}
