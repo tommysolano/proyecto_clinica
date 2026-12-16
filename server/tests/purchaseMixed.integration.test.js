@@ -57,6 +57,40 @@ const gastoLine = (acc, val = 100) => ({ description: 'Transporte', lineType: 'G
 const invLine = (product, qty = 10, price = 5) => ({ description: 'Insumo', lineType: 'INVENTARIO', product, warehouse: WAREHOUSE_ID, quantity: qty, unitPrice: price, ivaRate: 0, subtotal: qty * price });
 const afLine = (catId, val = 1000) => ({ description: 'Ecógrafo', lineType: 'ACTIVO_FIJO', quantity: 1, unitPrice: val, ivaRate: 0, subtotal: val, fixedAsset: { category: catId, name: 'Ecógrafo' } });
 
+test('compra importada: conflicto al crear y contabilización de los productos digitados una sola vez', async () => {
+  const { clinicId, userId, invCat } = await setup();
+  const sup = await H.makeSupplier(clinicId);
+  const recipes = await makeInvProduct(clinicId, invCat);
+  const orders = await makeInvProduct(clinicId, invCat);
+  const center = await require('../models/CostCenter').create({ clinic: clinicId, code: 'LAB', name: 'Laboratorio' });
+  const pending = await PurchaseInvoice.create({ clinic: clinicId, supplier: sup._id,
+    serie: '001-001-000002798', fechaEmision: H.docDate(), status: 'POR_AUTORIZAR', importedFromTxt: true,
+    items: [{ description: 'Compra importada sin clasificar', quantity: 1, unitPrice: 74, subtotal: 74, ivaRate: 0 }],
+    subtotal: 74, total: 74, balance: 74, sriTotals: { subtotal: 74, iva: 0, total: 74 } });
+  const body = { supplier: sup._id, serie: pending.serie, fechaEmision: H.docDate(), costCenter: center._id,
+    items: [invLine(recipes._id, 10, 2.96), invLine(orders._id, 15, 2.96)] };
+  const conflict = await H.runController(purchase.create, H.mockReq(clinicId, userId, body));
+  assert.equal(conflict.statusCode, 409, JSON.stringify(conflict.payload));
+  assert.equal(conflict.payload.code, 'PURCHASE_PENDING');
+  assert.equal((await Product.findById(recipes._id)).stock, 0, 'no anuncia ni aplica un ingreso antes de contabilizar');
+  const request = () => H.mockReq(clinicId, userId, body, { params: { id: String(pending._id) } });
+  const authorized = await H.runController(purchase.authorize, request());
+  assert.equal(authorized.statusCode, 200, JSON.stringify(authorized.payload));
+  assert.equal(authorized.payload.status, 'REGISTRADA');
+  assert.equal(authorized.payload.total, 74);
+  assert.equal((await Product.findById(recipes._id)).stock, 10);
+  assert.equal((await Product.findById(orders._id)).stock, 15);
+  const filter = { sourceModel: 'PurchaseInvoice', sourceRef: pending._id };
+  assert.equal(await require('../models/InventoryMovement').countDocuments(filter), 2);
+  assert.equal(await require('../models/InventoryLayer').countDocuments(filter), 2);
+  assert.equal(await PurchaseInvoice.countDocuments({ clinic: clinicId }), 1);
+  const retried = await H.runController(purchase.authorize, request());
+  assert.equal(retried.statusCode, 400, 'reintentar no duplica inventario');
+  assert.equal((await Product.findById(recipes._id)).stock, 10);
+  assert.equal((await Product.findById(orders._id)).stock, 15);
+  assert.ok((await H.assertLedgerBalanced(clinicId)).balanced);
+});
+
 // ─────────────────────────────────────────────────────────────────────────────
 test('compra solo gasto: contabiliza y cuadra', async () => {
   const { clinicId, userId, gasto } = await setup();

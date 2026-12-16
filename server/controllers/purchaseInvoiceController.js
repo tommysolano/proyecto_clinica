@@ -664,7 +664,7 @@ async function applyLineRetentions(inv, { clinicId, session, forceHeaderFromLine
  * registrar/importar, para bloquear duplicados (p.ej. importada por XML/SRI y luego
  * registrada a mano). Identidad del comprobante, de más a menos fuerte:
  *   - clave de acceso (única por documento electrónico);
- *   - número de autorización;
+ *   - autorización electrónica de 49 dígitos (la de imprenta se comparte entre documentos);
  *   - proveedor + serie (estab-ptoEmi-secuencial);
  *   - proveedor + estab + ptoEmi + secuencial.
  * NO cuenta las ANULADA (esas sí permiten volver a registrar). `excludeId` excluye la
@@ -675,7 +675,7 @@ async function findDuplicatePurchaseInvoice({ clinicId, supplier, serie, claveAc
   const clave = String(claveAcceso || '').trim();
   if (clave.length >= 10) or.push({ claveAcceso: clave });
   const auth = String(autorizacion || '').trim();
-  if (auth.length >= 10) or.push({ autorizacion: auth });
+  if (/^\d{49}$/.test(auth)) or.push({ autorizacion: auth });
   const serieStr = String(serie || '').trim();
   if (supplier && serieStr) or.push({ supplier, serie: serieStr });
   if (supplier && estab && ptoEmi && secuencial) or.push({ supplier, estab: String(estab), ptoEmi: String(ptoEmi), secuencial: String(secuencial) });
@@ -797,7 +797,8 @@ exports.create = async (req, res) => {
     prepararNoAutorizado(req.body);
     // Bloqueo de doble registro: si ya existe el mismo comprobante (activo) se evita
     // registrarlo otra vez (no se crea asiento, CxP, inventario ni activo fijo).
-    //  - POR_AUTORIZAR (ya importado): se devuelve esa factura para completarla/autorizarla.
+    //  - POR_AUTORIZAR (ya importado): conflicto explícito para conservar el formulario
+    //    y contabilizar la existente. Un 200 aquí simulaba haber guardado los productos.
     //  - REGISTRADA/PAGADA: se bloquea con 409 y referencia a la existente.
     const dup = await findDuplicatePurchaseInvoice({
       clinicId: req.clinicId, supplier: req.body.supplier,
@@ -806,7 +807,11 @@ exports.create = async (req, res) => {
     });
     if (dup) {
       if (dup.status === 'POR_AUTORIZAR') {
-        return res.status(200).json({ ...dup.toObject(), duplicate: true, message: 'Ya existe esta compra importada (pendiente de autorización). Complétala y autorízala en vez de crear otra.' });
+        return res.status(409).json({
+          code: 'PURCHASE_PENDING',
+          message: 'Este comprobante ya fue importado y está pendiente de contabilizar. Los productos ingresados todavía no se han guardado ni han aumentado el inventario. Revisa los datos y pulsa «Contabilizar».',
+          existing: { _id: dup._id, serie: dup.serie, status: dup.status },
+        });
       }
       return res.status(409).json({
         message: 'Ya existe una compra registrada para este proveedor y número de comprobante.',

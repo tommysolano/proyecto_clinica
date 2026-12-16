@@ -149,6 +149,9 @@ export default function PurchaseInvoices() {
   const [form, setForm] = useState(EMPTY);
   const [authorizeId, setAuthorizeId] = useState(null);
   const [editId, setEditId] = useState(null); // factura REGISTRADA en edición
+  const [existingPurchase, setExistingPurchase] = useState(null);
+  const [savingInvoice, setSavingInvoice] = useState(false);
+  const savingInvoiceRef = useRef(false);
   // Búsqueda que viene de «Ver en Toda la empresa»: cambiar el alcance vuelve a montar la
   // pantalla y, sin esto, el contador perdía lo que había escrito.
   const [handoff] = useState(() => {
@@ -632,7 +635,15 @@ export default function PurchaseInvoices() {
     return api.post('/purchase-invoices', payload);
   };
 
-  const closeForm = () => { setShow(false); setForm({ ...EMPTY, fechaEmision: today() }); setAuthorizeId(null); setEditId(null); setFormError(''); setSriMismatch(null); setCcMismatch(null); setRetVoucher(null); };
+  const closeForm = () => { setShow(false); setForm({ ...EMPTY, fechaEmision: today() }); setAuthorizeId(null); setEditId(null); setExistingPurchase(null); setFormError(''); setSriMismatch(null); setCcMismatch(null); setRetVoucher(null); };
+
+  const resumePendingPurchase = (existing, message) => {
+    // Conserva todas las líneas digitadas. Cargar de nuevo la importada las reemplazaría.
+    setAuthorizeId(existing._id);
+    setEditId(null);
+    setExistingPurchase(existing);
+    fail(message);
+  };
 
   const submit = async (e) => {
     e.preventDefault();
@@ -679,11 +690,15 @@ export default function PurchaseInvoices() {
    * el backend puede rechazar por las dos, una detrás de otra.
    */
   const enviar = async (extra = {}, okMsg = 'Guardada') => {
+    if (savingInvoiceRef.current) return;
+    savingInvoiceRef.current = true;
+    setSavingInvoice(true);
+    setExistingPurchase(null);
     try {
       const noAutorizado = form.docType === 'NO_AUTORIZADO';
       const serie = noAutorizado ? String(form.serie || '').trim() : (form.serie || `${form.estab}-${form.ptoEmi}-${form.secuencial}`);
       const items = buildItemsPayload(form.items.filter(lineHasData));
-      await sendInvoice({
+      const response = await sendInvoice({
         ...form, items, serie,
         // Documento no autorizado: número libre, sin autorización ni partes de serie del SRI.
         ...(noAutorizado ? { estab: '', ptoEmi: '', secuencial: '', autorizacion: '', claveAcceso: '' } : {}),
@@ -692,10 +707,23 @@ export default function PurchaseInvoices() {
         fechaEmision: new Date(form.fechaEmision),
         ...extra,
       });
+      // Compatibilidad durante un despliegue con servidores que todavía devuelven 200
+      // para una importada pendiente. Esa respuesta nunca equivale a guardar las líneas.
+      if (response.data?.duplicate) {
+        if (response.data.status === 'POR_AUTORIZAR') {
+          resumePendingPurchase(response.data, 'Este comprobante está importado y pendiente de contabilizar. Conservamos tus productos en el formulario; todavía no se han guardado ni han aumentado el inventario. Revisa los datos y pulsa «Contabilizar».');
+        } else fail(response.data.message || 'El comprobante ya existe. Verifica la compra registrada.');
+        return;
+      }
       toast.success(okMsg);
       closeForm(); load();
     } catch (err) {
       const data = err.response?.data;
+      if (data?.code === 'PURCHASE_PENDING' && data.existing?._id) {
+        resumePendingPurchase(data.existing, data.message);
+        return;
+      }
+      if (data?.existing?._id) setExistingPurchase(data.existing);
       // Los totales editados no coinciden con los del SRI: modal de verificación
       // (no bloquea; el usuario puede confirmar bajo su responsabilidad).
       if (data?.code === 'SRI_MISMATCH') { setSriMismatch({ sri: data.sri, entered: data.entered, diff: data.diff, extra }); return; }
@@ -703,6 +731,9 @@ export default function PurchaseInvoices() {
       // confirmación. La compra queda con el centro ELEGIDO, y la diferencia, auditada.
       if (data?.code === 'COST_CENTER_MISMATCH') { setCcMismatch({ ...data, extra }); return; }
       fail(data?.message || 'Error');
+    } finally {
+      savingInvoiceRef.current = false;
+      setSavingInvoice(false);
     }
   };
 
@@ -1179,7 +1210,14 @@ export default function PurchaseInvoices() {
           {formError && (
             <div className="sticky top-16 z-20 bg-rose-50 border border-rose-300 rounded-xl p-3 flex items-start gap-2 text-rose-700 shadow-md shadow-rose-100">
               <HiOutlineExclamationTriangle className="w-5 h-5 shrink-0 mt-0.5" />
-              <div className="text-sm font-semibold flex-1">{formError}</div>
+              <div className="text-sm font-semibold flex-1">
+                {formError}
+                {existingPurchase && (
+                  <a href={`/accounting/purchases/${existingPurchase._id}`} target="_blank" rel="noopener" className="block mt-1 underline">
+                    Ver compra existente {existingPurchase.serie} ({existingPurchase.status === 'POR_AUTORIZAR' ? 'pendiente de contabilizar' : existingPurchase.status})
+                  </a>
+                )}
+              </div>
               <button type="button" onClick={() => setFormError('')} aria-label="Cerrar error" className="shrink-0 text-rose-400 hover:text-rose-600"><HiOutlineXMark className="w-4 h-4" /></button>
             </div>
           )}
@@ -1651,7 +1689,7 @@ export default function PurchaseInvoices() {
             </div>
           </div>
 
-          <div className="flex justify-end gap-2"><button type="button" onClick={closeForm} className="px-4 py-2 bg-slate-200 rounded-xl">Cancelar</button><button className="px-4 py-2 bg-emerald-600 text-white rounded-xl shadow-sm shadow-emerald-600/20">{authorizeId ? 'Contabilizar' : editId ? 'Guardar cambios' : 'Registrar'}</button></div>
+          <div className="flex justify-end gap-2"><button type="button" onClick={closeForm} disabled={savingInvoice} className="px-4 py-2 bg-slate-200 rounded-xl">Cancelar</button><button disabled={savingInvoice} className="px-4 py-2 bg-emerald-600 text-white rounded-xl shadow-sm shadow-emerald-600/20 disabled:opacity-60">{savingInvoice ? 'Guardando…' : authorizeId ? 'Contabilizar' : editId ? 'Guardar cambios' : 'Registrar'}</button></div>
         </form>
       </Modal>
 
