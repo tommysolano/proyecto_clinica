@@ -9,6 +9,9 @@ const { documentoDeLaEmpresa } = require('../services/scopedDocuments');
 const { applyToPayable, unapplyFromPayable } = require('../utils/subledger');
 const notasDeFactura = require('../services/creditNotes');
 const emision = require('../services/creditNoteEmission');
+const Supplier = require('../models/Supplier');
+const { nameSearchFilter } = require('../utils/nameSearch');
+const { dia } = require('../utils/invoiceListFilter');
 
 const SIN_XML = '-xmlFirmado -xmlAutorizado';
 const responder = (res, e) => res.status(e.status || 400).json({ message: e.message, code: e.code });
@@ -19,8 +22,31 @@ async function sedesDeLaEmpresa(req) {
   return [...new Set([...(await hermanas(req.clinicId)), String(req.userClinicId || req.clinicId)])];
 }
 
+/** Número de la NOTA: completo («001-002-000000007», con o sin guiones y ceros) o solo «7». */
+function filtroNumero(texto) {
+  const partes = texto.match(/^(\d{1,3})[\s-]+(\d{1,3})[\s-]+(\d{1,9})$/) || texto.replace(/[\s-]+/g, '').match(/^(\d{3})(\d{3})(\d{9})$/);
+  if (partes) return { serie: new RegExp(`^${partes[1].padStart(3, '0')}-?${partes[2].padStart(3, '0')}-?0*${Number(partes[3])}$`) };
+  if (!/^\d{1,9}$/.test(texto)) return { _id: null };
+  return { $or: [{ secuencial: new RegExp(`^0*${Number(texto)}$`) }, { serie: new RegExp(`-0*${Number(texto)}$`) }] };
+}
+
+/** Notas (dentro de `alcance`) de un cliente o proveedor, por nombre, cédula o RUC. */
+async function filtroContraparte(texto, alcance) {
+  const comprador = nameSearchFilter(texto, ['razonSocialComprador', 'identificacionComprador']);
+  const refs = await CreditDebitNote.distinct('refDoc', alcance);
+  const proveedores = await Supplier.find({
+    _id: { $in: await PurchaseInvoice.distinct('supplier', { _id: { $in: refs } }) },
+    ...nameSearchFilter(texto, ['razonSocial', 'nombreComercial', 'ruc']),
+  }).distinct('_id');
+  const [facturas, compras] = await Promise.all([
+    Invoice.distinct('_id', { _id: { $in: refs }, ...comprador }),
+    PurchaseInvoice.distinct('_id', { _id: { $in: refs }, supplier: { $in: proveedores } }),
+  ]);
+  return { $or: [comprador, { refDoc: { $in: [...facturas, ...compras] } }] };
+}
+
 exports.list = async (req, res) => {
-  const { kind, direction, startDate, endDate, page = 1, limit = 20 } = req.query;
+  const { kind, direction, page = 1, limit = 20 } = req.query;
   const filter = req.companyClinicIds?.length ? { clinic: { $in: req.companyClinicIds } } : { clinic: req.clinicId };
   // Sucursal ligada a un centro (middleware/accountingScope): las notas de sus documentos,
   // y siempre las que se hicieron sobre facturas de la propia sucursal.
@@ -36,11 +62,14 @@ exports.list = async (req, res) => {
   }
   if (kind) filter.kind = kind;
   if (direction) filter.direction = direction;
-  if (startDate || endDate) {
-    filter.fechaEmision = {};
-    if (startDate) filter.fechaEmision.$gte = new Date(startDate);
-    if (endDate) filter.fechaEmision.$lte = new Date(endDate);
-  }
+  // Días completos en hora de Ecuador.
+  const desde = dia(req.query.startDate, false);
+  const hasta = dia(req.query.endDate, true);
+  if (desde || hasta) filter.fechaEmision = { ...(desde && { $gte: desde }), ...(hasta && { $lte: hasta }) };
+  const numero = String(req.query.numero || '').trim();
+  const contraparte = String(req.query.contraparte || '').trim();
+  if (numero) filter.$and = [filtroNumero(numero)];
+  if (contraparte) filter.$and = [...(filter.$and || []), await filtroContraparte(contraparte, { ...filter })];
   const total = await CreditDebitNote.countDocuments(filter);
   const items = await CreditDebitNote.find(filter)
     .select(`${SIN_XML} -intentos`)

@@ -280,6 +280,32 @@ test('nota recibida de un proveedor: baja lo que se le debe y al anularla vuelve
   assert.equal(await deuda(), 60);
   assert.equal((await H.runController(c.create, s.req(body))).statusCode, 409, 'la misma nota no entra dos veces');
   assert.equal((await H.runController(c.create, s.req({ ...body, secuencial: '000000056', subtotal: 70, total: 70 }))).statusCode, 400);
+
+  // Filtros del listado: fecha (días de Ecuador), cliente o proveedor y número de la nota.
+  const serv = await H.makeProduct(s.clinicId, { name: 'Consulta', category: 'servicio', unlimited: true, salePrice: 29, taxCategory: 'IVA_0', taxRate: 0 });
+  const { invoice } = await s.vender([{ product: String(serv._id), quantity: 1 }]);
+  const nc = (await s.acreditar(invoice, [{ index: 0, cantidad: 1 }])).payload.note;
+  await M('Supplier').updateOne({ _id: supplier._id }, { razonSocial: 'ROCA PEÑAFIEL PHARMA' });
+  const listar = async (query) => (await H.runController(c.list, s.req({}, {}, query))).payload.items.map((x) => x.serie).sort();
+  const deProveedor = ['001-001-000000055'];
+  const aCliente = [nc.serie];
+  assert.deepEqual(await listar({}), [...deProveedor, ...aCliente].sort());
+  assert.deepEqual(await listar({ contraparte: 'pharma penafiel' }), deProveedor);
+  assert.deepEqual(await listar({ contraparte: 'paz ana' }), aCliente);
+  assert.deepEqual(await listar({ contraparte: '0912345678' }), aCliente);
+  assert.deepEqual(await listar({ contraparte: 'paz ana', direction: 'RECIBIDA' }), []);
+  for (const numero of ['55', '001-001-55', '001001000000055']) assert.deepEqual(await listar({ numero }), deProveedor, numero);
+  assert.deepEqual(await listar({ numero: '001-002-55' }), []);
+  assert.deepEqual(await listar({ numero: 'abc' }), []);
+  await M('CreditDebitNote').updateOne({ _id: nc._id }, { fechaEmision: new Date('2026-12-19T03:00:00Z') }); // 18-12, 22:00 en Ecuador
+  assert.deepEqual(await listar({ startDate: '2026-12-18', endDate: '2026-12-18' }), aCliente);
+  assert.deepEqual(await listar({ startDate: '2026-12-16', endDate: '2026-12-16' }), deProveedor);
+  // Al elegir la compra también se busca por proveedor, aunque sea de la sucursal activa.
+  const comprasDe = async (q, extra) => (await H.runController(purchases.list, { ...s.req({}, {}, { q }), ...extra })).payload.total;
+  assert.equal(await comprasDe('penafiel roca'), 1);
+  const otra = new mongoose.Types.ObjectId();
+  assert.equal(await comprasDe('penafiel roca', { clinicId: String(otra), userClinicId: String(s.clinicId) }), 1);
+
   assert.equal((await s.anular(r.payload._id)).statusCode, 200);
   assert.equal(await deuda(), 100);
 });

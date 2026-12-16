@@ -1,5 +1,6 @@
 const PurchaseInvoice = require('../models/PurchaseInvoice');
 const Supplier = require('../models/Supplier');
+const { nameSearchFilter } = require('../utils/nameSearch');
 const ChartOfAccount = require('../models/ChartOfAccount');
 const Product = require('../models/Product');
 const InventoryMovement = require('../models/InventoryMovement');
@@ -730,7 +731,10 @@ exports.list = async (req, res) => {
   if (q) {
     const rx = new RegExp(q.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
     // Buscar también por proveedor (razón social / RUC / nombre comercial)
-    const sups = await Supplier.find({ clinic: req.clinicId, $or: [{ razonSocial: rx }, { ruc: rx }, { nombreComercial: rx }] }).select('_id');
+    // en cualquier orden y sin tildes; también los registrados en la sucursal activa, cuyas
+    // compras sí salen en este listado (scopedDocuments).
+    const sedes = req.companyClinicIds?.length ? req.companyClinicIds : [req.clinicId, req.userClinicId].filter(Boolean);
+    const sups = await Supplier.find({ clinic: { $in: sedes }, ...(nameSearchFilter(q, ['razonSocial', 'nombreComercial', 'ruc']) || { _id: null }) }).select('_id');
     filter.$or = [
       { serie: rx }, { autorizacion: rx }, { claveAcceso: rx }, { secuencial: rx }, { retentionNumber: rx },
       ...(sups.length ? [{ supplier: { $in: sups.map((s) => s._id) } }] : []),

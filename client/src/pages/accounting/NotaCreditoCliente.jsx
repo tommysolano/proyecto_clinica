@@ -103,8 +103,8 @@ export default function NotaCreditoCliente({ isOpen, onClose, onDone }) {
       {!datos && !cargando && (
         <BuscadorDocumento
           url="/credit-debit-notes/facturas"
-          label="Factura a la que corresponde"
-          placeholder="Número de factura, nombre o cédula del cliente"
+          label="Busque la factura por cliente o por número"
+          placeholder="Nombre o cédula del cliente, o número de factura"
           vacio="No hay facturas autorizadas con esa búsqueda."
           onPick={elegir}
           render={(f) => ({

@@ -53,8 +53,8 @@ export default function NotaProveedor({ isOpen, onClose, onDone }) {
       {!compra ? (
         <BuscadorDocumento
           url="/purchase-invoices"
-          label="Compra a la que corresponde"
-          placeholder="Número de la compra, proveedor o RUC"
+          label="Busque la compra por proveedor o por número"
+          placeholder="Nombre o RUC del proveedor, o número de la compra"
           vacio="No hay compras con esa búsqueda."
           onPick={setCompra}
           render={(c) => ({

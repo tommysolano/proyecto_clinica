@@ -5,6 +5,8 @@ import api from '../../api/axios';
 import toast from 'react-hot-toast';
 import Modal from '../../components/Modal';
 import Field from '../../components/Field';
+import DateInput from '../../components/DateInput';
+import useDebounce from '../../hooks/useDebounce';
 import RowMenu from '../../components/RowMenu';
 import JournalEntryViewModal from '../../components/JournalEntryViewModal';
 import { HiOutlinePlus, HiOutlineDocumentMinus, HiOutlineDocumentText, HiOutlineArrowPath, HiOutlineNoSymbol, HiOutlinePrinter } from 'react-icons/hi2';
@@ -14,6 +16,8 @@ import NotaCreditoCliente from './NotaCreditoCliente';
 import NotaProveedor from './NotaProveedor';
 
 const FILTROS = [['', 'Todas'], ['EMITIDA', 'A clientes'], ['RECIBIDA', 'De proveedores']];
+const SIN_FILTROS = { startDate: '', endDate: '', contraparte: '', numero: '' };
+const CAMPO = 'mt-1 block w-full border border-slate-200 bg-white rounded-xl px-3 py-2 text-sm';
 const COLOR = {
   AUTORIZADO: 'bg-emerald-100 text-emerald-800', ANULADA: 'bg-slate-200 text-slate-600',
   NO_AUTORIZADO: 'bg-rose-100 text-rose-700', DEVUELTA: 'bg-rose-100 text-rose-700', ERROR: 'bg-rose-100 text-rose-700',
@@ -26,7 +30,13 @@ const estadoDe = (n) => (esElectronica(n) && n.estado === 'REGISTRADA' ? 'Sin en
 
 export default function CreditDebitNotes() {
   const [direction, setDirection] = useState('');
-  const { items: list, loading, reload: load, pagination, loadMore } = useProgressiveList('/credit-debit-notes', direction ? { direction } : {});
+  const [filtros, setFiltros] = useState(SIN_FILTROS);
+  const filtrar = (campo) => (e) => setFiltros({ ...filtros, [campo]: e.target.value });
+  const contraparte = useDebounce(filtros.contraparte.trim(), 350);
+  const numero = useDebounce(filtros.numero.trim(), 350);
+  const params = Object.fromEntries(Object.entries({ direction, startDate: filtros.startDate, endDate: filtros.endDate, contraparte, numero }).filter(([, v]) => v));
+  const hayFiltros = Object.values(filtros).some(Boolean);
+  const { items: list, loading, reload: load, pagination, loadMore } = useProgressiveList('/credit-debit-notes', params);
   const [nueva, setNueva] = useState('');
   const [viewEntry, setViewEntry] = useState(null);
   const [anular, setAnular] = useState(null); // { note, motivo, enSri }
@@ -75,11 +85,28 @@ export default function CreditDebitNotes() {
         </div>
       </div>
 
-      <div className="flex gap-1">
-        {FILTROS.map(([valor, texto]) => (
-          <button key={valor} onClick={() => setDirection(valor)} aria-pressed={direction === valor}
-            className={`px-3 py-1.5 text-sm rounded-lg ${direction === valor ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`}>{texto}</button>
-        ))}
+      <div className="flex flex-wrap items-end gap-x-4 gap-y-3">
+        <div className="flex gap-1">
+          {FILTROS.map(([valor, texto]) => (
+            <button key={valor} onClick={() => setDirection(valor)} aria-pressed={direction === valor}
+              className={`px-3 py-2 text-sm rounded-lg ${direction === valor ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`}>{texto}</button>
+          ))}
+        </div>
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-end gap-2 flex-1 min-w-full xl:min-w-0">
+          <label className="text-xs text-slate-500 sm:w-36">Desde
+            <DateInput value={filtros.startDate} onChange={filtrar('startDate')} className={CAMPO} />
+          </label>
+          <label className="text-xs text-slate-500 sm:w-36">Hasta
+            <DateInput value={filtros.endDate} onChange={filtrar('endDate')} className={CAMPO} />
+          </label>
+          <label className="text-xs text-slate-500 col-span-2 sm:flex-1 sm:min-w-[180px]">Cliente o proveedor
+            <input value={filtros.contraparte} onChange={filtrar('contraparte')} placeholder="Nombre, cédula o RUC" className={CAMPO} />
+          </label>
+          <label className="text-xs text-slate-500 col-span-2 sm:w-44">Número de nota
+            <input value={filtros.numero} onChange={filtrar('numero')} placeholder="Ej: 001-002-7" className={CAMPO} />
+          </label>
+          {hayFiltros && <button onClick={() => setFiltros(SIN_FILTROS)} className="px-3 py-2 text-sm bg-slate-200 text-slate-700 rounded-xl">Limpiar</button>}
+        </div>
       </div>
 
       <div className="bg-white rounded-2xl shadow-md shadow-slate-200/60 overflow-x-auto">
@@ -125,7 +152,7 @@ export default function CreditDebitNotes() {
                 </tr>
               );
             })}
-            {!loading && !list.length && <tr><td colSpan={7} className="px-3 py-8 text-center text-sm text-slate-500">No hay notas registradas.</td></tr>}
+            {!loading && !list.length && <tr><td colSpan={7} className="px-3 py-8 text-center text-sm text-slate-500">{hayFiltros ? 'No hay notas con esos filtros.' : 'No hay notas registradas.'}</td></tr>}
           </tbody>
         </table>
       </div>

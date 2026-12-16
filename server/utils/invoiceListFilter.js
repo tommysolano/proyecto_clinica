@@ -80,4 +80,4 @@ async function invoiceListFilter(query = {}) {
   return and.length ? { $and: and } : {};
 }
 
-module.exports = { invoiceListFilter };
+module.exports = { invoiceListFilter, dia };
