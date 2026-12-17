@@ -26,6 +26,7 @@ const {
   shiftForDay,
 } = require('../utils/agentSchedule');
 const { restrictionIsActive } = require('../utils/workflowChatRestriction');
+const chatCounters = require('../utils/chatCounters');
 const { esPrimeraVisita } = require('../utils/firstVisit');
 const { resolverAgendadoPor } = require('../utils/appointmentBooker');
 const { validarSucursalDestino } = require('../utils/clinicScope');
@@ -107,6 +108,12 @@ function buildVisibilityFilter(req) {
     }];
   }
   return filter;
+}
+
+/** La misma regla de `buildVisibilityFilter`, para filas ya leídas (ver utils/chatCounters). */
+function puedeVerEnBandeja(req) {
+  if (req.role !== 'call_center' || req.user?.isSuperAdmin) return () => true;
+  return (conv) => canAccessConversation(req, conv);
 }
 
 /**
@@ -218,6 +225,8 @@ exports.listConversations = async (req, res) => {
   try {
     const { status, featured, opportunity, assigned, q, stage, agent, unread, excludeFeatured, account } = req.query;
     const filter = buildVisibilityFilter(req);
+    const soloBandeja = !status && !featured && !opportunity && !q && !stage && !agent && !unread && !account
+      && (!assigned || assigned === 'me');
     // PAGINACIÓN. Con 8.000 chats, la bandeja no pintaba NADA hasta que llegaban
     // los 300 de golpe (y con ellos su medio megabyte). Ahora entran de 15 en 15 y
     // el agente pide más si le hace falta; los contadores de las pestañas siguen
@@ -342,7 +351,14 @@ exports.listConversations = async (req, res) => {
       // `total` es el número REAL de chats que cumplen el filtro, no los que se han
       // llegado a cargar: es lo que hace que "Cargar más" sepa si queda algo y que
       // la pestaña pueda decir cuántos hay de verdad.
-      Conversation.countDocuments(filter),
+      // La bandeja sin más filtros sale del resumen compartido: contarla aquí
+      // recorría todos los chats en cada mensaje y por cada asesor conectado.
+      soloBandeja
+        ? chatCounters.totalBandeja({
+          clinicId: req.clinicId, userId: req.user._id, puedeVer: puedeVerEnBandeja(req),
+          mios: assigned === 'me', excluirDestacados: excludeFeatured === 'true',
+        })
+        : Conversation.countDocuments(filter),
     ]);
     // Número EFECTIVO de salida por chat (y con él la ventana de 24h). Se resuelve
     // en memoria contra la lista de números conectados: un solo query extra para
@@ -773,21 +789,13 @@ async function findEmailInConversation(conversationId) {
  */
 exports.unreadCounts = async (req, res) => {
   try {
-    const visible = buildVisibilityFilter(req);
-    const base = { ...visible, unreadCount: { $gt: 0 } };
     // `total`/`totalMine` = chats de la pestaña "Todos" (que excluye los
     // destacados, igual que el listado). Se cuentan en la BASE, no en la página:
     // la bandeja carga de 25 en 25 y el número de la pestaña tiene que seguir
     // siendo el de verdad aunque el agente no haya pulsado "Cargar más".
-    const todos = { ...visible, isFeatured: { $ne: true } };
-    const [all, mine, featured, total, totalMine] = await Promise.all([
-      Conversation.countDocuments(base),
-      Conversation.countDocuments({ ...base, assignedTo: req.user._id }),
-      Conversation.countDocuments({ ...visible, isFeatured: true }),
-      Conversation.countDocuments(todos),
-      Conversation.countDocuments({ ...todos, assignedTo: req.user._id }),
-    ]);
-    res.json({ all, mine, featured, total, totalMine });
+    res.json(await chatCounters.contadores({
+      clinicId: req.clinicId, userId: req.user._id, puedeVer: puedeVerEnBandeja(req),
+    }));
   } catch (err) {
     res.status(500).json({ message: 'Error al contar no leídos', error: err.message });
   }
@@ -2697,170 +2705,219 @@ exports.opportunityAnalytics = async (req, res) => {
     const range = statsDateRange(req.query);
     const base = { clinic: clinicOid };
 
-    const [agg] = await Conversation.aggregate([
-      { $match: { ...base, ...opportunities.hasOpportunityFilter() } },
-      { $addFields: { _opps: opportunities.AGG_FLATTEN } },
-      { $unwind: '$_opps' },
-      {
-        $addFields: {
-          _created: { $ifNull: ['$_opps.createdAt', '$createdAt'] },
-          _stage: { $ifNull: ['$_opps.stage', 'nuevo'] },
-          _value: { $ifNull: ['$_opps.expectedValue', 0] },
+    // Cuatro lecturas independientes: a la vez. La de citas por agente no tumba el informe.
+    const citaMatch = {
+      clinic: clinicOid, // mismo alcance que el resto del informe: la clínica ancla del CRM
+      createdByRole: { $in: ['call_center', 'marketing'] },
+      ...(range ? { date: range } : {}),
+    };
+    const [[agg], chatsPorDia, anunciosAgg, citasAgg] = await Promise.all([
+      Conversation.aggregate([
+        { $match: { ...base, ...opportunities.hasOpportunityFilter() } },
+        { $addFields: { _opps: opportunities.AGG_FLATTEN } },
+        { $unwind: '$_opps' },
+        {
+          $addFields: {
+            _created: { $ifNull: ['$_opps.createdAt', '$createdAt'] },
+            _stage: { $ifNull: ['$_opps.stage', 'nuevo'] },
+            _value: { $ifNull: ['$_opps.expectedValue', 0] },
+          },
         },
-      },
-      { $addFields: { _stageAt: { $ifNull: ['$_opps.stageChangedAt', '$_created'] } } },
-      /**
-       * CADA FACET PONE SU PROPIA FECHA (sep-2026, a petición de la clínica).
-       *
-       * El rango estaba ANTES del facet y filtraba TODO por la fecha de CREACIÓN
-       * de la oportunidad: una oportunidad nacida hace cuarenta días que hoy se
-       * marcó 'agendado' quedaba fuera de la cápsula «Agendadas» y de la serie
-       * del día — el usuario contaba 10 agendados en la mañana y la página
-       * mostraba 3. Ahora:
-       *   · lo que se pregunta POR NACIMIENTO (embudo, tabla, serie de creadas)
-       *     sigue filtrando por `_created`;
-       *   · lo que se pregunta POR ENTRADA A UNA ETAPA (agendadas, ganadas,
-       *     serie de etapas, motivos de pérdida) filtra por `_stageAt`.
-       */
-      {
-        $facet: {
-          porEtapa: [
-            ...(range ? [{ $match: { _created: range } }] : []),
-            { $group: { _id: '$_stage', count: { $sum: 1 }, value: { $sum: '$_value' } } },
-          ],
-          // En cuántos CHATS distintos están esas oportunidades. Es la respuesta a
-          // «¿por qué hay más oportunidades que chats nuevos?»: un mismo chat puede
-          // tener varias (cada anuncio en el que hace clic la persona crea la suya)
-          // y una oportunidad de hoy puede estar en un chat de hace un mes.
-          chatsConOportunidad: [
-            ...(range ? [{ $match: { _created: range } }] : []),
-            { $group: { _id: '$_id' } },
-            { $count: 'n' },
-          ],
-          // Clasificación POR OPORTUNIDAD: qué son esas oportunidades y cómo va
-          // cada una por el embudo.
-          porOportunidad: [
-            ...(range ? [{ $match: { _created: range } }] : []),
-            {
-              $group: {
-                _id: OPP_LABEL,
-                total: { $sum: 1 },
-                value: { $sum: '$_value' },
-                desdeAnuncio: {
-                  $sum: { $cond: [{ $gt: [{ $strLenCP: { $ifNull: ['$_opps.attribution.adId', ''] } }, 0] }, 1, 0] },
+        { $addFields: { _stageAt: { $ifNull: ['$_opps.stageChangedAt', '$_created'] } } },
+        /**
+         * CADA FACET PONE SU PROPIA FECHA (sep-2026, a petición de la clínica).
+         *
+         * El rango estaba ANTES del facet y filtraba TODO por la fecha de CREACIÓN
+         * de la oportunidad: una oportunidad nacida hace cuarenta días que hoy se
+         * marcó 'agendado' quedaba fuera de la cápsula «Agendadas» y de la serie
+         * del día — el usuario contaba 10 agendados en la mañana y la página
+         * mostraba 3. Ahora:
+         *   · lo que se pregunta POR NACIMIENTO (embudo, tabla, serie de creadas)
+         *     sigue filtrando por `_created`;
+         *   · lo que se pregunta POR ENTRADA A UNA ETAPA (agendadas, ganadas,
+         *     serie de etapas, motivos de pérdida) filtra por `_stageAt`.
+         */
+        {
+          $facet: {
+            porEtapa: [
+              ...(range ? [{ $match: { _created: range } }] : []),
+              { $group: { _id: '$_stage', count: { $sum: 1 }, value: { $sum: '$_value' } } },
+            ],
+            // En cuántos CHATS distintos están esas oportunidades. Es la respuesta a
+            // «¿por qué hay más oportunidades que chats nuevos?»: un mismo chat puede
+            // tener varias (cada anuncio en el que hace clic la persona crea la suya)
+            // y una oportunidad de hoy puede estar en un chat de hace un mes.
+            chatsConOportunidad: [
+              ...(range ? [{ $match: { _created: range } }] : []),
+              { $group: { _id: '$_id' } },
+              { $count: 'n' },
+            ],
+            // Clasificación POR OPORTUNIDAD: qué son esas oportunidades y cómo va
+            // cada una por el embudo.
+            porOportunidad: [
+              ...(range ? [{ $match: { _created: range } }] : []),
+              {
+                $group: {
+                  _id: OPP_LABEL,
+                  total: { $sum: 1 },
+                  value: { $sum: '$_value' },
+                  desdeAnuncio: {
+                    $sum: { $cond: [{ $gt: [{ $strLenCP: { $ifNull: ['$_opps.attribution.adId', ''] } }, 0] }, 1, 0] },
+                  },
+                  nuevo: cuentaEtapa('nuevo'),
+                  contactado: cuentaEtapa('contactado'),
+                  interesado: cuentaEtapa('interesado'),
+                  agendado: cuentaEtapa('agendado'),
+                  ganado: cuentaEtapa('ganado'),
+                  perdido: cuentaEtapa('perdido'),
                 },
-                nuevo: cuentaEtapa('nuevo'),
-                contactado: cuentaEtapa('contactado'),
-                interesado: cuentaEtapa('interesado'),
-                agendado: cuentaEtapa('agendado'),
-                ganado: cuentaEtapa('ganado'),
-                perdido: cuentaEtapa('perdido'),
               },
-            },
-            { $sort: { total: -1 } },
-            // El tope es un freno contra un rango enorme, no un recorte: la
-            // página avisa cuando hay más nombres de los que dibuja. Antes eran
-            // 15 y el usuario contaba cuarenta filas de más — grave.
-            { $limit: 100 },
-          ],
-          // CUÁNTOS nombres de oportunidad distintos hay (con y sin recorte), para
-          // que la página diga «mostrando N de M» en vez de callar lo que falta.
-          nombresTotales: [
-            ...(range ? [{ $match: { _created: range } }] : []),
-            { $group: { _id: OPP_LABEL } },
-            { $count: 'n' },
-          ],
-          creadasPorDia: [
-            ...(range ? [{ $match: { _created: range } }] : []),
-            { $group: { _id: dayKey('$_created'), count: { $sum: 1 } } },
-          ],
-          etapaPorDia: [
-            { $match: { _stage: { $in: ['agendado', 'ganado'] } } },
-            // Por el DÍA EN QUE ENTRARON en la etapa: una oportunidad de hace
-            // dos meses que hoy se agendó es un agendado de HOY.
-            ...(range ? [{ $match: { _stageAt: range } }] : []),
-            { $group: { _id: { day: dayKey('$_stageAt'), stage: '$_stage' }, count: { $sum: 1 } } },
-          ],
-          // ENTRADAS a la etapa dentro del rango, sin importar cuándo nació la
-          // oportunidad: es la cifra que contesta «cuántas se agendaron / se
-          // ganaron EN ESTE RANGO» (las cápsulas de arriba).
-          entradasAgendado: [
-            { $match: { _stage: 'agendado', ...(range ? { _stageAt: range } : {}) } },
-            { $group: { _id: null, count: { $sum: 1 }, value: { $sum: '$_value' } } },
-          ],
-          entradasGanado: [
-            { $match: { _stage: 'ganado', ...(range ? { _stageAt: range } : {}) } },
-            { $group: { _id: null, count: { $sum: 1 }, value: { $sum: '$_value' } } },
-          ],
-          porCanal: [
-            ...(range ? [{ $match: { _created: range } }] : []),
-            { $group: { _id: { $ifNull: ['$channel', 'whatsapp'] }, count: { $sum: 1 } } },
-          ],
-          // EMBUDO DE ASISTENCIA (sep-2026, a petición de la clínica): de las
-          // oportunidades del rango, cuántos CONTACTOS escribieron, cuántos
-          // AGENDARON cita (oportunidad con cita vinculada) y de esas cuántas
-          // citas terminaron ASISTIDAS/COMPLETADAS — el paciente de verdad fue.
-          funnelAsistencia: [
-            ...(range ? [{ $match: { _created: range } }] : []),
-            {
-              $lookup: {
-                from: 'appointments',
-                localField: '_opps.appointment',
-                foreignField: '_id',
-                as: '_cita',
+              { $sort: { total: -1 } },
+              // El tope es un freno contra un rango enorme, no un recorte: la
+              // página avisa cuando hay más nombres de los que dibuja. Antes eran
+              // 15 y el usuario contaba cuarenta filas de más — grave.
+              { $limit: 100 },
+            ],
+            // CUÁNTOS nombres de oportunidad distintos hay (con y sin recorte), para
+            // que la página diga «mostrando N de M» en vez de callar lo que falta.
+            nombresTotales: [
+              ...(range ? [{ $match: { _created: range } }] : []),
+              { $group: { _id: OPP_LABEL } },
+              { $count: 'n' },
+            ],
+            creadasPorDia: [
+              ...(range ? [{ $match: { _created: range } }] : []),
+              { $group: { _id: dayKey('$_created'), count: { $sum: 1 } } },
+            ],
+            etapaPorDia: [
+              { $match: { _stage: { $in: ['agendado', 'ganado'] } } },
+              // Por el DÍA EN QUE ENTRARON en la etapa: una oportunidad de hace
+              // dos meses que hoy se agendó es un agendado de HOY.
+              ...(range ? [{ $match: { _stageAt: range } }] : []),
+              { $group: { _id: { day: dayKey('$_stageAt'), stage: '$_stage' }, count: { $sum: 1 } } },
+            ],
+            // ENTRADAS a la etapa dentro del rango, sin importar cuándo nació la
+            // oportunidad: es la cifra que contesta «cuántas se agendaron / se
+            // ganaron EN ESTE RANGO» (las cápsulas de arriba).
+            entradasAgendado: [
+              { $match: { _stage: 'agendado', ...(range ? { _stageAt: range } : {}) } },
+              { $group: { _id: null, count: { $sum: 1 }, value: { $sum: '$_value' } } },
+            ],
+            entradasGanado: [
+              { $match: { _stage: 'ganado', ...(range ? { _stageAt: range } : {}) } },
+              { $group: { _id: null, count: { $sum: 1 }, value: { $sum: '$_value' } } },
+            ],
+            porCanal: [
+              ...(range ? [{ $match: { _created: range } }] : []),
+              { $group: { _id: { $ifNull: ['$channel', 'whatsapp'] }, count: { $sum: 1 } } },
+            ],
+            // EMBUDO DE ASISTENCIA (sep-2026, a petición de la clínica): de las
+            // oportunidades del rango, cuántos CONTACTOS escribieron, cuántos
+            // AGENDARON cita (oportunidad con cita vinculada) y de esas cuántas
+            // citas terminaron ASISTIDAS/COMPLETADAS — el paciente de verdad fue.
+            funnelAsistencia: [
+              ...(range ? [{ $match: { _created: range } }] : []),
+              {
+                $lookup: {
+                  from: 'appointments',
+                  localField: '_opps.appointment',
+                  foreignField: '_id',
+                  as: '_cita',
+                },
               },
-            },
-            { $addFields: { _cita: { $arrayElemAt: ['$_cita', 0] } } },
-            {
-              $group: {
-                _id: '$_id', // un grupo por CHAT = un contacto
-                oportunidades: { $sum: 1 },
-                agendaron: { $sum: { $cond: [{ $ifNull: ['$_opps.appointment', false] }, 1, 0] } },
-                asistieron: {
-                  $sum: {
-                    $cond: [{ $in: [{ $ifNull: ['$_cita.status', ''] }, ['asistida', 'completada']] }, 1, 0],
+              { $addFields: { _cita: { $arrayElemAt: ['$_cita', 0] } } },
+              {
+                $group: {
+                  _id: '$_id', // un grupo por CHAT = un contacto
+                  oportunidades: { $sum: 1 },
+                  agendaron: { $sum: { $cond: [{ $ifNull: ['$_opps.appointment', false] }, 1, 0] } },
+                  asistieron: {
+                    $sum: {
+                      $cond: [{ $in: [{ $ifNull: ['$_cita.status', ''] }, ['asistida', 'completada']] }, 1, 0],
+                    },
                   },
                 },
               },
-            },
-            {
-              $group: {
-                _id: null,
-                contactos: { $sum: 1 },
-                oportunidades: { $sum: '$oportunidades' },
-                agendaron: { $sum: '$agendaron' },
-                contactosAgendaron: { $sum: { $cond: [{ $gt: ['$agendaron', 0] }, 1, 0] } },
-                asistieron: { $sum: '$asistieron' },
-                contactosAsistieron: { $sum: { $cond: [{ $gt: ['$asistieron', 0] }, 1, 0] } },
+              {
+                $group: {
+                  _id: null,
+                  contactos: { $sum: 1 },
+                  oportunidades: { $sum: '$oportunidades' },
+                  agendaron: { $sum: '$agendaron' },
+                  contactosAgendaron: { $sum: { $cond: [{ $gt: ['$agendaron', 0] }, 1, 0] } },
+                  asistieron: { $sum: '$asistieron' },
+                  contactosAsistieron: { $sum: { $cond: [{ $gt: ['$asistieron', 0] }, 1, 0] } },
+                },
               },
-            },
-          ],
-          // Servicios: solo se cuentan oportunidades, NO se suma el valor — una
-          // oportunidad con tres servicios repartiría su importe tres veces.
-          servicios: [
-            ...(range ? [{ $match: { _created: range } }] : []),
-            { $unwind: '$_opps.interestedIn' },
-            { $group: { _id: { $ifNull: ['$_opps.interestedIn.name', 'Sin nombre'] }, count: { $sum: 1 } } },
-            { $sort: { count: -1 } },
-            { $limit: 10 },
-          ],
-          motivosPerdida: [
-            { $match: { _stage: 'perdido' } },
-            // Por cuándo se PERDIERON, no por cuándo nacieron.
-            ...(range ? [{ $match: { _stageAt: range } }] : []),
-            { $group: { _id: { $ifNull: ['$_opps.lostReason', ''] }, count: { $sum: 1 } } },
-            { $sort: { count: -1 } },
-            { $limit: 8 },
-          ],
+            ],
+            // Servicios: solo se cuentan oportunidades, NO se suma el valor — una
+            // oportunidad con tres servicios repartiría su importe tres veces.
+            servicios: [
+              ...(range ? [{ $match: { _created: range } }] : []),
+              { $unwind: '$_opps.interestedIn' },
+              { $group: { _id: { $ifNull: ['$_opps.interestedIn.name', 'Sin nombre'] }, count: { $sum: 1 } } },
+              { $sort: { count: -1 } },
+              { $limit: 10 },
+            ],
+            motivosPerdida: [
+              { $match: { _stage: 'perdido' } },
+              // Por cuándo se PERDIERON, no por cuándo nacieron.
+              ...(range ? [{ $match: { _stageAt: range } }] : []),
+              { $group: { _id: { $ifNull: ['$_opps.lostReason', ''] }, count: { $sum: 1 } } },
+              { $sort: { count: -1 } },
+              { $limit: 8 },
+            ],
+          },
         },
-      },
+      ]),
+      // Chats ENTRADOS en el rango (no "los últimos 300"): misma serie diaria.
+      Conversation.aggregate([
+        { $match: { ...base, ...(range ? { createdAt: range } : {}) } },
+        { $group: { _id: dayKey('$createdAt'), count: { $sum: 1 } } },
+      ]),
+      // Por anuncio (ver «CHATS POR ANUNCIO» abajo).
+      Conversation.aggregate([
+        {
+          $match: {
+            ...base,
+            ...(range ? { createdAt: range } : {}),
+            'attribution.adId': { $nin: ['', null] },
+          },
+        },
+        {
+          $group: {
+            _id: '$attribution.adId',
+            titular: { $last: '$attribution.campaign' },
+            chats: { $sum: 1 },
+          },
+        },
+        { $sort: { chats: -1 } },
+      ]),
+      require('../models/Appointment').aggregate([
+        { $match: citaMatch },
+        {
+          $group: {
+            _id: '$createdBy',
+            nombre: { $first: '$createdByName' },
+            total: { $sum: 1 },
+            asistidas: { $sum: { $cond: [{ $eq: ['$status', 'asistida'] }, 1, 0] } },
+            completadas: { $sum: { $cond: [{ $eq: ['$status', 'completada'] }, 1, 0] } },
+          },
+        },
+        { $lookup: { from: 'users', localField: '_id', foreignField: '_id', as: '_u' } },
+        {
+          $addFields: {
+            agente: { $ifNull: [{ $arrayElemAt: ['$_u.name', 0] }, '$nombre'] },
+          },
+        },
+        { $sort: { total: -1 } },
+        { $limit: 12 },
+      ]).catch((err) => {
+        console.warn('[analytics] no se pudo calcular citas por agente:', err.message);
+        return [];
+      }),
     ]);
 
-    // Chats ENTRADOS en el rango (no "los últimos 300"): misma serie diaria.
-    const chatsPorDia = await Conversation.aggregate([
-      { $match: { ...base, ...(range ? { createdAt: range } : {}) } },
-      { $group: { _id: dayKey('$createdAt'), count: { $sum: 1 } } },
-    ]);
 
     /**
      * CHATS POR ANUNCIO.
@@ -2881,23 +2938,6 @@ exports.opportunityAnalytics = async (req, res) => {
      * que tenemos. Dos anuncios distintos pueden compartir titular: se agrupa por
      * el id y solo se desempata en la etiqueta.
      */
-    const anunciosAgg = await Conversation.aggregate([
-      {
-        $match: {
-          ...base,
-          ...(range ? { createdAt: range } : {}),
-          'attribution.adId': { $nin: ['', null] },
-        },
-      },
-      {
-        $group: {
-          _id: '$attribution.adId',
-          titular: { $last: '$attribution.campaign' },
-          chats: { $sum: 1 },
-        },
-      },
-      { $sort: { chats: -1 } },
-    ]);
 
     const facets = agg || {};
     const etapaMap = Object.fromEntries((facets.porEtapa || []).map((r) => [r._id, r]));
@@ -3096,44 +3136,13 @@ exports.opportunityAnalytics = async (req, res) => {
      * la agenda sella al crear la cita (utils/appointmentBooker.js). Se cuentan
      * también las que el paciente asistió (asistida/completada).
      */
-    let porAgenteCitas = [];
-    try {
-      const Appointment = require('../models/Appointment');
-      const citaMatch = {
-        clinic: clinicOid, // mismo alcance que el resto del informe: la clínica ancla del CRM
-        createdByRole: { $in: ['call_center', 'marketing'] },
-        ...(range ? { date: range } : {}),
-      };
-      const citasAgg = await Appointment.aggregate([
-        { $match: citaMatch },
-        {
-          $group: {
-            _id: '$createdBy',
-            nombre: { $first: '$createdByName' },
-            total: { $sum: 1 },
-            asistidas: { $sum: { $cond: [{ $eq: ['$status', 'asistida'] }, 1, 0] } },
-            completadas: { $sum: { $cond: [{ $eq: ['$status', 'completada'] }, 1, 0] } },
-          },
-        },
-        { $lookup: { from: 'users', localField: '_id', foreignField: '_id', as: '_u' } },
-        {
-          $addFields: {
-            agente: { $ifNull: [{ $arrayElemAt: ['$_u.name', 0] }, '$nombre'] },
-          },
-        },
-        { $sort: { total: -1 } },
-        { $limit: 12 },
-      ]);
-      porAgenteCitas = citasAgg.map((r) => ({
-        agente: r.agente || 'Sin nombre',
-        total: r.total,
-        asistidas: r.asistidas,
-        completadas: r.completadas,
-        atendidas: r.asistidas + r.completadas,
-      }));
-    } catch (err) {
-      console.warn('[analytics] no se pudo calcular citas por agente:', err.message);
-    }
+    const porAgenteCitas = citasAgg.map((r) => ({
+      agente: r.agente || 'Sin nombre',
+      total: r.total,
+      asistidas: r.asistidas,
+      completadas: r.completadas,
+      atendidas: r.asistidas + r.completadas,
+    }));
 
     res.json({
       range: { from: req.query.from || '', to: req.query.to || '' },
@@ -5282,43 +5291,8 @@ exports.getAgentActivity = async (req, res) => {
     // Margen de cortesía antes de dar un día por "entró tarde".
     const toleranceMinutes = Math.max(0, Number(req.query.toleranceMinutes) || 10);
 
-    const activity = await Message.aggregate([
-      {
-        $match: {
-          clinic: clinicOid,
-          kind: 'message',
-          direction: 'out',
-          sentBy: { $ne: null },
-          isAutoReply: { $ne: true },
-          isBroadcast: { $ne: true },
-          ...(range ? { createdAt: range } : {}),
-        },
-      },
-      {
-        $group: {
-          _id: { agent: '$sentBy', day: dayKey('$createdAt') },
-          firstAt: { $min: '$createdAt' },
-          lastAt: { $max: '$createdAt' },
-          messages: { $sum: 1 },
-          // Un chat con veinte mensajes es UN chat atendido.
-          chats: { $addToSet: '$conversation' },
-        },
-      },
-      {
-        $project: {
-          _id: 0,
-          agent: '$_id.agent',
-          day: '$_id.day',
-          firstAt: 1,
-          lastAt: 1,
-          messages: 1,
-          chats: { $size: '$chats' },
-        },
-      },
-    ]);
-
     /**
-     * MENSAJES POR FRANJA. El resumen de arriba solo sabe el primero y el último
+     * MENSAJES POR FRANJA. El resumen del día solo sabe el primero y el último
      * del día, y con eso el turno se mira como un bloque de la primera franja a
      * la última — el hueco del almuerzo queda dentro. Quien trabaja de 08:00 a
      * 12:00 y de 14:00 a 18:00 aparecía cumpliendo aunque escribiera a las 13:00,
@@ -5327,6 +5301,9 @@ exports.getAgentActivity = async (req, res) => {
      * Aquí se cuentan los mensajes por tramos de 15 minutos (las franjas se
      * configuran en horas y cuartos), que es lo que permite decir después
      * cuántos cayeron DENTRO de sus franjas y cuántos fuera.
+     *
+     * El resumen del día se arma sumando los tramos: antes eran dos lecturas
+     * iguales de todos los mensajes del período, una detrás de otra.
      */
     const tramos = await Message.aggregate([
       {
@@ -5334,7 +5311,8 @@ exports.getAgentActivity = async (req, res) => {
           clinic: clinicOid,
           kind: 'message',
           direction: 'out',
-          sentBy: { $ne: null },
+          // Con autor. Escrito así para que use el índice parcial de Message.
+          sentBy: { $type: 'objectId' },
           isAutoReply: { $ne: true },
           isBroadcast: { $ne: true },
           ...(range ? { createdAt: range } : {}),
@@ -5361,17 +5339,31 @@ exports.getAgentActivity = async (req, res) => {
             },
           },
           messages: { $sum: 1 },
+          firstAt: { $min: '$createdAt' },
+          lastAt: { $max: '$createdAt' },
+          chats: { $addToSet: '$conversation' },
         },
       },
     ]);
 
     // agente|día → [{ minuto, messages }]
     const tramosPorDia = new Map();
+    const resumenPorDia = new Map();
     for (const t of tramos) {
       const k = `${String(t._id.agent)}|${t._id.day}`;
+      const dia = resumenPorDia.get(k)
+        || { agent: t._id.agent, day: t._id.day, firstAt: t.firstAt, lastAt: t.lastAt, messages: 0, chats: new Set() };
+      if (t.firstAt < dia.firstAt) dia.firstAt = t.firstAt;
+      if (t.lastAt > dia.lastAt) dia.lastAt = t.lastAt;
+      dia.messages += t.messages;
+      // Un chat con veinte mensajes es UN chat atendido, aunque caigan en tramos distintos.
+      for (const c of t.chats) dia.chats.add(String(c));
+      resumenPorDia.set(k, dia);
       if (!tramosPorDia.has(k)) tramosPorDia.set(k, []);
       tramosPorDia.get(k).push({ minuto: t._id.tramo * 15, messages: t.messages });
     }
+
+    const activity = [...resumenPorDia.values()].map((d) => ({ ...d, chats: d.chats.size }));
 
     // Los asesores del call center + cualquiera que haya escrito en el periodo
     // (un admin que entra a responder también sale en el panel).
@@ -5512,8 +5504,13 @@ exports.getStats = async (req, res) => {
     // sobre los chats que ENTRARON en el periodo.
     const match = { clinic: clinicOid, ...(range ? { createdAt: range } : {}) };
 
+    // Tiempo de primera respuesta (promedio) por agente + SLA (conversaciones sin
+    // responder cuyo último mensaje es entrante y lleva más del umbral abierto).
+    const SLA_MINUTES = Number(req.query.slaMinutes || 60);
+    const slaCutoff = new Date(Date.now() - SLA_MINUTES * 60000);
+
     // `funnel`, no `opportunities`: ese nombre es el del módulo de etapas.
-    const [byStatus, funnel, featuredCount, byAgent] = await Promise.all([
+    const [byStatus, funnel, featuredCount, byAgent, firstResponses, unanswered, appointmentsByAgent] = await Promise.all([
       Conversation.aggregate([
         { $match: match },
         { $group: { _id: '$status', count: { $sum: 1 } } },
@@ -5566,13 +5563,6 @@ exports.getStats = async (req, res) => {
         },
         { $sort: { total: -1 } },
       ]),
-    ]);
-
-    // Tiempo de primera respuesta (promedio) por agente + SLA (conversaciones sin
-    // responder cuyo último mensaje es entrante y lleva más del umbral abierto).
-    const SLA_MINUTES = Number(req.query.slaMinutes || 60);
-    const slaCutoff = new Date(Date.now() - SLA_MINUTES * 60000);
-    const [firstResponses, unanswered, appointmentsByAgent] = await Promise.all([
       Conversation.find({ ...match, firstResponseAt: { $ne: null } })
         .select('assignedTo firstResponseBy createdAt firstResponseAt')
         .lean(),
@@ -5597,11 +5587,13 @@ exports.getStats = async (req, res) => {
             from: 'conversations',
             localField: 'conversation',
             foreignField: '_id',
+            // Solo se comprueba que el chat sea de este CRM: sin esto la base
+            // cargaba cada conversación entera.
+            pipeline: [{ $match: { clinic: clinicOid } }, { $project: { _id: 1 } }],
             as: 'conv',
           },
         },
-        { $unwind: '$conv' },
-        { $match: { 'conv.clinic': clinicOid } },
+        { $match: { 'conv.0': { $exists: true } } },
         {
           $group: {
             _id: '$createdBy',

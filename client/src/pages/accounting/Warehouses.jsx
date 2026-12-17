@@ -68,7 +68,7 @@ export default function Warehouses() {
   }, []);
 
   useEffect(() => {
-    if (showTransfer) api.get('/products', { params: { includeDisabled: 'true' } }).then((r) => setProducts((r.data || []).filter((p) => !p.unlimited))).catch(() => {});
+    if (showTransfer) api.get('/products', { params: { includeDisabled: 'true', ligero: 1 } }).then((r) => setProducts((r.data || []).filter((p) => !p.unlimited))).catch(() => {});
   }, [showTransfer]);
   useEffect(() => {
     if (!show) return;

@@ -23,10 +23,17 @@ module.exports = async function reconcileAppointmentSales(appointments) {
   // Una venta del extremo del margen también puede corresponder a otra cita
   // siete días más allá. Consultarlas evita que el filtro de doctor o fecha
   // haga desaparecer competidores y convierta una coincidencia ambigua en única.
-  const candidates = await Appointment.find({ patient: { $in: patients }, date: { $gte: new Date(+min - margin), $lte: new Date(+max + margin) }, status: { $in: ['asistida', 'completada'] } })
-    .select('patient clinic date serviceItem serviceName additionalServices isCanje isCortesia noChargeServices').lean();
-  const services = await Service.find({ _id: { $in: candidates.flatMap((a) => [a.serviceItem, ...(a.additionalServices || []).map((i) => i.serviceItem)]).filter(Boolean) } })
-    .select('_id product name').lean();
+  const [candidates, sales] = await Promise.all([
+    Appointment.find({ patient: { $in: patients }, date: { $gte: new Date(+min - margin), $lte: new Date(+max + margin) }, status: { $in: ['asistida', 'completada'] } })
+      .select('patient clinic date serviceItem serviceName additionalServices isCanje isCortesia noChargeServices').lean(),
+    Sale.find({ patient: { $in: patients }, status: 'completada', appointment: null, $or: [
+      { date: { $gte: min, $lte: max } }, { date: null, createdAt: { $gte: min, $lte: max } },
+    ] }).select('patient clinic date createdAt items total invoice').lean(),
+  ]);
+  const [services, packages] = await Promise.all([Service.find({ _id: { $in: candidates.flatMap((a) => [a.serviceItem, ...(a.additionalServices || []).map((i) => i.serviceItem)]).filter(Boolean) } })
+    .select('_id product name').lean(),
+  require('../models/PrepaidService').find({ sale: { $in: sales.map((v) => v._id) }, status: 'activo' }).select('sale').lean(),
+  ]);
   const serviceMap = new Map(services.map((s) => [id(s), s]));
   const candidatesByPatient = new Map();
   for (const a of candidates) {
@@ -40,10 +47,6 @@ module.exports = async function reconcileAppointmentSales(appointments) {
     if (!candidatesByPatient.has(patientId)) candidatesByPatient.set(patientId, []);
     candidatesByPatient.get(patientId).push(candidate);
   }
-  const sales = await Sale.find({ patient: { $in: patients }, status: 'completada', appointment: null, $or: [
-    { date: { $gte: min, $lte: max } }, { date: null, createdAt: { $gte: min, $lte: max } },
-  ] }).select('patient clinic date createdAt items total invoice').lean();
-  const packages = await require('../models/PrepaidService').find({ sale: { $in: sales.map((v) => v._id) }, status: 'activo' }).select('sale').lean();
   const packageSales = new Set(packages.map((p) => id(p.sale)));
   const requested = new Set(appointments.map(id));
   const result = [];

@@ -44,7 +44,7 @@ export default function CostosVentaReport() {
 
   useEffect(() => {
     api.get('/inventory-advanced/categories', { params: { catalog: 'company' } }).then((r) => setCategorias(r.data || [])).catch(() => {});
-    api.get('/products', { params: { includeDisabled: 'true' } }).then((r) => setProducts(r.data || [])).catch(() => {});
+    api.get('/products', { params: { includeDisabled: 'true', ligero: 'lista' } }).then((r) => setProducts(r.data || [])).catch(() => {});
     api.get('/inventory-advanced/warehouses').then((r) => setBodegas(r.data || [])).catch(() => {});
   }, []);
 

@@ -15,13 +15,21 @@ const matches = (recipe, item) => recipeItems(recipe).some((i) => i.product ? id
 module.exports = async function prescribedProductSales(req, { s, allowed, selected }) {
   const productFilter = req.query.product || '';
   if (productFilter && !require('mongoose').isValidObjectId(productFilter)) throw Object.assign(new Error('Producto inválido'), { status: 400 });
-  const sales = await Sale.find({ ...s.clinicFilter, status: 'completada', $or: [
-    { date: { $gte: s.start, $lte: s.end } }, { date: null, createdAt: { $gte: s.start, $lte: s.end } },
-  ] }).select('clinic patient clientName items total paid balance date createdAt invoice receta').populate('clinic', 'name nombreComercial').lean();
+  const [sales, appointments] = await Promise.all([
+    Sale.find({ ...s.clinicFilter, status: 'completada', $or: [
+      { date: { $gte: s.start, $lte: s.end } }, { date: null, createdAt: { $gte: s.start, $lte: s.end } },
+    ] }).select('clinic patient clientName items total paid balance date createdAt invoice receta').populate('clinic', 'name nombreComercial').lean(),
+    // Pacientes únicos con atención completada; no contar asignaciones pendientes.
+    Appointment.find({ ...s.clinicFilter, date: { $gte: s.start, $lte: s.end },
+      status: { $nin: ['cancelada', 'no_asistio'] },
+      $or: [{ 'turns.user': { $in: [...selected] } }, { 'serviceAttendants.doctors': { $in: [...selected] } }, { doctor: { $in: [...selected] } }, { attendedByNurse: { $in: [...selected] } }],
+    }).select('patient doctor attendedByNurse serviceAttendants status turns.kind turns.user turns.status').lean(),
+  ]);
   const [records, products, patients, invoiceLabels] = await Promise.all([
     ClinicalRecord.find({ $or: [{ patient: { $in: sales.map((v) => v.patient).filter(Boolean) } },
       { 'followUps._id': { $in: sales.map((v) => v.receta?.followUp).filter(Boolean) } }] })
-      .select('patient followUps._id followUps.createdBy followUps.createdByRole followUps.fecha followUps.recetaItems').lean(),
+      .select('patient followUps._id followUps.createdBy followUps.createdByRole followUps.fecha'
+        + ' followUps.recetaItems.product followUps.recetaItems.name followUps.recetaItems.isService followUps.recetaItems.isSerum followUps.recetaItems.fromDerivacion').lean(),
     Product.find({ _id: { $in: sales.flatMap((v) => v.items.map((i) => i.product)).filter(Boolean) } }).select('name category').lean(),
     Patient.find({ _id: { $in: sales.map((v) => v.patient).filter(Boolean) } }).select('firstName lastName').lean(),
     invoiceNumbers(sales),
@@ -96,11 +104,6 @@ module.exports = async function prescribedProductSales(req, { s, allowed, select
   }
   const options = [...new Map(rows.map((r) => [r.productId, { _id: r.productId, name: r.product }])).values()].sort((a, b) => a.name.localeCompare(b.name));
   const filtered = rows.filter((r) => !productFilter || r.productId === productFilter);
-  // Pacientes únicos con atención completada; no contar asignaciones pendientes.
-  const appointments = await Appointment.find({ ...s.clinicFilter, date: { $gte: s.start, $lte: s.end },
-    status: { $nin: ['cancelada', 'no_asistio'] },
-    $or: [{ 'turns.user': { $in: [...selected] } }, { 'serviceAttendants.doctors': { $in: [...selected] } }, { doctor: { $in: [...selected] } }, { attendedByNurse: { $in: [...selected] } }],
-  }).select('patient doctor attendedByNurse serviceAttendants status turns.kind turns.user turns.status').lean();
   const attended = new Map();
   for (const appointment of appointments) {
     const kind = s.area === 'enfermeria' ? 'enfermeria' : 'doctor';

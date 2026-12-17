@@ -29,30 +29,6 @@ exports.check = async (req, res) => {
     const clinicId = mongoose.Types.ObjectId.createFromHexString(String(req.clinicId));
     const findings = [];
 
-    // 1. Partida doble global
-    const totalsAgg = await JournalEntry.aggregate([
-      { $match: { clinic: clinicId, status: 'CONTABILIZADO' } },
-      { $group: { _id: null, debit: { $sum: '$totalDebit' }, credit: { $sum: '$totalCredit' } } },
-    ]);
-    const gDebit = round2(totalsAgg[0]?.debit || 0);
-    const gCredit = round2(totalsAgg[0]?.credit || 0);
-    const globalBalanced = Math.abs(gDebit - gCredit) <= 0.01;
-    if (!globalBalanced) {
-      findings.push({ level: 'error', code: 'GLOBAL_UNBALANCED', message: `Mayor descuadrado: débitos ${gDebit} vs créditos ${gCredit}` });
-    }
-
-    // 2. Asientos individuales descuadrados
-    const unbalanced = await JournalEntry.aggregate([
-      { $match: { clinic: clinicId, status: 'CONTABILIZADO' } },
-      { $project: { number: 1, diff: { $abs: { $subtract: ['$totalDebit', '$totalCredit'] } } } },
-      { $match: { diff: { $gt: 0.01 } } },
-      { $limit: 50 },
-    ]);
-    if (unbalanced.length) {
-      findings.push({ level: 'error', code: 'ENTRY_UNBALANCED', message: `${unbalanced.length} asiento(s) descuadrado(s)`, sample: unbalanced.map((e) => e.number) });
-    }
-
-    // 3. Subledger vs cuenta de control del mayor
     async function ledgerBalanceFor(role) {
       const acc = await getAccount(req.clinicId, role);
       const agg = await AccountBalance.aggregate([
@@ -62,13 +38,52 @@ exports.check = async (req, res) => {
       return { acc, balance: round2((agg[0]?.debit || 0) - (agg[0]?.credit || 0)) };
     }
     async function subledgerBalance(Model) {
-      const docs = await Model.find({ clinic: req.clinicId, status: { $in: ['ABIERTO', 'PARCIAL'] } }).select('balance');
+      const docs = await Model.find({ clinic: req.clinicId, status: { $in: ['ABIERTO', 'PARCIAL'] } }).select('balance').lean();
       return round2(docs.reduce((s, d) => s + Number(d.balance || 0), 0));
     }
 
-    const cxc = await ledgerBalanceFor('clientes');
-    const obligations = await resolveReceivableEconomicObligations({ clinicId: req.clinicId });
-    const arDocs = await Receivable.find({ clinic: req.clinicId, status: { $in: ['ABIERTO', 'PARCIAL'] } }).select('_id balance').lean();
+    // Las comprobaciones no dependen unas de otras: se leen todas a la vez.
+    const localClosed = { clinic: req.clinicId, status: 'CONCILIADO', source: { $ne: 'CONTIFICO' } };
+    const [
+      totalsAgg, unbalanced, cxc, obligations, arDocs, cxp, apSub,
+      salesNoEntry, purchasesNoEntry, legacyReconciliations, unbalancedReconciliations,
+    ] = await Promise.all([
+      JournalEntry.aggregate([
+        { $match: { clinic: clinicId, status: 'CONTABILIZADO' } },
+        { $group: { _id: null, debit: { $sum: '$totalDebit' }, credit: { $sum: '$totalCredit' } } },
+      ]),
+      JournalEntry.aggregate([
+        { $match: { clinic: clinicId, status: 'CONTABILIZADO' } },
+        { $project: { number: 1, diff: { $abs: { $subtract: ['$totalDebit', '$totalCredit'] } } } },
+        { $match: { diff: { $gt: 0.01 } } },
+        { $limit: 50 },
+      ]),
+      ledgerBalanceFor('clientes'),
+      resolveReceivableEconomicObligations({ clinicId: req.clinicId }),
+      Receivable.find({ clinic: req.clinicId, status: { $in: ['ABIERTO', 'PARCIAL'] } }).select('_id balance').lean(),
+      ledgerBalanceFor('proveedores'),
+      subledgerBalance(Payable),
+      Sale.countDocuments({ clinic: req.clinicId, status: 'completada', journalEntry: null }),
+      PurchaseInvoice.countDocuments({ clinic: req.clinicId, status: { $in: ['REGISTRADA', 'PAGADA'] }, journalEntry: null }),
+      Reconciliation.countDocuments({ ...localClosed, adjustedDifference: null }),
+      Reconciliation.countDocuments({ ...localClosed,
+        $or: [{ adjustedDifference: { $gt: 0.01 } }, { adjustedDifference: { $lt: -0.01 } }] }),
+    ]);
+
+    // 1. Partida doble global
+    const gDebit = round2(totalsAgg[0]?.debit || 0);
+    const gCredit = round2(totalsAgg[0]?.credit || 0);
+    const globalBalanced = Math.abs(gDebit - gCredit) <= 0.01;
+    if (!globalBalanced) {
+      findings.push({ level: 'error', code: 'GLOBAL_UNBALANCED', message: `Mayor descuadrado: débitos ${gDebit} vs créditos ${gCredit}` });
+    }
+
+    // 2. Asientos individuales descuadrados
+    if (unbalanced.length) {
+      findings.push({ level: 'error', code: 'ENTRY_UNBALANCED', message: `${unbalanced.length} asiento(s) descuadrado(s)`, sample: unbalanced.map((e) => e.number) });
+    }
+
+    // 3. Subledger vs cuenta de control del mayor
     const paired = new Set();
     let arAmount = 0;
     for (const doc of arDocs) {
@@ -92,8 +107,6 @@ exports.check = async (req, res) => {
       findings.push({ level: 'warn', code: 'AR_MISMATCH', message: `CxC mayor (${cxc.balance}) ≠ subledger Receivables (${arSub}); diferencia ${cxcDiff}` });
     }
 
-    const cxp = await ledgerBalanceFor('proveedores');
-    const apSub = await subledgerBalance(Payable);
     // Proveedores es de naturaleza crédito: el saldo del mayor es negativo (credit>debit).
     const cxpLedger = round2(-cxp.balance);
     const cxpDiff = round2(cxpLedger - apSub);
@@ -102,23 +115,15 @@ exports.check = async (req, res) => {
     }
 
     // 4. Documentos con saldo pero sin asiento
-    const salesNoEntry = await Sale.countDocuments({ clinic: req.clinicId, status: 'completada', journalEntry: null });
     if (salesNoEntry > 0) {
       findings.push({ level: 'warn', code: 'SALE_NO_ENTRY', message: `${salesNoEntry} venta(s) completada(s) sin asiento contable` });
     }
-    const purchasesNoEntry = await PurchaseInvoice.countDocuments({ clinic: req.clinicId, status: { $in: ['REGISTRADA', 'PAGADA'] }, journalEntry: null });
     if (purchasesNoEntry > 0) {
       findings.push({ level: 'warn', code: 'PURCHASE_NO_ENTRY', message: `${purchasesNoEntry} compra(s) sin asiento contable` });
     }
 
     // Las hojas locales cerradas antes del saldo ajustado conservan sus cifras originales.
     // Se identifican para revisión documental; nunca se reabren ni se corrigen por suma.
-    const localClosed = { clinic: req.clinicId, status: 'CONCILIADO', source: { $ne: 'CONTIFICO' } };
-    const [legacyReconciliations, unbalancedReconciliations] = await Promise.all([
-      Reconciliation.countDocuments({ ...localClosed, adjustedDifference: null }),
-      Reconciliation.countDocuments({ ...localClosed,
-        $or: [{ adjustedDifference: { $gt: 0.01 } }, { adjustedDifference: { $lt: -0.01 } }] }),
-    ]);
     if (legacyReconciliations) findings.push({ level: 'warn', code: 'RECONCILIATION_LEGACY_UNVERIFIED',
       message: `${legacyReconciliations} conciliación(es) local(es) cerrada(s) antes del cálculo de partidas en tránsito; revisar contra el extracto` });
     if (unbalancedReconciliations) findings.push({ level: 'error', code: 'RECONCILIATION_UNBALANCED',

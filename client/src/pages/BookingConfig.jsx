@@ -41,7 +41,7 @@ export default function BookingConfig() {
     try {
       const [c, p] = await Promise.all([
         api.get('/booking-config'),
-        api.get('/products').catch(() => ({ data: [] })),
+        api.get('/products', { params: { ligero: 1 } }).catch(() => ({ data: [] })),
       ]);
       const all = Array.isArray(p.data) ? p.data : p.data?.items || [];
       // Solo servicios son reservables aquí; los insumos no. Los programas tienen

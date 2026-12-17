@@ -74,6 +74,10 @@ journalEntrySchema.index(
   { unique: true, partialFilterExpression: { reverses: { $type: 'objectId' } } }
 );
 
+// Libro diario por sucursal y fecha, y movimientos de una cuenta (mayor, bancos).
+journalEntrySchema.index({ clinic: 1, date: 1 });
+journalEntrySchema.index({ 'lines.account': 1, date: 1 });
+
 journalEntrySchema.pre('validate', function (next) {
   this.totalDebit = (this.lines || []).reduce((s, l) => s + (l.debit || 0), 0);
   this.totalCredit = (this.lines || []).reduce((s, l) => s + (l.credit || 0), 0);

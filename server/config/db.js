@@ -1,8 +1,18 @@
 const mongoose = require('mongoose');
+// Antes que cualquier modelo: ver el porqué en el propio archivo.
+require('./mongooseBatch');
+const { observarBase } = require('../middleware/slowRequests');
+
+let observada = false;
 
 const connectDB = async () => {
   try {
     await mongoose.connect(process.env.MONGODB_URI);
+    // index.js llama dos veces a esta función sobre la misma conexión.
+    if (!observada) {
+      observada = true;
+      observarBase(mongoose.connection.getClient());
+    }
     console.log('MongoDB conectado exitosamente');
     /**
      * UN ÍNDICE QUE NO SE PUDO CONSTRUIR TIENE QUE HACER RUIDO.

@@ -35,10 +35,12 @@ exports.attentionReport = async (req, res) => {
     if (doctor) query.doctor = doctor;
 
     const appts = await Appointment.find(query)
+      .select('date doctor attendedByNurse patient services')
       .populate('doctor', 'name')
       .populate('attendedByNurse', 'name')
       .populate('patient', 'firstName lastName')
-      .populate('services.product', 'name');
+      .populate('services.product', 'name')
+      .lean();
 
     const providers = {};
     const addAttention = (id, name, type, apt) => {

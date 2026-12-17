@@ -385,15 +385,13 @@ async function anularDeVenta({ saleId, session }) {
 async function enriquecerCitas(citas, { disponibles = false } = {}) {
   if (!citas.length) return citas;
   const ids = citas.map((c) => idDe(c._id));
-  const conUso = await PrepaidService.find({ 'uses.appointment': { $in: ids }, status: 'activo' }).lean();
-
-  let paquetesDelPaciente = [];
-  if (disponibles) {
-    const pacientes = [...new Set(citas.map((c) => idDe(c.patient)).filter(Boolean))];
-    if (pacientes.length) {
-      paquetesDelPaciente = await PrepaidService.find({ patient: { $in: pacientes }, status: 'activo' }).lean();
-    }
-  }
+  const pacientes = disponibles ? [...new Set(citas.map((c) => idDe(c.patient)).filter(Boolean))] : [];
+  // Tres lecturas sin dependencia entre ellas: van juntas (la agenda pasa por aquí en cada carga).
+  const [conUso, paquetesDelPaciente, productos] = await Promise.all([
+    PrepaidService.find({ 'uses.appointment': { $in: ids }, status: 'activo' }).lean(),
+    pacientes.length ? PrepaidService.find({ patient: { $in: pacientes }, status: 'activo' }).lean() : [],
+    disponibles ? productosDeCitas(citas) : new Map(),
+  ]);
   const todos = new Map();
   for (const p of [...conUso, ...paquetesDelPaciente]) todos.set(String(p._id), p);
   const clases = await clasificarUsos([...todos.values()]);
@@ -407,7 +405,6 @@ async function enriquecerCitas(citas, { disponibles = false } = {}) {
     c.apartadas.forEach((u) => anotar(String(u.appointment), { ...base, apartada: true }));
   }
 
-  const productos = disponibles ? await productosDeCitas(citas) : new Map();
   const empresaDe = new Map();
   for (const c of citas) {
     const id = idDe(c._id);

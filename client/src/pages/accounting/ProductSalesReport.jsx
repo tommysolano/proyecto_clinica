@@ -70,7 +70,7 @@ export default function ProductSalesReport() {
   const [verDocs, setVerDocs] = useState(50);
 
   useEffect(() => {
-    api.get('/products', { params: { includeDisabled: 'true' } }).then((r) => setProducts(r.data || [])).catch(() => {});
+    api.get('/products', { params: { includeDisabled: 'true', ligero: 'lista' } }).then((r) => setProducts(r.data || [])).catch(() => {});
     api.get('/inventory-advanced/categories', { params: { catalog: 'company' } }).then((r) => setCategorias(r.data || [])).catch(() => {});
     api.get('/cost-centers', { params: { scope: 'company' } }).then((r) => setCentros(r.data || [])).catch(() => {});
   }, []);

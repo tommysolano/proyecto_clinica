@@ -52,7 +52,7 @@ export default function TransferRequests() {
   }, []);
   useEffect(() => {
     if (!nueva) return;
-    api.get('/products').then((r) => setProducts((r.data || []).filter(esTrasladable))).catch(() => {});
+    api.get('/products', { params: { ligero: 1 } }).then((r) => setProducts((r.data || []).filter(esTrasladable))).catch(() => {});
     api.get('/transfer-requests/stock').then((r) => setStockBodegas(r.data || {})).catch(() => setStockBodegas({}));
   }, [nueva]);
 

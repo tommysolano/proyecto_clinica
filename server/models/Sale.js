@@ -294,6 +294,10 @@ saleSchema.index(
 saleSchema.index({ patient: 1 });
 // Cobros de las citas visibles en la agenda.
 saleSchema.index({ appointment: 1, status: 1, createdAt: 1 });
+// Ventas, caja y reportes filtran por sucursal y fecha: con solo `clinic` se leían
+// todas las ventas de la sucursal para quedarse con las del rango.
+// Ascendente a propósito: quien no pide orden sigue recibiendo el de creación.
+saleSchema.index({ clinic: 1, createdAt: 1 });
 
 // Generar saleNumber por clínica
 saleSchema.pre('save', async function (next) {

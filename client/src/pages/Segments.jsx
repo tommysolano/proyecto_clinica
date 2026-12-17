@@ -51,7 +51,7 @@ export default function Segments() {
     try {
       const [segs, prods, zs] = await Promise.all([
         api.get('/segments'),
-        api.get('/products').catch(() => ({ data: [] })),
+        api.get('/products', { params: { ligero: 1 } }).catch(() => ({ data: [] })),
         api.get('/marketing/guayaquil-zones').catch(() => ({ data: [] })),
       ]);
       setList(segs.data);

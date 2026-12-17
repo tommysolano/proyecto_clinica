@@ -41,7 +41,7 @@ export default function Deductions() {
     const [e, a, p] = await Promise.all([
       api.get('/payroll/employees').catch(() => ({ data: [] })),
       api.get('/chart-of-accounts').catch(() => ({ data: [] })),
-      api.get('/products').catch(() => ({ data: [] })),
+      api.get('/products', { params: { ligero: 1 } }).catch(() => ({ data: [] })),
     ]);
     setEmployees(e.data || []);
     setAccounts(a.data || []);

@@ -552,8 +552,14 @@ exports.getAppointments = async (req, res) => {
      * cobra: la agenda pide cobrar antes de asignar, y para eso tiene que saber
      * si la cita ya tiene su venta. Son las ventas vigentes enlazadas a la cita.
      */
-    const conCobros = await require('../services/appointmentCharges').attachAppointmentCharges(req, appointments.map((a) => a.toJSON()));
-    res.json(await conSesionesPrepagadas(req, conCobros));
+    const citas = appointments.map((a) => a.toJSON());
+    // A la vez: las sesiones se anotan en `citas`; los cobros vienen en copias.
+    const [conCobros] = await Promise.all([
+      require('../services/appointmentCharges').attachAppointmentCharges(req, citas),
+      conSesionesPrepagadas(req, citas),
+    ]);
+    citas.forEach((c, i) => { if (conCobros[i].cobro) c.cobro = conCobros[i].cobro; });
+    res.json(citas);
   } catch (error) {
     console.error('[getAppointments] ERROR:', error);
     res.status(500).json({ message: 'Error al obtener citas', error: error.message, stack: error.stack });

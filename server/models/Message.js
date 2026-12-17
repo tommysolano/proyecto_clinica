@@ -201,5 +201,12 @@ messageSchema.index(
     partialFilterExpression: { direction: 'in', externalId: { $type: 'string', $gt: '' } },
   }
 );
+// Lo que escribió cada asesor en un período (Supervisión). Parcial: solo entran los
+// mensajes con autor. La consulta debe pedir `sentBy: { $type: 'objectId' }` para
+// que Mongo pueda usarlo (con `$ne: null` no lo elige).
+messageSchema.index(
+  { clinic: 1, createdAt: 1 },
+  { partialFilterExpression: { sentBy: { $type: 'objectId' } } }
+);
 
 module.exports = mongoose.model('Message', messageSchema);

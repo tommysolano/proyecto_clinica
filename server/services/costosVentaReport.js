@@ -146,20 +146,24 @@ async function buildCostosVenta(clinicIds, q = {}) {
   }
 
   const prodIds = [...new Set(lineas.map((l) => String(l.it.product)))];
-  const prods = await Product.find({ _id: { $in: prodIds.map(oid) } })
-    .select('code name unit category unlimited averageCost purchasePrice inventoryCategory')
-    .populate('inventoryCategory', 'name code')
-    .lean();
+  const ventaIds = [...new Set(lineas.map((l) => String(l.s._id)))];
+  // Catálogo, salidas de kardex y costos de Contífico no dependen entre sí: se leen a la vez.
+  const [prods, salidas, contifico] = await Promise.all([
+    Product.find({ _id: { $in: prodIds.map(oid) } })
+      .select('code name unit category unlimited averageCost purchasePrice inventoryCategory')
+      .populate('inventoryCategory', 'name code')
+      .lean(),
+    ventaIds.length ? InventoryMovement.find({
+      sourceModel: 'Sale', sourceRef: { $in: ventaIds.map(oid) }, type: 'salida', reason: 'Venta',
+    }).select('sourceRef product quantity totalCost layerConsumption').lean() : [],
+    costosContifico(clinicIds, prodIds, hasta),
+  ]);
   const prodInfo = new Map(prods.map((p) => [String(p._id), p]));
 
   // 1. Salidas de kardex de las ventas del sistema: costo por (venta, producto).
-  const ventaIds = [...new Set(lineas.map((l) => String(l.s._id)))];
   // Además de su costo, cuántas unidades de la salida quedaron SIN valorar: las que no
   // salieron de una capa con costo (capas importadas a costo 0, o faltante de stock valorado a
   // un promedio de 0). Esas se estiman abajo y la fila se marca.
-  const salidas = ventaIds.length ? await InventoryMovement.find({
-    sourceModel: 'Sale', sourceRef: { $in: ventaIds.map(oid) }, type: 'salida', reason: 'Venta',
-  }).select('sourceRef product quantity totalCost layerConsumption').lean() : [];
   const costoKardex = new Map();
   for (const m of salidas) {
     const qty = Number(m.quantity) || 0;
@@ -182,8 +186,7 @@ async function buildCostosVenta(clinicIds, q = {}) {
     }
   }
 
-  // 3. Costos de Contífico para las ventas importadas.
-  const contifico = await costosContifico(clinicIds, prodIds, hasta);
+  // 3. Los costos de Contífico para las ventas importadas ya vienen en `contifico`.
 
   // ── Agrupado por producto ──
   const filas = new Map();

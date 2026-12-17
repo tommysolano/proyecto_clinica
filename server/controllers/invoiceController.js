@@ -403,7 +403,9 @@ exports.list = async (req, res) => {
       const saleIds = await Sale.find({ ...scopedDocuments(req), patient }).distinct('_id');
       query.sale = { $in: saleIds };
     }
-    const invoices = await Invoice.find(query)
+    const listado = Invoice.find(query)
+      // Los XML firmado y autorizado son el 90 % del peso y la lista no los usa.
+      .select('-xmlFirmado -xmlAutorizado')
       .populate({
         path: 'sale',
         select: 'saleNumber total isFirstVisit patient',
@@ -416,7 +418,8 @@ exports.list = async (req, res) => {
       .sort({ createdAt: -1, _id: -1 })
       .skip((page - 1) * limit)
       .limit(limit);
-    const [total, suma] = await Promise.all([
+    const [invoices, total, suma] = await Promise.all([
+      listado.exec(),
       Invoice.countDocuments(query),
       // Lo facturado en el filtro, sin contar las anuladas.
       Invoice.aggregate([

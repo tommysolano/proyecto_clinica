@@ -64,7 +64,7 @@ export default function OpportunitiesGlobal() {
   };
 
   useEffect(() => {
-    api.get('/products', { params: { limit: 500 } })
+    api.get('/products', { params: { limit: 500, ligero: 1 } })
       .then((r) => {
         const arr = Array.isArray(r.data) ? r.data : r.data?.items || [];
         setProducts(arr);

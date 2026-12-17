@@ -61,10 +61,10 @@ export default function Invoices({ onNewSale }) {
   const { hasRole, restrictedAdmin } = useAuth();
   const navigate = useNavigate();
   // Productos/servicios para el filtro, también los inhabilitados: se siguen viendo sus
-  // facturas pasadas (catálogo cacheado por api/axios).
+  // facturas pasadas. Solo nombre y código: el catálogo completo pesa más de 2 MB.
   const [products, setProducts] = useState([]);
   useEffect(() => {
-    api.get('/products', { params: { includeDisabled: true } }).then((r) => setProducts(Array.isArray(r.data) ? r.data : r.data?.products || [])).catch(() => {});
+    api.get('/products', { params: { includeDisabled: true, ligero: 'lista' } }).then((r) => setProducts(Array.isArray(r.data) ? r.data : r.data?.products || [])).catch(() => {});
   }, []);
   const [descargandoZip, setDescargandoZip] = useState(false);
   const canRetry = hasRole('admin', 'cajero', 'contabilidad');

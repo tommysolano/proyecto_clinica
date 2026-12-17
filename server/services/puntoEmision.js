@@ -26,6 +26,25 @@ const MSG_SIN_PUNTO =
  */
 async function sucursalSri(clinicId) {
   if (!clinicId) return clinicId;
+  const { companyCacheVersion } = require('../utils/companies');
+  const key = String(clinicId);
+  const version = `${InvoicingConfig.cacheVersion()}:${companyCacheVersion()}`;
+  const hit = cacheSri.get(key);
+  if (hit && hit.version === version && Date.now() - hit.at < SRI_TTL_MS) return hit.sri;
+  const sri = await buscarSucursalSri(clinicId);
+  cacheSri.set(key, { sri, version, at: Date.now() });
+  return sri;
+}
+
+/**
+ * Se recuerda 30 s: la respuesta cambia una vez al año y la pedían todas las pestañas
+ * abiertas cada 30 s (16-dic-2026: unas 30.000 lecturas de la configuración en 6 horas).
+ * Crear o borrar una configuración, o mover una sucursal de empresa, la olvida al momento.
+ */
+const SRI_TTL_MS = 30 * 1000;
+const cacheSri = new Map(); // sucursal -> { sri, version, at }
+
+async function buscarSucursalSri(clinicId) {
   if (await InvoicingConfig.exists({ clinic: clinicId })) return clinicId;
   const { ensureCompanyCache, sisterClinicsSync } = require('../utils/companies');
   await ensureCompanyCache();

@@ -74,5 +74,7 @@ paymentSchema.index(
   { clinic: 1, idempotencyKey: 1 },
   { unique: true, partialFilterExpression: { idempotencyKey: { $type: 'string' } } }
 );
+// Los cobros de un documento (cartera, estado de cuenta, anulaciones).
+paymentSchema.index({ 'applications.docRef': 1 });
 
 module.exports = mongoose.model('Payment', paymentSchema);

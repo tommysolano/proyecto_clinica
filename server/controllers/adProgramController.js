@@ -438,31 +438,36 @@ exports.analytics = async (req, res) => {
       alcanceCitas = sedes === null ? {} : { clinic: { $in: sedes } };
     }
 
-    const programas = await AdProgram.find(TODOS_LOS_PROGRAMAS).sort({ name: 1 }).lean();
-
-    // Por defecto, citas desde chat; la vista completa usa el alcance de la agenda.
-    const citas = await Appointment.find({
-      ...alcanceCitas,
-      [por === 'cita' ? 'date' : 'createdAt']: { $gte: desde, $lte: hasta },
-    })
-      .select('patient conversation date startTime createdAt status serviceItem serviceName additionalServices agreedValue advancePayment advanceAmount isCanje isCortesia clinic')
-      .populate('patient', 'firstName lastName')
-      .populate('clinic', 'name nombreComercial')
-      .lean();
+    const [programas, citas, llegadas] = await Promise.all([
+      AdProgram.find(TODOS_LOS_PROGRAMAS).sort({ name: 1 }).lean(),
+      // Por defecto, citas desde chat; la vista completa usa el alcance de la agenda.
+      Appointment.find({
+        ...alcanceCitas,
+        [por === 'cita' ? 'date' : 'createdAt']: { $gte: desde, $lte: hasta },
+      })
+        .select('patient conversation date startTime createdAt status serviceItem serviceName additionalServices agreedValue advancePayment advanceAmount isCanje isCortesia clinic')
+        .populate('patient', 'firstName lastName')
+        .populate('clinic', 'name nombreComercial')
+        .lean(),
+      llegadasDeAnuncios(req.clinicId, desde, hasta),
+    ]);
+    const convIds = [...new Set(citas.filter((c) => c.conversation).map((c) => String(c.conversation)))];
+    const idsConChat = llegadas.map((l) => l.conv._id);
     // Valor de la cita = lo FACTURADO desde la facturación electrónica (ver utils/valorFacturado).
     // Dic-2026: lo ATENDIDO en la cita (ver utils/valorAtendido): las sesiones prepagadas
     // cuentan en la cita donde se usan, no todas en la que se pagaron.
-    await require('../utils/valorAtendido').anotarValorAtendido(citas);
-
-    const convIds = [...new Set(citas.filter((c) => c.conversation).map((c) => String(c.conversation)))];
-    const convs = convIds.length
-      ? await Conversation.find({ _id: { $in: convIds }, clinic: req.clinicId })
-        .select('phone contactName attribution opportunity.appointment opportunity.attribution opportunities.appointment opportunities.attribution')
-        .lean()
-      : [];
+    const [, convs, { programaDeAnuncio, anuncioConfigurado }, conCitaIds] = await Promise.all([
+      require('../utils/valorAtendido').anotarValorAtendido(citas),
+      convIds.length
+        ? Conversation.find({ _id: { $in: convIds }, clinic: req.clinicId })
+          .select('phone contactName attribution opportunity.appointment opportunity.attribution opportunities.appointment opportunities.attribution')
+          .lean()
+        : [],
+      mapaDeAnuncios(programas),
+      idsConChat.length ? Appointment.distinct('conversation', { conversation: { $in: idsConChat } }) : [],
+    ]);
     const convPorId = new Map(convs.map((c) => [String(c._id), c]));
 
-    const { programaDeAnuncio, anuncioConfigurado } = await mapaDeAnuncios(programas);
     const nombrePrograma = new Map(programas.map((p) => [String(p._id), p.name]));
     const { porMes, claves: cubos, cubo } = cubosDelRango(desde, hasta);
     const serieVacia = () => new Map(cubos.map((k) => [k, { chats: 0, citas: 0, efectivas: 0 }]));
@@ -481,13 +486,7 @@ exports.analytics = async (req, res) => {
     const chatsPorAnuncio = new Map(); // id configurado → Set(conv)
     const chatsPorPrograma = new Map(); // programa → Set(conv)
     const anunciosConChats = new Map(); // id (configurado o tal cual llegó) → resumen
-    const llegadas = await llegadasDeAnuncios(req.clinicId, desde, hasta);
-    const idsConChat = llegadas.map((l) => l.conv._id);
-    const conCita = new Set(
-      idsConChat.length
-        ? (await Appointment.distinct('conversation', { conversation: { $in: idsConChat } })).map(String)
-        : []
-    );
+    const conCita = new Set(conCitaIds.map(String));
     for (const { conv, arribos } of llegadas) {
       const cid = String(conv._id);
       // En la serie general el chat cuenta UNA vez, el día de su primera llegada.

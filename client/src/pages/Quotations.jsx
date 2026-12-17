@@ -73,7 +73,7 @@ export default function Quotations() {
   useEffect(() => {
     if (!showModal) return;
     Promise.all([
-      api.get('/products').then((r) => setProducts(r.data.products || r.data || [])),
+      api.get('/products', { params: { ligero: 1 } }).then((r) => setProducts(r.data.products || r.data || [])),
       // withContact: la cotización copia cédula/correo/teléfono al facturar.
       api.get('/patients', { params: { withContact: 1 } })
         .then((r) => setPatients(r.data.patients || r.data || [])),

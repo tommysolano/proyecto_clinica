@@ -1060,5 +1060,9 @@ const clinicalRecordSchema = new mongoose.Schema(
  * las fichas duplicadas: este índice NO se puede construir mientras queden.
  */
 clinicalRecordSchema.index({ patient: 1 }, { unique: true });
+// Un seguimiento por su id, y los seguimientos de un profesional en un período.
+// Sin ellos cada búsqueda leía TODAS las historias (casi 100 MB).
+clinicalRecordSchema.index({ 'followUps._id': 1 });
+clinicalRecordSchema.index({ 'followUps.createdBy': 1, 'followUps.fecha': 1 });
 
 module.exports = mongoose.model('ClinicalRecord', clinicalRecordSchema);

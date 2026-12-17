@@ -232,6 +232,15 @@ const conversationSchema = new mongoose.Schema(
 
 conversationSchema.index({ clinic: 1, phone: 1 }, { unique: true });
 conversationSchema.index({ clinic: 1, lastMessageAt: -1 });
+// Analíticas del CRM: los chats que entraron en un período.
+conversationSchema.index({ clinic: 1, createdAt: 1 });
+// Borrar una cita busca el chat cuya oportunidad la enlazaba: sin estos dos
+// índices recorría dos veces todas las conversaciones.
+conversationSchema.index({ 'opportunities.appointment': 1 }, { sparse: true });
+conversationSchema.index({ 'opportunity.appointment': 1 }, { sparse: true });
+// Chats SIN LEER: un puñado entre decenas de miles. Parcial, así que solo guarda esos: los
+// contadores de la bandeja leían los 53.856 chats para encontrar 4 (dic-2026).
+conversationSchema.index({ clinic: 1, unreadCount: 1 }, { partialFilterExpression: { unreadCount: { $gt: 0 } } });
 conversationSchema.index({ clinic: 1, patient: 1, lastMessageAt: -1 });
 // Bandeja privada por asesor: evita escanear todos los chats para resolver
 // "libres + asignados a mí" y mantener el orden por actividad.

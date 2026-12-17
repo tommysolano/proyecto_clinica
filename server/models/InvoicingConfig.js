@@ -213,4 +213,16 @@ invoicingConfigSchema.virtual('ambienteLabel').get(function () {
 invoicingConfigSchema.set('toJSON', { virtuals: true });
 invoicingConfigSchema.set('toObject', { virtuals: true });
 
+/**
+ * Versión de «qué sucursales tienen configuración SRI»: la usa la caché de `sucursalSri`
+ * (services/puntoEmision) para olvidarse en cuanto este proceso crea o borra una. Los
+ * `updateOne` de los contadores no la tocan: no cambian qué sucursal la tiene.
+ */
+let cacheVersion = 0;
+invoicingConfigSchema.post(['save', 'insertMany', 'findOneAndDelete', 'deleteMany', 'deleteOne'], () => { cacheVersion += 1; });
+invoicingConfigSchema.post('findOneAndUpdate', function () {
+  if (this.getOptions().upsert) cacheVersion += 1;
+});
+invoicingConfigSchema.statics.cacheVersion = () => cacheVersion;
+
 module.exports = mongoose.model('InvoicingConfig', invoicingConfigSchema);

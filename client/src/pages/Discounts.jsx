@@ -46,7 +46,7 @@ export default function Discounts() {
   const toggleProduct = (id) => setForm((f) => ({ ...f, products: f.products.includes(id) ? f.products.filter((x) => x !== id) : [...f.products, id] }));
 
   useEffect(() => {
-    if (showModal) api.get('/products').then((r) => setProducts(r.data.products || r.data || [])).catch(() => {});
+    if (showModal) api.get('/products', { params: { ligero: 1 } }).then((r) => setProducts(r.data.products || r.data || [])).catch(() => {});
   }, [showModal]);
 
   const submit = async (e) => {

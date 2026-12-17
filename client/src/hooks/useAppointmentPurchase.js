@@ -23,7 +23,7 @@ export default function useAppointmentPurchase(appointment) {
     let alive = true;
     Promise.all([
       api.get(`/clinical-records/by-appointment/${appointment._id}`),
-      api.get('/products'),
+      api.get('/products', { params: { ligero: 1 } }),
     ])
       .then(([recordResponse, productsResponse]) => {
         if (!alive) return;

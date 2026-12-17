@@ -2251,7 +2251,7 @@ function ItemsTable({ variant, items, onAdd, onUpdate, onUpdateMany, onRemove, t
     if (!isReceta) return undefined;
     let vivo = true;
     api
-      .get('/products')
+      .get('/products', { params: { ligero: 1 } })
       .then((r) => { if (vivo) { setProductosInv(Array.isArray(r.data) ? r.data : []); setEstadoInventario('ready'); } })
       .catch(() => { if (vivo) setEstadoInventario('error'); });
     return () => { vivo = false; };
@@ -7905,7 +7905,9 @@ function CitasTab({ patientId }) {
     (async () => {
       try {
         const [aRes, sRes] = await Promise.all([
-          api.get('/appointments'),
+          // SOLO las de este paciente: sin el filtro bajaban TODAS las citas de la
+          // agenda (15,8 MB, 12 s) para quedarse aquí con las suyas.
+          api.get('/appointments', { params: { patient: patientId } }),
           api.get('/appointments/stats', { params: { patient: patientId } }).catch(() => ({ data: null })),
         ]);
         setAppts(

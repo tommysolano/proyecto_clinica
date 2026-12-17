@@ -77,6 +77,9 @@ const realtime = require('./realtime');
 
 const app = express();
 
+// Lo primero: mide la petición completa y deja rastro de las que tardan demasiado.
+app.use(require('./middleware/slowRequests').slowRequests);
+
 // Conectar base de datos
 connectDB();
 

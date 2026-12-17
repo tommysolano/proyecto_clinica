@@ -61,6 +61,9 @@ workflowEnrollmentSchema.index({ status: 1, nextRunAt: 1 });
 // NO guardan `conversation` y solo se las encuentra por ahí.
 workflowEnrollmentSchema.index({ conversation: 1, createdAt: -1 });
 workflowEnrollmentSchema.index({ 'context.phone': 1 });
+// El panel del chat busca con un `$or`: con una sola rama sin índice, Mongo
+// recorre la colección entera aunque las demás lo tengan.
+workflowEnrollmentSchema.index({ 'context.conversationId': 1 });
 // Anti-duplicado: una inscripción activa por (workflow, patient).
 workflowEnrollmentSchema.index(
   { workflow: 1, patient: 1, status: 1 },

@@ -506,7 +506,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
 
   const fetchProducts = async () => {
     try {
-      const res = await api.get('/products');
+      const res = await api.get('/products', { params: { ligero: 1 } });
       setProducts(res.data);
     } catch (err) {
       // contabilidad puede no tener acceso a /products en algunos casos; ignoramos.

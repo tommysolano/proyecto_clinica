@@ -179,6 +179,21 @@ const INVENTORY_CATEGORY_POPULATE = {
   ],
 };
 
+/**
+ * `?ligero=1` (dic-2026): el catálogo para ELEGIR un producto (Ventas, receta, compra
+ * de la cita), sin la configuración contable ni la de la agenda, que esas pantallas no
+ * usan. La lista completa pesa más de 1 MB y se baja cada vez que se entra a vender.
+ */
+const CAMPOS_FUERA_DEL_LIGERO = [
+  'inventoryAccount', 'incomeAccount', 'expenseAccount',
+  'inventoryAccountCode', 'incomeAccountCode', 'costAccountCode',
+  'costingMethod', 'deferredIncome', 'programServices', 'maxAppointmentsPerDay',
+  'excludeFromFirstVisit', 'availableInClinics', 'updatedAt', '__v',
+].map((c) => `-${c}`).join(' ');
+
+/** `?ligero=lista`: lo justo para un FILTRO de producto (buscar por nombre o código). */
+const CAMPOS_DE_LISTA = 'code name category categoria inventoryCategory salePrice stock unlimited active disabled';
+
 exports.getProducts = async (req, res) => {
   try {
     const { search, category, categoria, inventoryCategory, lowStock, bookable, includeDisabled } = req.query;
@@ -227,9 +242,11 @@ exports.getProducts = async (req, res) => {
     // mismo y nos ahorramos hidratar cientos de documentos de mongoose.
     const { listPage, pageResult } = require('../utils/listPage');
     const paging = listPage(req.query);
-    const request = Product.find(query)
-      .populate(INVENTORY_CATEGORY_POPULATE)
-      .sort({ name: 1, _id: 1 });
+    const { ligero } = req.query;
+    const request = Product.find(query).sort({ name: 1, _id: 1 });
+    if (ligero === 'lista') request.select(CAMPOS_DE_LISTA);
+    else if (ligero === '1') request.select(CAMPOS_FUERA_DEL_LIGERO).populate({ path: 'inventoryCategory', select: 'code name kind active' });
+    else request.populate(INVENTORY_CATEGORY_POPULATE);
     if (paging) request.skip(paging.skip).limit(paging.limit);
     const [products, total] = await Promise.all([request
       .lean(), paging ? Product.countDocuments(query) : null]);

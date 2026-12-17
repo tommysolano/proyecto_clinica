@@ -85,9 +85,22 @@ async function activity(req, { all = false } = {}) {
   if (s.professional && !allowed.has(id(s.professional))) throw error(403, 'El profesional no pertenece al alcance del reporte');
   const ids = (s.professional ? [s.professional] : [...allowed.keys()]).map((v) => new mongoose.Types.ObjectId(v));
   const selected = new Set(ids.map(String));
-  const productSales = await require('./prescribedProductSales')(req, { s, allowed, selected });
-  const serumApplications = await require('./prescribedSerumApplications')(req, { s, allowed, selected });
-  const performedServices = await require('./professionalPerformedServices')({ s, allowed, selected });
+  // Cada lectura es un viaje a la base: las que no dependen entre sí van juntas.
+  const [productSales, serumApplications, performedServices, clinicDocs, rawRecipes] = await Promise.all([
+    require('./prescribedProductSales')(req, { s, allowed, selected }),
+    require('./prescribedSerumApplications')(req, { s, allowed, selected }),
+    require('./professionalPerformedServices')({ s, allowed, selected }),
+    Clinic.find(s.clinics === null ? {} : { _id: { $in: s.clinics } }).select('name nombreComercial').lean(),
+    // No se usa ClinicalRecord.clinic: solo indica dónde se abrió la historia, que es global.
+    ClinicalRecord.aggregate([
+      { $match: { followUps: { $elemMatch: { createdBy: { $in: ids }, fecha: { $gte: s.start, $lte: s.end } } } } },
+      // Solo lo que se usa: la historia completa pesa decenas de KB por paciente.
+      { $project: { patient: 1, 'followUps._id': 1, 'followUps.fecha': 1, 'followUps.createdBy': 1, 'followUps.createdByRole': 1, 'followUps.receta': 1,
+        'followUps.recetaItems.name': 1, 'followUps.recetaItems.quantity': 1, 'followUps.recetaItems.product': 1, 'followUps.recetaItems.isService': 1, 'followUps.recetaItems.fromDerivacion': 1 } },
+      { $unwind: '$followUps' },
+      { $match: { 'followUps.createdBy': { $in: ids }, 'followUps.fecha': { $gte: s.start, $lte: s.end } } },
+    ]),
+  ]);
   const serumDoctors = new Map(serumApplications.byDoctor.map((r) => [r.id, r]));
   for (const r of serumApplications.byDoctor) if (!productSales.byDoctor.some((d) => d.id === r.id)) {
     productSales.byDoctor.push({ id: r.id, name: r.name, quantity: 0, total: 0, invoices: 0, patients: 0, attendedPatients: 0, attendedBuyers: 0 });
@@ -99,16 +112,8 @@ async function activity(req, { all = false } = {}) {
   }
   productSales.byDoctor = productSales.byDoctor.map((r) => ({ ...r, performedServices: serviceDoctors.get(r.id)?.count || 0 }));
   productSales.products = [...new Map([...productSales.products, ...serumApplications.rows.filter((r) => r.productId).map((r) => ({ _id: r.productId, name: r.product }))].map((r) => [id(r._id), r])).values()].sort((a, b) => a.name.localeCompare(b.name));
-  const clinicDocs = await Clinic.find(s.clinics === null ? {} : { _id: { $in: s.clinics } }).select('name nombreComercial').lean();
   const clinicNames = new Map(clinicDocs.map((c) => [id(c), c.nombreComercial || c.name]));
 
-  // No se usa ClinicalRecord.clinic: solo indica dónde se abrió la historia, que es global.
-  const rawRecipes = await ClinicalRecord.aggregate([
-    { $match: { followUps: { $elemMatch: { createdBy: { $in: ids }, fecha: { $gte: s.start, $lte: s.end } } } } },
-    { $unwind: '$followUps' },
-    { $match: { 'followUps.createdBy': { $in: ids }, 'followUps.fecha': { $gte: s.start, $lte: s.end } } },
-    { $project: { patient: 1, 'followUps._id': 1, 'followUps.fecha': 1, 'followUps.createdBy': 1, 'followUps.createdByRole': 1, 'followUps.receta': 1, 'followUps.recetaItems': 1 } },
-  ]);
   const recipesWithProducts = rawRecipes.filter((r) => (r.followUps.recetaItems || []).some((i) => !i.isService && !i.fromDerivacion && i.name?.trim()) || r.followUps.receta?.trim());
   const followUpIds = recipesWithProducts.map((r) => r.followUps._id);
   const patients = [...new Set(recipesWithProducts.map((r) => id(r.patient)))];
@@ -167,9 +172,14 @@ async function activity(req, { all = false } = {}) {
   const commissions = [];
   if (canSeeCommissions && sales.length) {
     const { computeRecommendationCommissions } = require('../controllers/commissionController');
-    for (const clinicId of [...new Set(sales.map((v) => id(v.clinic)))]) {
-      const { detail } = await computeRecommendationCommissions(clinicId, s.start, s.end);
-      const postings = await CommissionPosting.find({ clinic: clinicId, status: 'CONTABILIZADO', start: { $lte: s.end }, end: { $gte: s.start } }).select('start end byUser.userId').lean();
+    const porSede = await Promise.all([...new Set(sales.map((v) => id(v.clinic)))].map(async (clinicId) => {
+      const [{ detail }, postings] = await Promise.all([
+        computeRecommendationCommissions(clinicId, s.start, s.end),
+        CommissionPosting.find({ clinic: clinicId, status: 'CONTABILIZADO', start: { $lte: s.end }, end: { $gte: s.start } }).select('start end byUser.userId').lean(),
+      ]);
+      return { clinicId, detail, postings };
+    }));
+    for (const { clinicId, detail, postings } of porSede) {
       for (const d of detail.filter((d) => d.source === 'recomendación' && selected.has(d.userId))) {
         commissions.push({ ...d, invoiceNumber: number(d.saleId), clinic: clinicNames.get(clinicId) || 'Sucursal',
           posting: postings.some((p) => new Date(d.date) >= p.start && new Date(d.date) <= p.end && p.byUser.some((u) => id(u.userId) === d.userId)) ? 'Período contabilizado' : 'Sin contabilizar',

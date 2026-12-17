@@ -17,6 +17,7 @@ const TTL_MS = 30 * 1000;
 
 let state = { at: 0, clinicCompany: new Map(), companyClinics: new Map(), activeCompanyClinics: new Map(), defaultId: null };
 let loading = null;
+let version = 0;
 
 const str = (value) => (value ? String(value._id || value) : null);
 
@@ -56,7 +57,11 @@ async function ensureCompanyCache() {
 /** Este proceso cambió una sucursal o una empresa: la próxima pregunta relee. */
 function invalidateCompanyCache() {
   state = { ...state, at: 0 };
+  version += 1;
 }
+
+/** Cambia cada vez que se invalida: para cachés que dependen del mapa de empresas. */
+const companyCacheVersion = () => version;
 
 const isCompanyCacheLoaded = () => state.clinicCompany.size > 0;
 
@@ -190,6 +195,7 @@ module.exports = {
   refreshCompanyCache,
   ensureCompanyCache,
   invalidateCompanyCache,
+  companyCacheVersion,
   isCompanyCacheLoaded,
   companyOfClinicSync,
   companyOfClinic,

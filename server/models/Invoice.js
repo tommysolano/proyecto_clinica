@@ -160,6 +160,9 @@ invoiceSchema.virtual('numeroFactura').get(function () {
 
 invoiceSchema.index({ estado: 1, 'emailDelivery.status': 1, 'emailDelivery.nextAttempt': 1 });
 
+// La factura de una venta (y las de un listado de ventas) se busca por `sale`.
+invoiceSchema.index({ sale: 1 });
+
 invoiceSchema.set('toJSON', { virtuals: true });
 invoiceSchema.set('toObject', { virtuals: true });
 

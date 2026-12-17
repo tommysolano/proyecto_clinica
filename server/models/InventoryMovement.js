@@ -74,6 +74,8 @@ const inventoryMovementSchema = new mongoose.Schema(
 // Kardex: los movimientos de un producto/bodega en orden cronológico.
 inventoryMovementSchema.index({ clinic: 1, product: 1, movementDate: 1 });
 inventoryMovementSchema.index({ clinic: 1, warehouse: 1, movementDate: 1 });
+// Los movimientos de un documento (venta, compra, aplicación): costo y reversos.
+inventoryMovementSchema.index({ sourceRef: 1 });
 
 /** Fecha con la que el kardex ordena y filtra. Cae a `createdAt` solo en los históricos. */
 inventoryMovementSchema.virtual('effectiveDate').get(function effectiveDate() {

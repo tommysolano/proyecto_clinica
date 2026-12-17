@@ -66,7 +66,7 @@ export default function WorkflowEditor() {
           api.get('/call-center/agents').catch(() => ({ data: [] })),
           api.get('/workflows/folders').catch(() => ({ data: [] })),
           api.get('/workflows').catch(() => ({ data: [] })),
-          api.get('/products').catch(() => ({ data: [] })),
+          api.get('/products', { params: { ligero: 1 } }).catch(() => ({ data: [] })),
           /**
            * SUCURSALES: LA LISTA DE TODA LA ORGANIZACIÓN, NO LAS DEL USUARIO.
            *

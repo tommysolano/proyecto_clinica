@@ -82,7 +82,6 @@ async function anotarValorAtendido(citas, { reconcileUnlinkedSales = false } = {
   const lista = (citas || []).filter(Boolean);
   if (!lista.length) return citas;
   const reconciled = reconcileUnlinkedSales ? await require('../services/reconcileAppointmentSales')(lista) : [];
-  await anotarFacturado(lista, { extraSales: reconciled });
   const ids = lista.map((c) => idDe(c._id));
 
   // Producto de cada servicio de agenda (para repartir por servicio).
@@ -92,14 +91,14 @@ async function anotarValorAtendido(citas, { reconcileUnlinkedSales = false } = {
     if (c.serviceItem) idsServicios.add(idDe(c.serviceItem));
     for (const s of c.additionalServices || []) if (s.serviceItem) idsServicios.add(idDe(s.serviceItem));
   }
-  const productoDeServicio = new Map(
-    (await AppointmentServiceItem.find({ _id: { $in: [...idsServicios] } }).select('product').lean())
-      .map((s) => [idDe(s._id), idDe(s.product)])
-  );
-
-  // Ventas de las citas y paquetes vendidos en ellas o usados en ellas.
-  const ventas = await Sale.find({ appointment: { $in: ids }, status: 'completada' })
-    .select('appointment invoice items.product items.category items.lineTotal items.unitPrice items.quantity items.discount total createdAt').lean();
+  const [, serviciosAgenda, ventas] = await Promise.all([
+    anotarFacturado(lista, { extraSales: reconciled }),
+    AppointmentServiceItem.find({ _id: { $in: [...idsServicios] } }).select('product').lean(),
+    // Ventas de las citas y paquetes vendidos en ellas o usados en ellas.
+    Sale.find({ appointment: { $in: ids }, status: 'completada' })
+      .select('appointment invoice items.product items.category items.lineTotal items.unitPrice items.quantity items.discount total createdAt').lean(),
+  ]);
+  const productoDeServicio = new Map(serviciosAgenda.map((s) => [idDe(s._id), idDe(s.product)]));
   ventas.push(...reconciled);
   if (reconcileUnlinkedSales) {
     // Las líneas antiguas pueden carecer de categoría. Un producto físico no
