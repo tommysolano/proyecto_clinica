@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import api from '../../api/axios';
 import useProgressiveList from '../../hooks/useProgressiveList';
@@ -22,6 +22,9 @@ export default function Suppliers() {
   const [show, setShow] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(EMPTY);
+  // El ref corta el segundo clic al instante; el estado solo pinta el botón (llega un render tarde).
+  const guardandoRef = useRef(false);
+  const [guardando, setGuardando] = useState(false);
   // «Abrir ficha» desde la cartera llega con ?q=<RUC o nombre> y deja al proveedor ya buscado.
   const [searchParams] = useSearchParams();
   const [q, setQ] = useState(() => searchParams.get('q') || '');
@@ -54,12 +57,19 @@ export default function Suppliers() {
 
   const submit = async (e) => {
     e.preventDefault();
+    if (guardandoRef.current) return;
     if (!form.roles.length) return toast.error('Selecciona al menos un rol');
+    guardandoRef.current = true;
+    setGuardando(true);
     try {
       if (editing) await api.put(`/suppliers/${editing._id}`, form);
       else await api.post('/suppliers', form);
       toast.success('Guardado'); setShow(false); setEditing(null); setForm(EMPTY); load();
-    } catch (err) { toast.error(err.response?.data?.message || 'Error'); }
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Error');
+      // La persona ya existe: se deja buscada en la lista, detrás del formulario.
+      if (err.response?.data?.code === 'PERSONA_DUPLICADA') { setRoleFilter(''); setQ(form.ruc.trim()); }
+    } finally { guardandoRef.current = false; setGuardando(false); }
   };
   const remove = async (s) => {
     if (!confirm('¿Eliminar?')) return;
@@ -140,7 +150,7 @@ export default function Suppliers() {
               </div>
             </Field>
           </div>
-          <div className="flex justify-end gap-2"><button type="button" onClick={() => setShow(false)} className="px-4 py-2 bg-slate-200 rounded-xl">Cancelar</button><button className="px-4 py-2 bg-emerald-600 text-white rounded-xl shadow-sm shadow-emerald-600/20">Guardar</button></div>
+          <div className="flex justify-end gap-2"><button type="button" onClick={() => setShow(false)} className="px-4 py-2 bg-slate-200 rounded-xl">Cancelar</button><button disabled={guardando} className="px-4 py-2 bg-emerald-600 text-white rounded-xl shadow-sm shadow-emerald-600/20 disabled:opacity-60 disabled:cursor-not-allowed">{guardando ? 'Guardando…' : 'Guardar'}</button></div>
         </form>
       </Modal>
     </div>
