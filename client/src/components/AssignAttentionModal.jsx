@@ -285,6 +285,8 @@ export default function AssignAttentionModal({
   const [motivo, setMotivo] = useState(apt?.reason || '');
   const contador = useRef(0);
   const [suerosDeFicha, setSuerosDeFicha] = useState([]);
+  // Sueros de la ficha que ya tiene OTRA cita de hoy: { [seguimiento]: 'la cita de las…' }.
+  const [suerosOcupados, setSuerosOcupados] = useState({});
 
   // Solo se trae el catálogo de sueros PENDIENTES de la ficha para ofrecerlo al
   // asignar enfermería. Los que ya llegaron a su cantidad recetada no deben
@@ -304,11 +306,17 @@ export default function AssignAttentionModal({
         const sueros = (data?.followUps || []).filter((fu) =>
           pendingSerums(fu).length > 0
         );
-        if (vivo) setSuerosDeFicha(sueros);
+        if (!vivo) return;
+        setSuerosDeFicha(sueros);
+        if (!sueros.length) return;
+        // Si esto falla no se pierde nada: el servidor lo vuelve a comprobar al guardar.
+        api.get(`/appointments/${apt._id}/sueros-de-otras-citas`, { params: { sueros: sueros.map((fu) => fu._id).join(',') } })
+          .then((r) => { if (vivo) setSuerosOcupados(r.data?.ocupados || {}); })
+          .catch(() => {});
       })
       .catch(() => { if (vivo) setSuerosDeFicha([]); });
     return () => { vivo = false; };
-  }, [apt?.patient?._id, apt?.patient]);
+  }, [apt?._id, apt?.patient?._id, apt?.patient]);
 
   const nombreDelSuero = (fu) => {
     const lineas = pendingSerums(fu).map((linea) => {
@@ -1039,7 +1047,8 @@ export default function AssignAttentionModal({
                           <div className="grid gap-1.5 max-h-60 overflow-y-auto pr-1">
                             {suerosDeFicha.map((fu) => {
                               const elegido = paso.serumFollowUp === String(fu._id);
-                              const yaAsignado = !elegido && suerosDeFichaUsados(paso).has(String(fu._id));
+                              const otraCita = elegido ? '' : suerosOcupados[String(fu._id)];
+                              const yaAsignado = !elegido && (!!otraCita || suerosDeFichaUsados(paso).has(String(fu._id)));
                               const fecha = fu?.fecha
                                 ? new Date(fu.fecha).toLocaleDateString('es-EC')
                                 : '';
@@ -1050,7 +1059,7 @@ export default function AssignAttentionModal({
                                   onClick={() => escogerSueroDeFicha(idx, fu)}
                                   disabled={yaAsignado}
                                   title={yaAsignado ? 'Este suero ya está asignado en la atención' : undefined}
-                                  className={`text-left w-full rounded-lg border px-2.5 py-2 cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                                  className={`text-left w-full rounded-lg border px-2.5 py-2 cursor-pointer transition-colors disabled:cursor-not-allowed ${otraCita ? '' : 'disabled:opacity-40'} ${
                                     elegido
                                       ? 'border-violet-500 bg-white ring-2 ring-violet-300'
                                       : 'border-violet-200 bg-white hover:border-violet-400'
@@ -1068,6 +1077,11 @@ export default function AssignAttentionModal({
                                   <div className="text-[10px] text-violet-800/80 mt-0.5 break-words">
                                     {textoDelSueroDeFicha(fu)}
                                   </div>
+                                  {otraCita && (
+                                    <div className="text-[10px] font-semibold text-amber-800 mt-0.5 break-words">
+                                      Ya está asignado a {otraCita}. Si aquí va otro suero, créalo nuevo.
+                                    </div>
+                                  )}
                                   {/* De dónde sale: el recetado por el doctor o
                                       uno que escribió mostrador. Es lo que se
                                       escoge aquí — enfermería solo verá este. */}
@@ -1294,7 +1308,7 @@ export default function AssignAttentionModal({
                             </div>
                             <div className="grid gap-1.5 max-h-60 overflow-y-auto pr-1">
                               {suerosDeFicha
-                                .filter((fu) => !suerosDeFichaUsados(paso).has(String(fu._id)))
+                                .filter((fu) => !suerosOcupados[String(fu._id)] && !suerosDeFichaUsados(paso).has(String(fu._id)))
                                 .map((fu) => (
                                   <button
                                     key={fu._id}
@@ -1325,7 +1339,7 @@ export default function AssignAttentionModal({
                             type="button"
                             onClick={() =>
                               // Sin sueros de la ficha que ofrecer, directo a uno nuevo.
-                              suerosDeFicha.some((fu) => !suerosDeFichaUsados(paso).has(String(fu._id)))
+                              suerosDeFicha.some((fu) => !suerosOcupados[String(fu._id)] && !suerosDeFichaUsados(paso).has(String(fu._id)))
                                 ? setEligiendoAdicionalEn(idx)
                                 : agregarAdicional(idx)
                             }

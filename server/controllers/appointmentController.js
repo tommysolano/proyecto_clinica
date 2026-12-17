@@ -926,6 +926,7 @@ function normalizarPasos(steps) {
 async function sembrarSuerosDeLosTurnos(apt, req, { tocados = new Set() } = {}) {
   const {
     sembrarSueroEnFicha, sumarSueroAlSeguimiento, reescribirSueroDelSeguimiento,
+    hayQueSepararElSuero, nombreDeLaCita,
   } = require('../utils/sueroDeCita');
   const { lineaDeRecetaDeSuero } = require('../utils/suero');
   const sembrados = [];
@@ -982,6 +983,20 @@ async function sembrarSuerosDeLosTurnos(apt, req, { tocados = new Set() } = {}) 
   }
   return { sembrados, corregidos, avisos };
 
+  /**
+   * OTRA CITA USA ESA MISMA RECETA: la corrección es solo de esta, así que se le escribe la
+   * suya y la compartida se queda como está (ver `otrasCitasConSuero`).
+   */
+  async function separar(followUpId, nombre) {
+    const otra = await hayQueSepararElSuero(apt, followUpId);
+    if (!otra) return false;
+    avisos.push(
+      `El suero que corregiste también lo usa ${nombreDeLaCita(otra)}: «${nombre}» se guardó ` +
+      'aparte para esta cita y el de la otra no se cambió.'
+    );
+    return true;
+  }
+
   /** Lo que se hace cuando no se pudo corregir porque ya se aplicó. */
   function avisarAplicado(nombre) {
     avisos.push(
@@ -1015,7 +1030,7 @@ async function sembrarSuerosDeLosTurnos(apt, req, { tocados = new Set() } = {}) 
         // Conserva el nombre: puede ser un suero que recetó el doctor y se
         // escogió de la ficha; corregirle las ampollas no lo vuelve otro.
         // eslint-disable-next-line no-await-in-loop
-        const r = await reescribirSueroDelSeguimiento({
+        const r = (await separar(extra.serumFollowUp, linea.name)) ? 'compartido' : await reescribirSueroDelSeguimiento({
           patientId: apt.patient,
           followUpId: extra.serumFollowUp,
           linea,
@@ -1053,6 +1068,8 @@ async function sembrarSuerosDeLosTurnos(apt, req, { tocados = new Set() } = {}) 
       turno.serviceName || apt.serviceName
     );
 
+    let esLaDelServicio = false;
+    let separadaDelServicio = false;
     /**
      * YA ESTÁ ESCRITO: o se deja como está, o se corrige.
      *
@@ -1063,8 +1080,8 @@ async function sembrarSuerosDeLosTurnos(apt, req, { tocados = new Set() } = {}) 
     if (turno.serumFollowUp) {
       if (!tocados.has(String(turno.serumFollowUp))) return;
       // La del SERVICIO conserva su nombre (ver reescribirSueroDelSeguimiento).
-      const esLaDelServicio = String(turno.serumFollowUp) === String(apt.autoSerumFollowUp || '');
-      const r = await reescribirSueroDelSeguimiento({
+      esLaDelServicio = String(turno.serumFollowUp) === String(apt.autoSerumFollowUp || '');
+      const r = (await separar(turno.serumFollowUp, linea.name)) ? 'compartido' : await reescribirSueroDelSeguimiento({
         patientId: apt.patient,
         followUpId: turno.serumFollowUp,
         linea,
@@ -1072,7 +1089,9 @@ async function sembrarSuerosDeLosTurnos(apt, req, { tocados = new Set() } = {}) 
       });
       if (r === 'reescrito') { corregidos.push(linea.name); return; }
       if (r === 'aplicado') { avisarAplicado(linea.name); return; }
-      // 'sin-receta': la borraron de la ficha. Se escribe de nuevo, abajo.
+      // 'sin-receta': la borraron de la ficha. 'compartido': es también de otra cita.
+      // En los dos casos se escribe una para esta cita, abajo.
+      separadaDelServicio = r === 'compartido' && esLaDelServicio;
       turno.serumFollowUp = null;
     }
 
@@ -1089,9 +1108,11 @@ async function sembrarSuerosDeLosTurnos(apt, req, { tocados = new Set() } = {}) 
       turno.serumMergeIntoService &&
       apt.autoSerumFollowUp &&
       !yaFundidoEnElServicio &&
-      !fundidoEnEstaPasada
+      !fundidoEnEstaPasada &&
+      !separadaDelServicio
     ) {
-      const sumado = await sumarSueroAlSeguimiento({
+      separadaDelServicio = await separar(apt.autoSerumFollowUp, linea.name);
+      const sumado = !separadaDelServicio && await sumarSueroAlSeguimiento({
         patientId: apt.patient,
         followUpId: apt.autoSerumFollowUp,
         linea,
@@ -1119,6 +1140,9 @@ async function sembrarSuerosDeLosTurnos(apt, req, { tocados = new Set() } = {}) 
     });
     if (fu) {
       turno.serumFollowUp = fu._id;
+      // La bolsa del servicio de ESTA cita pasa a ser la nueva: si no, enfermería
+      // tendría que resolver también la que se quedó la otra cita.
+      if (separadaDelServicio) apt.autoSerumFollowUp = fu._id;
       sembrados.push(linea.name);
     }
   }
@@ -1137,7 +1161,7 @@ async function sembrarSuerosDeLosTurnos(apt, req, { tocados = new Set() } = {}) 
  * ese servicio lleva de serie.
  */
 async function limpiarSuerosHuerfanos(apt, antes) {
-  const { quitarSueroDelSeguimiento } = require('../utils/sueroDeCita');
+  const { quitarSueroDelSeguimiento, otrasCitasConSuero } = require('../utils/sueroDeCita');
   const avisos = [];
   const vivos = new Set(
     (apt.turns || [])
@@ -1148,6 +1172,9 @@ async function limpiarSuerosHuerfanos(apt, antes) {
   for (const id of new Set(antes || [])) {
     if (vivos.has(id)) continue;
     if (String(id) === String(apt.autoSerumFollowUp || '')) continue;
+    // Otra cita lo tiene por aplicar: quitarlo de esta no se lo puede borrar a aquella.
+    // eslint-disable-next-line no-await-in-loop
+    if ((await otrasCitasConSuero(apt, [id])).length) continue;
     // eslint-disable-next-line no-await-in-loop
     const r = await quitarSueroDelSeguimiento({ patientId: apt.patient, followUpId: id });
     if (r === 'aplicado') {
@@ -2341,13 +2368,16 @@ exports.deleteAppointment = async (req, res) => {
      * Lo YA APLICADO no se toca: `quitarSueroDelSeguimiento` lo respeta —eso
      * movió inventario y es lo que de verdad se le puso al paciente.
      */
-    const { quitarSueroDelSeguimiento } = require('../utils/sueroDeCita');
+    const { quitarSueroDelSeguimiento, otrasCitasConSuero } = require('../utils/sueroDeCita');
     const sueros = new Set(
       [appointment.autoSerumFollowUp, ...(appointment.turns || []).flatMap(seguimientosDeSueroDelTurno)]
         .filter(Boolean)
         .map(String)
     );
+    // Los que otra cita tiene por aplicar se quedan en la ficha para ella.
+    const deOtras = new Set((await otrasCitasConSuero(appointment, [...sueros])).flatMap((c) => c.sueros));
     for (const followUpId of sueros) {
+      if (deOtras.has(followUpId)) continue;
       // eslint-disable-next-line no-await-in-loop
       await quitarSueroDelSeguimiento({
         patientId: appointment.patient,
@@ -3112,6 +3142,26 @@ exports.marcarHidroterapia = async (req, res) => {
     res.json(populated);
   } catch (error) {
     res.status(500).json({ message: 'No se pudo marcar la hidroterapia', error: error.message });
+  }
+};
+
+/**
+ * LOS SUEROS QUE YA TIENE OTRA CITA DEL MISMO DÍA, para que «Asignar atención» no los
+ * ofrezca como si estuvieran libres. Devuelve { ocupados: { [seguimiento]: 'la cita de…' } }.
+ */
+exports.getSuerosDeOtrasCitas = async (req, res) => {
+  try {
+    const { otrasCitasConSuero, nombreDeLaCita } = require('../utils/sueroDeCita');
+    const apt = await Appointment.findOne({ _id: req.params.id, ...filtroSucursalCita(req) }).select('patient date').lean();
+    if (!apt) return res.status(404).json({ message: 'Cita no encontrada' });
+    const ids = String(req.query.sueros || '').split(',').filter((x) => /^[a-f\d]{24}$/i.test(x));
+    const ocupados = {};
+    for (const c of await otrasCitasConSuero(apt, ids)) {
+      if (c.mismoDia) c.sueros.forEach((id) => { ocupados[id] = nombreDeLaCita(c); });
+    }
+    res.json({ ocupados });
+  } catch (error) {
+    res.status(500).json({ message: 'No se pudieron revisar los sueros de las otras citas', error: error.message });
   }
 };
 
@@ -3919,6 +3969,29 @@ exports.assignDoctor = async (req, res) => {
       const consumption = await cashierWarehouse(req, { required: pasos.some((p) => p.kind === 'enfermeria' && (p.serum || p.serumFollowUp || p.extraSerums?.length)) });
       assignWarehouse(apt, consumption, req.user._id);
     }
+
+    /**
+     * UN SUERO NO SE ASIGNA A DOS CITAS DEL MISMO DÍA (ver `otrasCitasConSuero`). Solo se
+     * mira lo que se escoge AHORA de la ficha: reabrir una cita que ya lo tenía no se bloquea,
+     * y uno corregido en el mismo gesto se guarda aparte.
+     */
+    {
+      const { otrasCitasConSuero, nombreDeLaCita } = require('../utils/sueroDeCita');
+      const escogidos = pasos
+        .filter((x) => x.kind === 'enfermeria')
+        .flatMap((x) => [x, ...(x.extraSerums || [])])
+        .map((x) => String(x.serumFollowUp || ''))
+        .filter((x) => x && !suerosAntes.includes(x) && !suerosTocados.has(x) && x !== String(apt.autoSerumFollowUp || ''));
+      const otra = (await otrasCitasConSuero(apt, escogidos)).find((c) => c.mismoDia);
+      if (otra) {
+        return res.status(409).json({
+          code: 'SUERO_DE_OTRA_CITA',
+          message: `Ese suero ya está asignado hoy a ${nombreDeLaCita(otra)}. Si son dos sueros, ` +
+            'crea uno nuevo para esta cita; si es el mismo, quítalo primero de la otra.',
+        });
+      }
+    }
+
     asignarTurnos(apt, { pasos, por: req.user._id });
 
     /**

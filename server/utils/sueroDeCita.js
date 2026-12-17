@@ -280,6 +280,68 @@ async function quitarSueroDelSeguimiento({ patientId, followUpId, propio = false
 }
 
 /**
+ * ¿QUÉ OTRAS CITAS DEL PACIENTE TIENEN PENDIENTE ESTE MISMO SUERO? (17-12-2026)
+ *
+ * Una paciente con dos citas el mismo día (Biogástrico y Control Hepático): en la segunda
+ * se escogió «de la ficha» el suero que había escrito la primera, y las dos quedaron
+ * apuntando a la MISMA receta. Al corregir el de una cambió el de la otra, y a enfermería
+ * le salía dos veces el mismo suero. Quitarlo de una también se lo borraba a la otra.
+ *
+ * Compartir receta entre DÍAS distintos sí es lo normal (un tratamiento de varias
+ * sesiones). Solo cuentan las citas vivas desde el día de `apt`: una atrasada que nunca se
+ * cerró no puede retener el suero.
+ *
+ * @returns {Array<{_id, date, startTime, serviceName, mismoDia, sueros: string[]}>}
+ */
+async function otrasCitasConSuero(apt, followUpIds) {
+  const ids = [...new Set((followUpIds || []).filter(Boolean).map(String))];
+  if (!apt?.patient || !ids.length) return [];
+  const Appointment = require('../models/Appointment');
+  const { seguimientosDeSueroDelTurno } = require('./appointmentTurns');
+  const { isSameLocalDay } = require('./appointmentDate');
+  const citas = await Appointment.find({
+    _id: { $ne: apt._id },
+    patient: apt.patient,
+    status: { $in: ['pendiente', 'confirmada', 'asistida'] },
+    date: { $gte: new Date(new Date(apt.date).getTime() - 24 * 3600 * 1000) },
+  }).select('date startTime serviceName turns autoSerumFollowUp').lean();
+  return citas.map((c) => {
+    const pendientes = (c.turns || []).filter((t) => t.kind === 'enfermeria' && t.status === 'pendiente');
+    const suyos = new Set([
+      ...pendientes.flatMap(seguimientosDeSueroDelTurno),
+      // El de serie cuenta aunque todavía no se haya asignado a nadie de enfermería.
+      ...(pendientes.length || !(c.turns || []).some((t) => t.kind === 'enfermeria') ? [c.autoSerumFollowUp] : []),
+    ].filter(Boolean).map(String));
+    return {
+      _id: c._id, date: c.date, startTime: c.startTime, serviceName: c.serviceName || '',
+      mismoDia: isSameLocalDay(c.date, apt.date),
+      sueros: ids.filter((id) => suyos.has(id)),
+    };
+  }).filter((c) => c.sueros.length && (c.mismoDia || new Date(c.date) > new Date(apt.date)));
+}
+
+/**
+ * ¿CORREGIR este suero en `apt` le cambiaría el suyo a otra cita? Entonces no se reescribe:
+ * se le escribe uno aparte. Sí, si la otra es del mismo día o si solo queda una dosis (cada
+ * cita necesita la suya). Con varias sesiones por delante se corrige la receta de siempre.
+ */
+async function hayQueSepararElSuero(apt, followUpId) {
+  const otras = await otrasCitasConSuero(apt, [followUpId]);
+  if (!otras.length) return null;
+  const record = await ClinicalRecord.findOne({ patient: apt.patient }).select('followUps._id followUps.recetaItems').lean();
+  const fu = (record?.followUps || []).find((f) => String(f._id) === String(followUpId));
+  const faltan = (fu?.recetaItems || []).filter((i) => i.isSerum)
+    .reduce((n, i) => n + Math.max(0, (Number(i.quantity) || 0) - (i.administrations || []).length), 0);
+  if (!faltan) return null;
+  return otras.some((c) => c.mismoDia) || faltan <= 1 ? otras[0] : null;
+}
+
+/** «la cita de las 10:20 (Control hepático)», para los avisos. */
+const nombreDeLaCita = (c) =>
+  `la cita ${c.mismoDia ? '' : `del ${new Date(c.date).toLocaleDateString('es-EC', { timeZone: 'America/Guayaquil' })} `}` +
+  `de las ${c.startTime}${c.serviceName ? ` (${c.serviceName})` : ''}`;
+
+/**
  * ¿HAY ALGÚN SUERO RECETADO EN LA FICHA QUE SIGA SIN APLICARSE?
  *
  * Es la pregunta que decide si la cita se RETIENE al pasar a enfermería
@@ -356,6 +418,9 @@ module.exports = {
   sumarSueroAlSeguimiento,
   reescribirSueroDelSeguimiento,
   quitarSueroDelSeguimiento,
+  otrasCitasConSuero,
+  hayQueSepararElSuero,
+  nombreDeLaCita,
   sembradoPorUnaCita,
   fichaTieneSueroPendiente,
   leFaltaElSueroDeEnfermeria,

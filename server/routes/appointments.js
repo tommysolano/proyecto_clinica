@@ -26,6 +26,7 @@ const {
   appointmentsByService,
   marcarHidroterapia,
   getDerivacionesDeCita,
+  getSuerosDeOtrasCitas,
   updateCobroItems,
 } = require('../controllers/appointmentController');
 const { auth, requireClinic, requireRole, requireSuperAdmin } = require('../middleware/auth');
@@ -172,6 +173,7 @@ router.patch('/:id/cobro-items', requireRole('admin', 'cajero'), updateCobroItem
  * El controlador solo le acepta la cita asignada a SÍ MISMO — no puede
  * repartir la atención de los demás. Ver `assignDoctor`.
  */
+router.get('/:id/sueros-de-otras-citas', requireRole('admin', 'cajero', 'enfermero', 'odontologia', 'odontologia_neurofocal'), getSuerosDeOtrasCitas);
 router.post('/:id/assign-doctor', requireRole('admin', 'cajero', 'enfermero', 'odontologia', 'odontologia_neurofocal'), assignDoctor);
 router.post('/:id/no-show', requireRole('admin', 'cajero', 'marketing', 'call_center'), markNoShow);
 router.post('/:id/nurse-claim', requireRole('admin', 'enfermero'), nurseClaim);
