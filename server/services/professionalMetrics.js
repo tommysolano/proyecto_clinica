@@ -10,6 +10,7 @@ const { sucursalesVisibles, alcanzaSucursal } = require('../utils/clinicScope');
 const { ensureCompanyCache } = require('../utils/companies');
 
 const id = (v) => String(v?._id || v || '');
+const { filtroRecetas, recetasDeVenta, filtroRecomendadoPor, recomendadorDeLinea } = require('../utils/recomendadoPor');
 const round = (v) => Math.round((Number(v) || 0) * 100) / 100;
 const error = (status, message) => Object.assign(new Error(message), { status });
 const name = (p) => p ? `${p.firstName || ''} ${p.lastName || ''}`.trim() : '';
@@ -118,14 +119,15 @@ async function activity(req, { all = false } = {}) {
   const followUpIds = recipesWithProducts.map((r) => r.followUps._id);
   const patients = [...new Set(recipesWithProducts.map((r) => id(r.patient)))];
   const [recipeSales, appts, sales, patientDocs] = await Promise.all([
-    Sale.find({ status: { $ne: 'anulada' }, 'receta.followUp': { $in: followUpIds } })
-      .select('clinic receta invoice patient items total balance paid createdAt cashier createdBy').populate('cashier createdBy', 'name').lean(),
+    Sale.find({ status: { $ne: 'anulada' }, ...filtroRecetas(followUpIds) })
+      .select('clinic receta recetas invoice patient items total balance paid createdAt cashier createdBy').populate('cashier createdBy', 'name').lean(),
     Appointment.find({ patient: { $in: patients }, $or: [
       { 'turns.followUp': { $in: followUpIds } },
       { date: { $gte: s.start, $lte: s.end } },
     ] }).select('clinic patient date doctor turns.user turns.followUp').lean(),
-    Sale.find({ ...s.clinicFilter, status: { $ne: 'anulada' }, recommendedBy: { $in: ids }, createdAt: { $gte: s.start, $lte: s.end } })
-      .select('clinic invoice patient clientName items total balance paid createdAt cashier createdBy recommendedBy receta').populate('patient', 'firstName lastName').populate('cashier createdBy', 'name').lean(),
+    // El que recomendó la venta o, con recetas de varios doctores (dic-2026), alguna línea.
+    Sale.find({ ...s.clinicFilter, status: { $ne: 'anulada' }, ...filtroRecomendadoPor(ids), createdAt: { $gte: s.start, $lte: s.end } })
+      .select('clinic invoice patient clientName items total balance paid createdAt cashier createdBy recommendedBy recommendedByNoAplica receta recetas').populate('patient', 'firstName lastName').populate('cashier createdBy', 'name').lean(),
     require('../models/Patient').find({ _id: { $in: patients } }).select('firstName lastName').lean(),
   ]);
   const invoiceLabels = await require('../utils/invoiceNumbers').invoiceNumbers([...recipeSales, ...sales]);
@@ -133,9 +135,13 @@ async function activity(req, { all = false } = {}) {
   const patientNames = new Map(patientDocs.map((p) => [id(p), name(p)]));
   const salesByRecipe = new Map();
   for (const sale of recipeSales) {
-    const key = id(sale.receta.followUp);
-    if (!salesByRecipe.has(key)) salesByRecipe.set(key, []);
-    salesByRecipe.get(key).push(sale);
+    for (const r of recetasDeVenta(sale)) {
+      const key = id(r.followUp);
+      if (!salesByRecipe.has(key)) salesByRecipe.set(key, []);
+      // Con varias recetas en la venta, a ESTA receta solo le tocan sus líneas (y las sueltas).
+      const varias = recetasDeVenta(sale).length > 1;
+      salesByRecipe.get(key).push(varias ? { ...sale, items: sale.items.filter((i) => !i.recetaFollowUp || id(i.recetaFollowUp) === key) } : sale);
+    }
   }
   let unscopedRecipes = 0;
   const visibleClinic = (clinicId) => s.clinics === null || s.clinics.some((c) => id(c) === id(clinicId));
@@ -187,15 +193,31 @@ async function activity(req, { all = false } = {}) {
       }
     }
   }
-  const recommendations = sales.map((v) => ({
-    id: id(v), number: number(v), date: v.createdAt, patientId: id(v.patient), patient: name(v.patient) || v.clientName || 'Cliente',
-    professionalId: id(v.recommendedBy), professional: allowed.get(id(v.recommendedBy))?.name || 'Profesional',
-    clinic: clinicNames.get(id(v.clinic)) || 'Sucursal', cashier: v.cashier?.name || v.createdBy?.name || '',
-    items: v.items.map((i) => ({ name: i.productName, quantity: i.quantity, total: i.lineTotal ?? i.subtotal ?? 0 })),
-    total: v.total, balance: v.balance || 0, payment: payment(v),
-    commission: canSeeCommissions ? round(commissions.filter((d) => d.saleId === id(v)).reduce((sum, d) => sum + d.amount, 0)) : null,
-    hasRule: canSeeCommissions ? commissions.some((d) => d.saleId === id(v)) : null,
-  }));
+  // Una fila por venta y profesional: con recetas de varios doctores (dic-2026) cada uno ve
+  // solo las líneas que recomendó, y su total es el de esas líneas.
+  const recommendations = sales.flatMap((v) => {
+    const porQuien = new Map();
+    for (const i of v.items || []) {
+      const quien = id(recomendadorDeLinea(v, i));
+      if (!quien || !selected.has(quien)) continue;
+      if (!porQuien.has(quien)) porQuien.set(quien, []);
+      porQuien.get(quien).push(i);
+    }
+    const varios = new Set((v.items || []).map((i) => id(recomendadorDeLinea(v, i)))).size > 1;
+    return [...porQuien].map(([quien, lineas]) => {
+      const propias = commissions.filter((d) => d.saleId === id(v) && d.userId === quien);
+      return {
+        id: varios ? `${id(v)}-${quien}` : id(v), saleId: id(v), number: number(v), date: v.createdAt, patientId: id(v.patient), patient: name(v.patient) || v.clientName || 'Cliente',
+        professionalId: quien, professional: allowed.get(quien)?.name || 'Profesional',
+        clinic: clinicNames.get(id(v.clinic)) || 'Sucursal', cashier: v.cashier?.name || v.createdBy?.name || '',
+        items: lineas.map((i) => ({ name: i.productName, quantity: i.quantity, total: i.lineTotal ?? i.subtotal ?? 0 })),
+        total: varios ? round(lineas.reduce((sum, i) => sum + Number(i.lineTotal ?? i.subtotal ?? 0), 0)) : v.total,
+        balance: v.balance || 0, payment: payment(v),
+        commission: canSeeCommissions ? round(propias.reduce((sum, d) => sum + d.amount, 0)) : null,
+        hasRule: canSeeCommissions ? propias.length > 0 : null,
+      };
+    });
+  });
   const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
   const limit = 50;
   const paginate = (rows, dateKey = 'date', sort = 'date-desc') => {

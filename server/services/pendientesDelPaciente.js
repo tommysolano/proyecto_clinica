@@ -108,8 +108,11 @@ async function recetasPendientes(patientId, { dias = DIAS_RECETA } = {}) {
   const fus = (record?.followUps || []).filter((f) => new Date(f.fecha || f.createdAt || 0) >= limite
     && (f.recetaItems || []).some(esProductoDeReceta));
   if (!fus.length) return [];
-  const cobradas = new Set((await Sale.find({ 'receta.followUp': { $in: fus.map((f) => f._id) }, status: { $ne: 'anulada' } })
-    .select('receta.followUp').lean()).map((s) => String(s.receta.followUp)));
+  // Una venta puede cobrar varias recetas a la vez (dic-2026): cuentan todas las suyas.
+  const { filtroRecetas, recetasDeVenta } = require('../utils/recomendadoPor');
+  const cobradas = new Set((await Sale.find({ ...filtroRecetas(fus.map((f) => f._id)), status: { $ne: 'anulada' } })
+    .select('receta.followUp recetas.followUp').lean())
+    .flatMap((s) => recetasDeVenta(s).map((r) => String(r.followUp))));
   const nombres = await nombresDeUsuarios(fus.map((f) => f.createdBy));
   return fus
     .filter((f) => !cobradas.has(String(f._id)))

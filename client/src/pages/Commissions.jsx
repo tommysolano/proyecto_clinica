@@ -604,6 +604,28 @@ export default function Commissions() {
     }
   };
 
+  /** PDF de un agente de call center, por sucursal (dic-2026), con los filtros de la pantalla. */
+  const [pdfCC, setPdfCC] = useState(null);
+  const downloadPdfCC = async (agent) => {
+    setPdfCC(agent.userId);
+    try {
+      const res = await api.get('/commissions/callcenter-report.pdf', { params: { ...filtrosCC(), agent: agent.userId }, responseType: 'blob' });
+      const url = URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `call_center_${agent.name.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/gi, '_').toLowerCase()}_${start}_${end}.pdf`;
+      document.body.appendChild(a); a.click(); a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      // Con responseType 'blob' el mensaje del servidor llega como Blob.
+      let msg = 'Error al generar el PDF';
+      try { msg = JSON.parse(await err.response?.data?.text?.())?.message || msg; } catch { /* sin detalle */ }
+      toast.error(msg);
+    } finally {
+      setPdfCC(null);
+    }
+  };
+
   /**
    * «Ver pacientes» de marketing: el detalle de un agente (o `todos`) en otra pestaña,
    * con las mismas fechas, sucursal y tipo de fecha de esta pantalla.
@@ -1299,6 +1321,15 @@ export default function Commissions() {
                       >
                         Ver solo nuevos ({a.nuevos})
                       </a>
+                      <button
+                        type="button"
+                        onClick={() => downloadPdfCC(a)}
+                        disabled={pdfCC === a.userId}
+                        title="Descargar reporte PDF del agente por sucursal (agendadas, nuevos, recurrentes, pacientes nuevos y lo que se paga)"
+                        className="inline-flex items-center gap-1 border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-emerald-700 rounded-full px-2.5 py-1 text-[11px] font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-wait"
+                      >
+                        <HiOutlineDocumentArrowDown className="w-3.5 h-3.5" /> {pdfCC === a.userId ? 'Generando…' : 'PDF'}
+                      </button>
                     </div>
                   </div>
 

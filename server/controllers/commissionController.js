@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const Appointment = require('../models/Appointment');
 const User = require('../models/User');
 const { coversClinic, roleForCoveredClinic } = require('../utils/companies');
+const { recomendadorDeLinea } = require('../utils/recomendadoPor');
 const CommissionPosting = require('../models/CommissionPosting');
 const CommissionAdjustment = require('../models/CommissionAdjustment');
 const CommissionPayout = require('../models/CommissionPayout');
@@ -835,6 +836,7 @@ async function computeCommissions(clinicId, startDate, endDate, { recommendation
   })
     .populate('createdBy', 'name clinics')
     .populate('recommendedBy', 'name clinics')
+    .populate('items.recommendedBy', 'name clinics')
     .populate('patient', 'firstName lastName');
   for (const sale of sales) {
     const patientName = sale.patient
@@ -860,7 +862,8 @@ async function computeCommissions(clinicId, startDate, endDate, { recommendation
         const linePaid = num(it.lineTotal) || num(it.subtotal);
         const candidatos = [
           !recommendationsOnly && porVenta && { performer: sale.createdBy, source: 'venta' },
-          porRecomendacion && { performer: sale.recommendedBy, source: 'recomendación' },
+          // Cada línea paga a quien la recomendó (recetas de varios doctores, dic-2026).
+          porRecomendacion && { performer: recomendadorDeLinea(sale, it), source: 'recomendación' },
         ].filter(Boolean);
         for (const { performer, source } of candidatos) {
           const performerRole = roleFor(performer);
@@ -3236,6 +3239,187 @@ exports.callCenterAppointments = async (req, res) => {
     });
   } catch (e) {
     res.status(500).json({ message: 'Error al cargar los agendamientos del call center', error: e.message });
+  }
+};
+
+/**
+ * PDF DEL CALL CENTER POR AGENTE (dic-2026, pedido de marketing). Igual que el PDF de los
+ * doctores, pero ordenado POR SUCURSAL como la pantalla: por cada sucursal, sus agendadas,
+ * nuevos, nuevos sin asistir, recurrentes y lo que se paga, y el detalle de los pacientes
+ * nuevos (los únicos que pagan) con su tarifa. Mismos filtros que el resumen (fechas,
+ * sucursal, `fecha=cita|agendada`) y `agent`. Sale de las mismas funciones que el resumen
+ * (`agendamientosCallCenter`, `clasificarAgendamientos`, `tarifaCC`): no puede decir otra cifra.
+ */
+exports.callCenterReportPdf = async (req, res) => {
+  try {
+    const agente = req.query.agent;
+    if (!agente || !mongoose.Types.ObjectId.isValid(agente)) return res.status(400).json({ message: 'Agente no válido' });
+    const { startDate, endDate, campo, appts, usuarios } = await agendamientosCallCenter(req, {
+      select: `createdAt createdBy createdByName clinic startTime serviceName services ${CAMPOS_CLASIFICACION}`,
+      extra: { createdBy: new mongoose.Types.ObjectId(agente) },
+    });
+    const [tipo, tarifas] = await Promise.all([clasificarAgendamientos(appts), cargarTarifasCC()]);
+    const nombre = usuarios.get(String(agente))?.name || 'Call center';
+
+    // Por sucursal: los mismos conteos de la tarjeta del agente.
+    const sucursales = new Map();
+    const deSucursal = (suc) => {
+      if (!sucursales.has(suc)) sucursales.set(suc, { clinic: suc, total: 0, nuevos: 0, nuevosSinAsistir: 0, recurrentes: 0, ganado: 0, sinTarifa: 0, filas: [] });
+      return sucursales.get(suc);
+    };
+    const nuevosIds = [];
+    for (const a of appts) {
+      const s = deSucursal(sucursalDeCita(a));
+      s.total += 1;
+      const t = tipo.get(String(a._id));
+      if (t === 'nuevo') {
+        s.nuevos += 1;
+        const tarifa = tarifaCC(tarifas, a.createdBy, fechaNuevo(a));
+        s.ganado += tarifa ? tarifa.amount : 0;
+        if (!tarifa) s.sinTarifa += 1;
+        nuevosIds.push(a._id);
+        s.filas.push({ id: String(a._id), cita: a, comision: tarifa ? tarifa.amount : null });
+      } else if (t === 'nuevoSinAsistir') s.nuevosSinAsistir += 1;
+      else if (t === 'recurrente') s.recurrentes += 1;
+    }
+    // El nombre del paciente solo hace falta para los nuevos (los que van en el detalle).
+    const pacientes = new Map((await Appointment.find({ _id: { $in: nuevosIds } })
+      .populate('patient', 'firstName lastName').select('patient').lean())
+      .map((a) => [String(a._id), nombrePaciente(a.patient)]));
+
+    const lista = [...sucursales.values()]
+      .map((s) => ({ ...s, ganado: r2cc(s.ganado) }))
+      .sort((x, y) => y.nuevos - x.nuevos || y.total - x.total || x.clinic.localeCompare(y.clinic));
+    const tot = lista.reduce((t, s) => ({
+      total: t.total + s.total, nuevos: t.nuevos + s.nuevos, nuevosSinAsistir: t.nuevosSinAsistir + s.nuevosSinAsistir,
+      recurrentes: t.recurrentes + s.recurrentes, ganado: r2cc(t.ganado + s.ganado), sinTarifa: t.sinTarifa + s.sinTarifa,
+    }), { total: 0, nuevos: 0, nuevosSinAsistir: 0, recurrentes: 0, ganado: 0, sinTarifa: 0 });
+
+    const fmtMoney = (v) => `$${Number(v || 0).toFixed(2)}`;
+    // La fecha de la cita es un día (medianoche UTC, como en el PDF de doctores); la de
+    // agendado es un instante: se lee en hora de Ecuador.
+    const diaCita = (d) => (d ? new Date(d).toISOString().slice(0, 10).split('-').reverse().join('/') : '—');
+    const fechaCorta = (d) => (d ? new Date(d).toLocaleDateString('es-EC', { timeZone: 'America/Guayaquil', day: '2-digit', month: '2-digit', year: 'numeric' }) : '—');
+    const diaFiltro = (v, d) => (/^\d{4}-\d{2}-\d{2}/.test(String(v || '')) ? String(v).slice(0, 10).split('-').reverse().join('/') : fechaCorta(d));
+    const rango = `${diaFiltro(req.query.start, startDate)} — ${diaFiltro(req.query.end, endDate)}`;
+    const sedeFiltro = req.query.clinic === 'all' ? null
+      : await require('../models/Clinic').findById(req.query.clinic || req.clinicId).select('name nombreComercial').lean().catch(() => null);
+    const sucursalFiltro = req.query.clinic === 'all' ? 'Todas' : (sedeFiltro?.nombreComercial || sedeFiltro?.name || 'La sucursal activa');
+
+    const filasResumen = lista.length
+      ? lista.map((s) => `
+            <tr>
+              <td>${escapeHtml(s.clinic)}</td>
+              <td class="num">${s.total}</td>
+              <td class="num">${s.nuevos}</td>
+              <td class="num">${s.nuevosSinAsistir}</td>
+              <td class="num">${s.recurrentes}</td>
+              <td class="num">${fmtMoney(s.ganado)}</td>
+            </tr>`).join('')
+      : '<tr><td colspan="6" class="vacio">No agendó citas en el período.</td></tr>';
+
+    const bloques = lista.filter((s) => s.filas.length).map((s) => {
+      const filas = s.filas
+        .sort((x, y) => new Date(fechaNuevo(x.cita)) - new Date(fechaNuevo(y.cita)))
+        .map(({ id, cita, comision }) => `
+            <tr${comision == null ? ' class="cero"' : ''}>
+              <td>${escapeHtml(fechaCorta(cita.createdAt))}</td>
+              <td>${escapeHtml(diaCita(cita.date))}${cita.startTime ? ` ${escapeHtml(cita.startTime)}` : ''}</td>
+              <td>${escapeHtml(pacientes.get(id) || '—')}</td>
+              <td>${escapeHtml([cita.serviceName, ...(cita.services || []).map((x) => x.name)].filter(Boolean).join(', ') || '—')}</td>
+              <td class="num">${comision == null ? 'Sin tarifa' : fmtMoney(comision)}</td>
+            </tr>`).join('');
+      return `
+  <div class="sucursal">
+    <div class="subtitulo">${escapeHtml(s.clinic)} <span class="resumen">· ${s.nuevos} nuevo${s.nuevos === 1 ? '' : 's'} · ${fmtMoney(s.ganado)}</span></div>
+    <table>
+      <thead><tr><th>Agendada</th><th>Cita</th><th>Paciente nuevo</th><th>Servicio</th><th class="num">Comisión</th></tr></thead>
+      <tbody>${filas}</tbody>
+      <tfoot><tr><td colspan="4" class="lbl">Total ${escapeHtml(s.clinic)}</td><td class="num"><b>${fmtMoney(s.ganado)}</b></td></tr></tfoot>
+    </table>
+  </div>`;
+    }).join('');
+
+    const html = `
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"/>
+<title>Reporte de call center - ${escapeHtml(nombre)}</title>
+<style>
+  body { font-family: Arial, sans-serif; color: #1e293b; padding: 26px; font-size: 12px; }
+  h1 { color: #047857; margin: 0 0 4px 0; font-size: 20px; }
+  .header { border-bottom: 2px solid #10b981; padding-bottom: 10px; margin-bottom: 14px; }
+  .meta { margin-bottom: 14px; color: #475569; }
+  table { width: 100%; border-collapse: collapse; margin-top: 6px; }
+  th { background: #ecfdf5; text-align: left; padding: 6px 8px; border: 1px solid #e2e8f0; font-size: 11px; }
+  td { padding: 5px 8px; border: 1px solid #e2e8f0; }
+  tfoot td { background: #f8fafc; }
+  tfoot .lbl { text-align: right; color: #475569; }
+  .num { text-align: right; white-space: nowrap; }
+  .vacio { text-align: center; color: #94a3b8; padding: 14px; }
+  .cero td { color: #94a3b8; }
+  .sucursal { page-break-inside: auto; margin-top: 6px; }
+  .subtitulo { font-size: 13px; font-weight: bold; color: #047857; margin-top: 16px; text-transform: uppercase; letter-spacing: 0.4px; }
+  .subtitulo .resumen { text-transform: none; color: #475569; font-weight: normal; letter-spacing: 0; }
+  .totales { margin-top: 14px; width: 50%; margin-left: auto; }
+  .totales td { border: none; padding: 3px 8px; }
+  .totales .lbl { text-align: right; color: #475569; }
+  .totales .val { text-align: right; font-weight: bold; white-space: nowrap; }
+  .totales .final .lbl, .totales .final .val { font-size: 13px; color: #047857; border-top: 2px solid #10b981; padding-top: 6px; }
+  .nota { font-size: 10px; color: #64748b; margin-top: 6px; }
+  .footer { margin-top: 26px; font-size: 10px; color: #64748b; border-top: 1px dashed #cbd5e1; padding-top: 8px; }
+</style>
+</head>
+<body>
+  <div class="header">
+    <h1>Reporte de comisiones · Call center</h1>
+    <div>Agente: <b>${escapeHtml(nombre)}</b></div>
+  </div>
+
+  <div class="meta">
+    Período: <b>${rango}</b> (por fecha ${campo === 'createdAt' ? 'en que se agendó' : 'de la cita'})
+    &nbsp;·&nbsp; Sucursal: ${escapeHtml(sucursalFiltro)}
+  </div>
+
+  <div class="subtitulo">Resumen por sucursal</div>
+  <table>
+    <thead><tr><th>Sucursal</th><th class="num">Agendadas</th><th class="num">Nuevos</th><th class="num">Nuevos sin asistir</th><th class="num">Recurrentes</th><th class="num">A pagar</th></tr></thead>
+    <tbody>${filasResumen}</tbody>
+    ${lista.length > 1 ? `<tfoot><tr><td class="lbl">Total</td><td class="num">${tot.total}</td><td class="num">${tot.nuevos}</td><td class="num">${tot.nuevosSinAsistir}</td><td class="num">${tot.recurrentes}</td><td class="num"><b>${fmtMoney(tot.ganado)}</b></td></tr></tfoot>` : ''}
+  </table>
+  <p class="nota">Solo los pacientes nuevos (primera cita asistida o completada) generan comisión, con la tarifa vigente el día en que asistieron. Los nuevos sin asistir no cuentan hasta que asistan.</p>
+
+  ${bloques ? `<div class="subtitulo" style="margin-top:20px">Pacientes nuevos por sucursal</div>${bloques}` : ''}
+
+  <table class="totales">
+    <tr><td class="lbl">Pacientes nuevos:</td><td class="val">${tot.nuevos}</td></tr>
+    ${tot.sinTarifa ? `<tr><td class="lbl">Sin tarifa vigente ($0):</td><td class="val">${tot.sinTarifa}</td></tr>` : ''}
+    <tr class="final"><td class="lbl">Total a pagar:</td><td class="val">${fmtMoney(tot.ganado)}</td></tr>
+  </table>
+
+  <div class="footer">
+    Generado el ${new Date().toLocaleString('es-EC', { timeZone: 'America/Guayaquil' })} · Sistema de gestión clínica
+  </div>
+</body></html>`;
+
+    const puppeteer = require('puppeteer');
+    const browser = await puppeteer.launch({ headless: 'new', args: ['--no-sandbox', '--disable-setuid-sandbox'] });
+    let pdfBuffer;
+    try {
+      const page = await browser.newPage();
+      await page.setContent(html, { waitUntil: 'networkidle0' });
+      pdfBuffer = await page.pdf({ format: 'A4', margin: { top: '15mm', bottom: '15mm', left: '12mm', right: '12mm' } });
+    } finally {
+      await browser.close();
+    }
+
+    const slug = nombre.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'call_center';
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition',
+      `attachment; filename="call_center_${slug}_${startDate.toISOString().slice(0, 10)}_${endDate.toISOString().slice(0, 10)}.pdf"`);
+    res.end(pdfBuffer);
+  } catch (e) {
+    console.error('Error generando PDF del call center:', e);
+    res.status(500).json({ message: 'Error al generar el PDF del call center', error: e.message });
   }
 };
 

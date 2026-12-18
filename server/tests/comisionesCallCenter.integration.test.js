@@ -408,3 +408,61 @@ test('detalle del agente: todas sus citas con su tipo, filtrables por tipo y est
   const deLaIda = await pedir({ agent: String(ida._id) });
   assert.equal(deLaIda.pagination.total, 0);
 });
+
+/**
+ * PDF de un agente por sucursal (dic-2026). Se sustituye puppeteer por uno que guarda el HTML:
+ * lo que importa es qué dice el reporte, no cómo lo imprime Chrome (el de doctores ya lo usa).
+ */
+test('PDF del agente: resumen y pacientes nuevos agrupados por sucursal, con su total', async () => {
+  const { clinicId, userId, activa, hoy } = await seed();
+  const otraSede = await H.seedClinic();
+  const Clinic = require('../models/Clinic');
+  await Clinic.collection.insertMany([{ _id: clinicId, name: 'Central' }, { _id: otraSede.clinicId, name: 'Extension' }]);
+  const pac = await Patient.create({ clinic: otraSede.clinicId, firstName: 'DE OTRA', lastName: 'SEDE' });
+  await Appointment.create({
+    clinic: otraSede.clinicId, date: hoy, startTime: '11:30', status: 'completada', patient: pac._id,
+    createdBy: activa._id, createdByRole: 'call_center', isFirstVisit: true, serviceName: 'Ecografía',
+  });
+  await CallCenterRate.create({ amount: 0.25, validFrom: new Date(hoy.getTime() - 86400000) });
+
+  let html = '';
+  const ruta = require.resolve('puppeteer');
+  const original = require.cache[ruta];
+  require.cache[ruta] = { id: ruta, filename: ruta, loaded: true, exports: {
+    launch: async () => ({
+      newPage: async () => ({ setContent: async (h) => { html = h; }, pdf: async () => Buffer.from('%PDF-falso') }),
+      close: async () => {},
+    }),
+  } };
+  try {
+    const { res, state } = H.mockRes();
+    res.end = (buf) => { state.payload = buf; state.done = true; return res; };
+    await commissions.callCenterReportPdf(H.mockReq(clinicId, userId, {}, {
+      role: 'marketing', query: { start: ymd(hoy), end: ymd(hoy), clinic: 'all', agent: String(activa._id) },
+    }), res);
+    assert.equal(state.headers['Content-Type'], 'application/pdf', JSON.stringify(state.payload));
+    assert.match(state.headers['Content-Disposition'], /call_center_asesora_activa_/);
+  } finally {
+    if (original) require.cache[ruta] = original; else delete require.cache[ruta];
+  }
+
+  const texto = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+  assert.match(texto, /Agente: Asesora Activa/);
+  assert.match(texto, /Sucursal: Todas/);
+  // Resumen: Central tiene 2 agendadas (1 nuevo, 1 recurrente); Extension, 1 nueva.
+  assert.match(texto, /Central 2 1 0 1 \$0\.25/);
+  assert.match(texto, /Extension 1 1 0 0 \$0\.25/);
+  assert.match(texto, /Total 3 2 0 1 \$0\.50/);
+  // Detalle de los nuevos, cada uno bajo su sucursal.
+  assert.match(texto, /Central · 1 nuevo · \$0\.25.*PACIENTE NUEVO.*Total Central \$0\.25/);
+  assert.match(texto, /Extension · 1 nuevo · \$0\.25.*DE OTRA SEDE Ecografía \$0\.25 Total Extension \$0\.25/);
+  assert.ok(!/PACIENTE VIEJO/.test(texto), 'los recurrentes no van en el detalle (no pagan)');
+  assert.match(texto, /Total a pagar: \$0\.50/);
+});
+
+test('PDF del agente: sin agente válido responde 400', async () => {
+  const { clinicId, userId } = await seed();
+  const r = await H.runController(commissions.callCenterReportPdf,
+    H.mockReq(clinicId, userId, {}, { role: 'marketing', query: { agent: 'x' } }));
+  assert.equal(r.statusCode, 400);
+});

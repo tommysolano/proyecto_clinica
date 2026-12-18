@@ -37,6 +37,8 @@ router.get('/callcenter-new-patients', requireRole('marketing'), ctrl.callCenter
 // Detalle de un agente (o de todos): cada cita con su tipo (nuevo, recurrente…),
 // lo facturado y la comisión. Es el «Ver pacientes» de cada agente.
 router.get('/callcenter-appointments', requireRole('marketing'), ctrl.callCenterAppointments);
+// PDF de un agente, por sucursal (dic-2026): como el de los doctores.
+router.get('/callcenter-report.pdf', requireRole('marketing'), ctrl.callCenterReportPdf);
 // Tarifa por paciente nuevo (con vigencia por fecha, general o por agente):
 // marketing la ve; solo el super-admin la cambia, como las tarifas de doctores.
 router.get('/callcenter-rates', requireRole('marketing'), ctrl.listCallCenterRates);

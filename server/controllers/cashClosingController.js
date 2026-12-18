@@ -404,6 +404,7 @@ exports.detail = async (req, res) => {
         .populate('createdBy', 'name')
         .populate('doctor', 'name')
         .populate('recommendedBy', 'name')
+        .populate('items.recommendedBy', 'name')
         .lean();
       for (const s of rows) {
         if (vistas.has(String(s._id))) continue;
@@ -559,7 +560,8 @@ exports.detail = async (req, res) => {
         invoice: s.invoice ? { _id: s.invoice._id, number: `${s.invoice.estab}-${s.invoice.ptoEmi}-${String(s.invoice.secuencial || '').padStart(9, '0')}`, estado: s.invoice.estado } : null,
         seller: s.createdBy?.name || '',
         doctor: s.doctor?.name || '',
-        recommendedBy: s.recommendedBy?.name || '',
+        // Varias recetas de doctores distintos (dic-2026): todos los que recomendaron.
+        recommendedBy: require('../utils/recomendadoPor').nombresRecomendadores(s),
         discountReason: s.discountReason || '',
         items: (s.items || []).map((it) => ({ name: it.productName, type: TIPO_ITEM[it.category] || 'producto', qty: it.quantity, unitPrice: it.unitPrice, discount: it.discount || 0, total: it.lineTotal })),
         // Bases por tarifa (nov-2026, contador): 0% / 5% / 15% / no objeto / exento.

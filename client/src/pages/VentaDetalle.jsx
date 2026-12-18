@@ -13,6 +13,7 @@ import JournalEntryViewModal from '../components/JournalEntryViewModal';
 import { useAuth } from '../context/AuthContext';
 import { fmtDate, fmtDateTime, todayEc } from '../utils/date';
 import { newIdempotencyKey, withIdempotencyKey, intentKey } from '../utils/idempotency';
+import { nombresRecomendadores, recomendadorDeLinea, variosRecomendadores } from '../utils/recomendadoPor';
 
 /**
  * DETALLE DE FACTURA / VENTA en su propia página (nov-2026). Se abre en una pestaña nueva al
@@ -297,6 +298,8 @@ export default function VentaDetalle() {
                         {it.category ? ` · ${it.category}` : ''}
                         {nombre(it.warehouse) ? ` · Bodega ${nombre(it.warehouse)}` : ''}
                         {ENTREGA[it.delivery] ? ` · ${ENTREGA[it.delivery]}` : ''}
+                        {/* Recetas de varios doctores (dic-2026): quién recomendó esta línea. */}
+                        {variosRecomendadores(sale) && nombre(recomendadorDeLinea(sale, it)) ? ` · Recomendado por ${nombre(recomendadorDeLinea(sale, it))}` : ''}
                       </div>
                       {it.prepaid && <div className="text-[11px] text-sky-700">Prepagado{it.appliedNow != null ? ` · hoy se aplica ${it.appliedNow} de ${it.quantity}` : ''}</div>}
                       {(it.linkedItems || []).length > 0 && (
@@ -422,7 +425,7 @@ export default function VentaDetalle() {
               {sale.additionalAppointmentCharge && <Dato label="Tipo de cobro">Cobro adicional de la cita · {sale.previousAppointmentSales?.length || 0} cobros previos</Dato>}
               <Dato label="Doctor">{nombre(sale.doctor)}</Dato>
               <Dato label="Enfermería">{nombre(sale.nurse)}</Dato>
-              <Dato label="Recomendado por">{nombre(sale.recommendedBy)}</Dato>
+              <Dato label="Recomendado por">{nombresRecomendadores(sale)}</Dato>
               <Dato label="Call center">{nombre(sale.callCenter)}</Dato>
             </div>
           </Tarjeta>

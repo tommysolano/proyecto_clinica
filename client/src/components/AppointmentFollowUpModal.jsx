@@ -152,6 +152,9 @@ function CobrarRecetaComoVenta({ followUps, onCobrar }) {
         name: it.name,
         // Seguimiento de la receta: la venta queda enlazada al doctor que recetó (nov-2026).
         followUp: fu._id || null,
+        // Ese doctor es quien recomendó la compra (dic-2026): el cobro lo pone solo.
+        doctor: fu.createdBy?._id || fu.createdBy || null,
+        doctorName: fu.createdBy?.name || '',
       });
     }
   }

@@ -41,6 +41,7 @@ import { includedLimit, totalIncluded } from '../utils/includedComponents';
 import { serviciosDeLaCita, listaSinCobro, tipoSinCobro } from '../utils/serviciosSinCobro';
 import { soloActivos as soloUsuariosActivos } from '../utils/activeUsers';
 import { ROLE_LABELS } from '../utils/roles';
+import { nombresRecomendadores } from '../utils/recomendadoPor';
 
 const paymentMethods = {
   efectivo: 'Efectivo',
@@ -156,6 +157,19 @@ const priceListOf = (product) => (
 const r2 = (n) => +Number(n || 0).toFixed(2);
 // Opción explícita «No aplica» del campo obligatorio «Recomendado por» (nov-2026).
 const RECOMENDADO_NO_APLICA = 'NO_APLICA';
+/**
+ * Línea que salió de una RECETA (dic-2026): su seguimiento y el doctor que la escribió.
+ * Ese doctor es quien la recomendó y el cajero no lo cambia (el servidor lo vuelve a fijar).
+ * `agregada`: la línea la creó la receta (quitar la receta la borra); si no, era una línea
+ * que el cajero ya tenía y la receta solo la adoptó (quitar la receta la deja suelta).
+ */
+const lineaDeRecetaCampos = (rec, agregada) => ({
+  recetaFollowUp: String(rec.followUp),
+  recetaDoctor: rec.doctor ? String(rec.doctor) : '',
+  recetaDoctorName: rec.doctorName || '',
+  recetaAgregada: agregada,
+});
+const SIN_RECETA = { recetaFollowUp: undefined, recetaDoctor: undefined, recetaDoctorName: undefined, recetaAgregada: undefined };
 /**
  * DESCUENTO DE LA LÍNEA: por defecto el del PRODUCTO (inventario). Desde el 29-10-2026 el
  * cajero lo puede cambiar al cobrar (`manualDiscount`); si lo cambia, la venta exige el motivo.
@@ -386,7 +400,6 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
     creditTerm: 30,    // plazo en días de la parte a crédito ('CUSTOM' = fecha exacta)
     dueDate: '',
     recommendedBy: '',
-    recetaFollowUp: '',
     notes: '',
     discountReason: '', // motivo del descuento / comentario del cobro (uno por venta)
     // CITA que se está cobrando (deep-link desde la agenda, «Cobrar cita»).
@@ -558,7 +571,6 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
       creditTerm: 30,
       dueDate: '',
       recommendedBy: '',
-      recetaFollowUp: '',
       notes: '',
       discountReason: '',
       appointment: null,
@@ -947,10 +959,13 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
     precargaRef.current = true;
     const lineas = [];
     const faltan = [];
-    const agregar = (productId, qty, nombre) => {
+    // `receta` (dic-2026): la línea sale de la receta de ESE doctor; dos recetas con el mismo
+    // producto quedan en líneas separadas, una por doctor.
+    const agregar = (productId, qty, nombre, receta = null) => {
       const product = products.find((p) => String(p._id) === String(productId));
       if (!product) { if (nombre) faltan.push(nombre); return; }
-      const ya = lineas.find((l) => String(l.product) === String(product._id));
+      const ya = lineas.find((l) => String(l.product) === String(product._id)
+        && String(l.recetaFollowUp || '') === String(receta?.followUp || ''));
       if (ya) { ya.quantity += qty; ya.linked = reescalarVinculados(ya.linked, ya.quantity); return; }
       const lista = priceListOf(product);
       const elegido = activePriceOf(product);
@@ -973,13 +988,15 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
         treatment: '',
         prepaid: false,
         ...extrasDeLinea(product, qty),
+        ...(receta ? lineaDeRecetaCampos(receta, true) : {}),
       });
     };
     const apt = citaPorCobrar;
     const cubiertos = [];
     if (modoReceta) {
       for (const it of itemsIniciales) {
-        if (it.product) agregar(it.product, Number(it.quantity) > 0 ? Number(it.quantity) : 1, it.name);
+        const receta = it.followUp ? { followUp: String(it.followUp), doctor: it.doctor ? String(it.doctor) : '', doctorName: it.doctorName || '' } : null;
+        if (it.product) agregar(it.product, Number(it.quantity) > 0 ? Number(it.quantity) : 1, it.name, receta);
         else if (it.name) faltan.push(it.name);
       }
     } else {
@@ -1053,9 +1070,18 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
         }
       }
     }
-    // Receta cobrada desde la cita: la venta queda enlazada al seguimiento (doctor que recetó).
-    const fuReceta = modoReceta ? itemsIniciales.find((it) => it.followUp)?.followUp : null;
-    setForm((f) => ({ ...f, items: lineas, ...(fuReceta ? { recetaFollowUp: String(fuReceta) } : {}) }));
+    // Receta(s) cobrada(s) desde la cita: la venta queda enlazada a cada seguimiento (doctor
+    // que recetó). Una cita puede traer recetas de varios doctores (dic-2026).
+    if (modoReceta) {
+      const porFu = new Map();
+      for (const it of itemsIniciales) {
+        if (it.followUp && !porFu.has(String(it.followUp))) {
+          porFu.set(String(it.followUp), { followUp: String(it.followUp), doctor: it.doctor ? String(it.doctor) : '', doctorName: it.doctorName || '' });
+        }
+      }
+      setRecetasCargadas([...porFu.values()]);
+    }
+    setForm((f) => ({ ...f, items: lineas }));
     setNoPrecargados(faltan);
     setYaPrepagados(cubiertos);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1130,12 +1156,22 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
    * recetó el doctor: mostrador no busca la cita vieja. Aquí salen sus recetas aún no
    * cobradas (GET /sales/recetas-pendientes) y con un clic se cargan sus productos. La venta
    * guarda la receta (doctor que recetó → paciente que compró) y la receta ya no vuelve a salir.
-   * Una receta por cobro. Al cobrar la receta desde la cita esto no se muestra (ya va cargada).
+   * Al cobrar la receta desde la cita esto no se muestra (ya va cargada).
+   *
+   * VARIAS RECETAS POR COBRO (dic-2026): se cargan las que haga falta. Cada línea queda con el
+   * doctor de su receta (no se cambia). Un solo doctor → «Recomendado por» es él, para todo.
+   * Varios → el cajero escoge de cuál doctor es cada producto que agregó a mano.
    */
   const [recetasPaciente, setRecetasPaciente] = useState([]);
-  const [recetaCargada, setRecetaCargada] = useState(null); // { followUp, productos: [ids agregados] }
+  const [recetasCargadas, setRecetasCargadas] = useState([]); // [{ followUp, doctor, doctorName }]
   useEffect(() => {
-    setRecetaCargada(null);
+    if (!modoReceta) {
+      // Otro paciente: sus recetas no son las de este. Las líneas se quedan, ya sin receta.
+      setRecetasCargadas([]);
+      setForm((f) => (f.items.some((it) => it.recetaFollowUp)
+        ? { ...f, items: f.items.map((it) => (it.recetaFollowUp ? { ...it, ...SIN_RECETA } : it)) }
+        : f));
+    }
     if (!modalOpen || !pacienteVenta || modoReceta) { setRecetasPaciente([]); return undefined; }
     let vivo = true;
     api.get('/sales/recetas-pendientes', { params: { patient: pacienteVenta } })
@@ -1171,33 +1207,68 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
     };
   };
 
+  const recetaEstaCargada = (fu) => recetasCargadas.some((r) => r.followUp === String(fu));
+
   const cargarReceta = (rec) => {
-    if (recetaCargada) return toast.error('Ya cargaste una receta en este cobro. Quítala para cargar otra.');
-    const agregados = [];
+    const fu = String(rec.followUp);
+    if (recetaEstaCargada(fu)) return;
+    const receta = { followUp: fu, doctor: rec.doctor ? String(rec.doctor) : '', doctorName: rec.doctorName || '' };
     const faltan = [];
     const nuevas = [];
+    const adoptar = new Set(); // índices de líneas sueltas que ya tenían ese producto
     for (const it of rec.items || []) {
       const product = it.product ? products.find((p) => String(p._id) === String(it.product)) : null;
       if (!product) { faltan.push(it.name); continue; }
       const qty = Number(it.quantity) > 0 ? Number(it.quantity) : 1;
-      const yaEsta = form.items.some((x) => String(x.product) === String(product._id))
-        || nuevas.some((x) => String(x.product) === String(product._id));
-      if (yaEsta) continue; // ya estaba en el cobro
-      nuevas.push(lineaDeProducto(product, qty));
-      agregados.push(String(product._id));
+      if (nuevas.some((x) => String(x.product) === String(product._id))) continue;
+      // El cajero ya lo había puesto a mano: esa línea pasa a ser de la receta.
+      const suelta = form.items.findIndex((x, i) => !x.recetaFollowUp && !adoptar.has(i) && String(x.product) === String(product._id));
+      if (suelta >= 0) { adoptar.add(suelta); continue; }
+      // Si está por OTRA receta, va en su propia línea: cada doctor con lo suyo.
+      nuevas.push({ ...lineaDeProducto(product, qty), ...lineaDeRecetaCampos(receta, true) });
     }
-    setForm((f) => ({ ...f, items: [...f.items, ...nuevas], recetaFollowUp: String(rec.followUp) }));
-    setRecetaCargada({ followUp: String(rec.followUp), productos: agregados });
+    setForm((f) => ({
+      ...f,
+      items: [...f.items.map((x, i) => (adoptar.has(i) ? { ...x, ...lineaDeRecetaCampos(receta, false), recommendedBy: undefined } : x)), ...nuevas],
+    }));
+    setRecetasCargadas((rs) => [...rs, receta]);
     if (faltan.length) toast(`No están en el inventario (agrégalos a mano si los lleva): ${[...new Set(faltan)].join(', ')}`, { icon: '⚠️', duration: 8000 });
     else toast.success('Receta cargada');
   };
 
-  const quitarReceta = () => {
-    if (!recetaCargada) return;
-    const quitar = new Set(recetaCargada.productos);
-    setForm((f) => ({ ...f, items: f.items.filter((it) => !quitar.has(String(it.product))), recetaFollowUp: '' }));
-    setRecetaCargada(null);
+  const quitarReceta = (followUp) => {
+    const fu = String(followUp);
+    setForm((f) => ({
+      ...f,
+      items: f.items
+        .filter((it) => !(it.recetaFollowUp === fu && it.recetaAgregada))
+        .map((it) => (it.recetaFollowUp === fu ? { ...it, ...SIN_RECETA } : it)),
+    }));
+    setRecetasCargadas((rs) => rs.filter((r) => r.followUp !== fu));
   };
+
+  /**
+   * DOCTORES DE LAS RECETAS CARGADAS. Uno → «Recomendado por» es él, para todo el cobro (no
+   * se escoge). Varios → cada línea de receta es de su doctor y las líneas sueltas piden
+   * escoger de cuál doctor son (o «No aplica»).
+   */
+  const doctoresReceta = useMemo(() => {
+    const m = new Map();
+    for (const r of recetasCargadas) if (r.doctor && !m.has(r.doctor)) m.set(r.doctor, { _id: r.doctor, name: r.doctorName || 'Doctor' });
+    return [...m.values()];
+  }, [recetasCargadas]);
+  const unDoctorReceta = doctoresReceta.length === 1 ? doctoresReceta[0] : null;
+  const variosDoctores = doctoresReceta.length > 1;
+  /** Quién recomendó esta línea: su receta, el único doctor, lo escogido en la línea o el general. */
+  const recomendadoDeLinea = (it) => {
+    if (it.recetaFollowUp) return it.recetaDoctor || RECOMENDADO_NO_APLICA;
+    if (unDoctorReceta) return unDoctorReceta._id;
+    if (variosDoctores) return it.recommendedBy || '';
+    return form.recommendedBy || '';
+  };
+  const setRecomendadoLinea = (idx, value) => setForm((f) => ({
+    ...f, items: f.items.map((it, i) => (i === idx ? { ...it, recommendedBy: value || undefined } : it)),
+  }));
   /**
    * ÍTEMS DEL PACIENTE (oct-2026): lo que compró y dejó en la clínica (ya pagado, no se
    * cobra otra vez) y lo que se llevó siendo ítem vinculado de un servicio. Se ofrece en
@@ -1441,7 +1512,13 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
     }
     if (form.items.length === 0) return toast.error('Agrega al menos un producto');
     if (!saldoValido) return toast.error(`El saldo a utilizar debe estar entre $0.00 y $${saldoMaximo.toFixed(2)}.`);
-    if (!form.recommendedBy) return toast.error('Indica quién recomendó la venta (comisión) o escoge «No aplica»');
+    if (variosDoctores) {
+      // Recetas de varios doctores: cada producto agregado a mano dice de cuál doctor es.
+      const sinDoctor = form.items.find((it) => !recomendadoDeLinea(it));
+      if (sinDoctor) return toast.error(`Escoge qué doctor recomendó «${sinDoctor.productName}» (o «No aplica»)`);
+    } else if (!unDoctorReceta && !form.recommendedBy) {
+      return toast.error('Indica quién recomendó la venta (comisión) o escoge «No aplica»');
+    }
     if (!previewReady) return toast.error(discountPreview.key === discountKey && discountPreview.error ? discountPreview.error : 'Espera a que se calculen los descuentos');
     if (descuentoCambiado && !String(form.discountReason || '').trim()) {
       return toast.error('Escribe el motivo del descuento aplicado');
@@ -1603,8 +1680,11 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
       const res = await api.post('/sales', {
         ...form,
         ...paymentPayload,
-        recommendedBy: form.recommendedBy && form.recommendedBy !== RECOMENDADO_NO_APLICA ? form.recommendedBy : null,
-        recommendedByNoAplica: form.recommendedBy === RECOMENDADO_NO_APLICA,
+        // Con recetas cargadas va POR LÍNEA (dic-2026): el servidor deduce el de la venta.
+        recommendedBy: recetasCargadas.length ? null
+          : form.recommendedBy && form.recommendedBy !== RECOMENDADO_NO_APLICA ? form.recommendedBy : null,
+        recommendedByNoAplica: !recetasCargadas.length && form.recommendedBy === RECOMENDADO_NO_APLICA,
+        recetaFollowUps: recetasCargadas.map((r) => r.followUp),
         // La bodega de venta la resuelve el servidor desde el punto de emisión.
         warehouse: null,
         costCenter: form.costCenter || null,
@@ -1631,6 +1711,11 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
           linkedItems: (i.includedMax != null ? (i.linked || []) : [])
             .filter((l) => Number(l.quantity) > 0)
             .map((l) => ({ product: l.product, quantity: Number(l.quantity), source: l.source || 'inventario' })),
+          // Receta de la que salió la línea y quién la recomendó (solo con recetas cargadas).
+          ...(recetasCargadas.length ? {
+            recetaFollowUp: i.recetaFollowUp || undefined,
+            recommendedBy: recomendadoDeLinea(i) || undefined,
+          } : {}),
         })),
         ...extra,
         // Cobrando una cita: la venta es SIEMPRE de su paciente (aunque se le
@@ -2220,6 +2305,22 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
                 {/* OBLIGATORIO (nov-2026): se escoge quién recomendó o «No aplica». Nada viene
                     marcado: así queda registro explícito de cada venta para las comisiones. */}
                 <label className="lbl">{embebido ? 'Compra recomendada por *' : 'Recomendado por (comisión) *'}</label>
+                {/* CON RECETAS (dic-2026): lo pone el doctor que escribió la receta y no se cambia.
+                    Varios doctores: cada producto dice el suyo en la lista de abajo. */}
+                {doctoresReceta.length > 0 ? (
+                  <>
+                    <div className="flex flex-wrap gap-1.5 rounded-lg border border-violet-200 bg-violet-50 px-3 py-2">
+                      {doctoresReceta.map((d) => (
+                        <span key={d._id} className="rounded-full bg-violet-600 text-white text-xs font-semibold px-2.5 py-0.5">{d.name}</span>
+                      ))}
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      {variosDoctores
+                        ? 'Recetas de varios doctores: cada producto va a nombre del doctor que lo recetó. En lo que agregues a mano, escoge de qué doctor es.'
+                        : 'Doctor que escribió la receta: todo el cobro queda a su nombre.'}
+                    </p>
+                  </>
+                ) : (<>
                 <SearchableSelect
                   options={[{ _id: RECOMENDADO_NO_APLICA, name: 'No aplica' }, ...soloUsuariosActivos(staff, form.recommendedBy)]}
                   value={form.recommendedBy || ''}
@@ -2238,6 +2339,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
                     ? 'Usuario que recomendó la compra; quien registra el cobro queda identificado por separado.'
                     : 'Usuario al que se atribuye la venta para su comisión.'}
                 </p>
+                </>)}
               </div>
             </div>
             </FormSection>
@@ -2248,14 +2350,10 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
               <div className="rounded-xl border border-violet-200 bg-violet-50/60 p-3 mb-3 space-y-2">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <p className="m-0 text-sm font-semibold text-violet-900">Recetas del paciente sin cobrar</p>
-                  {recetaCargada && (
-                    <button type="button" onClick={quitarReceta} className="text-xs text-rose-600 underline bg-transparent border-none cursor-pointer">
-                      Quitar la receta cargada
-                    </button>
-                  )}
+                  <p className="m-0 text-[11px] text-violet-700">Puedes cargar varias en el mismo cobro.</p>
                 </div>
                 {recetasPaciente.map((rec) => {
-                  const esta = recetaCargada?.followUp === String(rec.followUp);
+                  const esta = recetaEstaCargada(rec.followUp);
                   return (
                     <div key={rec.followUp} className={`rounded-lg border bg-white px-3 py-2 flex items-start justify-between gap-3 ${esta ? 'border-violet-500 ring-2 ring-violet-200' : 'border-violet-100'}`}>
                       <div className="min-w-0 text-xs text-slate-600">
@@ -2267,9 +2365,14 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
                         </p>
                       </div>
                       {esta ? (
-                        <span className="shrink-0 text-xs font-semibold text-violet-700">✓ Cargada</span>
+                        <span className="shrink-0 flex flex-col items-end gap-1">
+                          <span className="text-xs font-semibold text-violet-700">✓ Cargada</span>
+                          <button type="button" onClick={() => quitarReceta(rec.followUp)} className="text-xs text-rose-600 underline bg-transparent border-none cursor-pointer p-0">
+                            Quitar
+                          </button>
+                        </span>
                       ) : (
-                        <button type="button" onClick={() => cargarReceta(rec)} disabled={!!recetaCargada}
+                        <button type="button" onClick={() => cargarReceta(rec)}
                           className="shrink-0 px-3 py-1.5 rounded-lg text-xs font-semibold bg-violet-600 text-white hover:bg-violet-700 border-none cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
                           Cargar receta
                         </button>
@@ -2370,6 +2473,27 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
                       <tr key={idx} className="border-b border-slate-100">
                         <td className="py-2 text-slate-800">
                           {item.productName}
+                          {/* RECOMENDADO POR, POR LÍNEA (dic-2026). La línea de una receta es de su
+                              doctor (fijo). Con recetas de varios doctores, lo agregado a mano se
+                              asigna aquí; con uno solo, todo es de él. */}
+                          {item.recetaFollowUp ? (
+                            <span className="mt-1 block text-[11px] text-violet-700 font-semibold">
+                              Receta de {item.recetaDoctorName || 'doctor sin registrar'}
+                            </span>
+                          ) : variosDoctores ? (
+                            <label className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-600">
+                              Recomendado por:
+                              <select
+                                value={item.recommendedBy || ''}
+                                onChange={(e) => setRecomendadoLinea(idx, e.target.value)}
+                                className={`rounded border px-1.5 py-0.5 text-[11px] ${item.recommendedBy ? 'border-slate-300' : 'border-amber-400 bg-amber-50'}`}
+                              >
+                                <option value="">— Escoger doctor —</option>
+                                {doctoresReceta.map((d) => <option key={d._id} value={d._id}>{d.name}</option>)}
+                                <option value={RECOMENDADO_NO_APLICA}>No aplica</option>
+                              </select>
+                            </label>
+                          ) : null}
                           {/* PARA CITAS FUTURAS (oct-2026): un servicio que el paciente deja
                               pagado queda como sesiones a su favor; al asignar la atención de
                               la próxima cita se gasta una («Sesión 2 de 5») y no se cobra otra vez. */}
@@ -3373,7 +3497,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
                 {detailModal.recommendedBy && (
                   <div>
                     <p className="text-indigo-700 font-semibold">Recomendado por</p>
-                    <p className="text-slate-700">{detailModal.recommendedBy.name}</p>
+                    <p className="text-slate-700">{nombresRecomendadores(detailModal)}</p>
                   </div>
                 )}
                 {detailModal.cashier && (

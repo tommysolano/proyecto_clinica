@@ -35,7 +35,7 @@ export default function ProfessionalActivityReport({ data, tab, onPage, loading 
               <td className={cell}>{r.sales.map((v) => <div key={v.id} className="mb-2"><SaleLink enabled={data.canSeeCommissions} id={v.id}>{v.number}</SaleLink> · {date(v.date)}<p className="text-xs">Venta: {money(v.total)} · saldo: {money(v.balance)}</p><p className="text-xs text-slate-500">Registrado por: {v.cashier || 'Sin registro'}</p></div>)}{r.hiddenSales > 0 && <p className="text-xs text-slate-500">Venta vinculada en otra sucursal fuera del filtro.</p>}</td>
             </tr>)}
             {tab === 'recommendations' && section.items.map((r) => <tr key={r.id}>
-              <td className={cell}><SaleLink enabled={data.canSeeCommissions} id={r.id}>{r.number}</SaleLink><p className="text-xs">{date(r.date)}</p><p className="text-xs text-slate-500">Registrado por: {r.cashier || 'Sin registro'}</p></td>
+              <td className={cell}><SaleLink enabled={data.canSeeCommissions} id={r.saleId || r.id}>{r.number}</SaleLink><p className="text-xs">{date(r.date)}</p><p className="text-xs text-slate-500">Registrado por: {r.cashier || 'Sin registro'}</p></td>
               <td className={`${cell} font-medium`}>{r.professional}</td>
               <td className={cell}>{r.patient}<p className="text-xs text-slate-500">{r.clinic}</p></td>
               <td className={cell}><ul>{r.items.map((i, n) => <li key={n}>{i.name} × {i.quantity} · {money(i.total)}</li>)}</ul></td>

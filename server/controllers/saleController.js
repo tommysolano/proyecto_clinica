@@ -170,6 +170,7 @@ exports.getSale = async (req, res) => {
       .populate('doctor', 'name')
       .populate('nurse', 'name')
       .populate('recommendedBy', 'name')
+      .populate('items.recommendedBy', 'name')
       .populate('bankAccount', 'name bank')
       .populate('creditCard', 'name brand')
       .populate('invoice');
@@ -216,6 +217,7 @@ exports.getSaleDetail = async (req, res) => {
       .populate('items.linkedItems.warehouse', 'name')
       .populate('createdBy', 'name').populate('cashier', 'name').populate('callCenter', 'name')
       .populate('doctor', 'name').populate('nurse', 'name').populate('recommendedBy', 'name')
+      .populate('items.recommendedBy', 'name')
       .populate('bankAccount', 'name bank accountNumber').populate('creditCard', 'name brand type')
       .populate('payments.bankAccount', 'name bank accountNumber')
       .populate('payments.creditCard', 'name brand type')
@@ -369,11 +371,61 @@ exports.createSale = async (req, res) => {
 
     // RECETA COBRADA (nov-2026): la venta se hace con la receta de un seguimiento del paciente.
     // Queda el doctor que la recetó y deja de ofrecerse en «Recetas del paciente».
-    let recetaCobrada = null;
-    if (req.body.recetaFollowUp) {
-      recetaCobrada = await require('../services/pendientesDelPaciente').recetaParaVenta(patient, req.body.recetaFollowUp);
-      if (!recetaCobrada) {
-        return res.status(400).json({ message: 'La receta escogida no es de este paciente. Vuelve a escogerla.' });
+    //
+    // VARIAS RECETAS (dic-2026): llegan en `recetaFollowUps` y cada línea que salió de una
+    // receta trae su `recetaFollowUp`. Esa línea es del doctor que escribió la receta: lo fija
+    // el servidor, no lo que mande la pantalla (el cajero no cambia quién recetó).
+    const fusPedidos = [...new Set([
+      ...(Array.isArray(req.body.recetaFollowUps) ? req.body.recetaFollowUps : []),
+      req.body.recetaFollowUp,
+      ...items.map((it) => it?.recetaFollowUp),
+    ].filter(Boolean).map(String))];
+    const recetasCobradas = [];
+    for (const fu of fusPedidos) {
+      const r = await require('../services/pendientesDelPaciente').recetaParaVenta(patient, fu);
+      if (!r) return res.status(400).json({ message: 'La receta escogida no es de este paciente. Vuelve a escogerla.' });
+      recetasCobradas.push(r);
+    }
+    const recetaCobrada = recetasCobradas[0] || null;
+    const doctorDeReceta = new Map(recetasCobradas.map((r) => [String(r.followUp), r.doctor || null]));
+
+    // RECOMENDADO POR, POR LÍNEA. Solo cuando la pantalla lo manda por línea (o hay líneas de
+    // receta); si no, como siempre: el de la venta para todo.
+    const porLinea = items.some((it) => it && (it.recetaFollowUp || it.recommendedBy));
+    const recomendadoLinea = items.map((it) => {
+      if (!porLinea) return null;
+      if (it.recetaFollowUp) {
+        return { recommendedBy: doctorDeReceta.get(String(it.recetaFollowUp)) || null, recommendedByNoAplica: false, recetaFollowUp: it.recetaFollowUp };
+      }
+      if (it.recommendedBy === 'NO_APLICA') return { recommendedBy: null, recommendedByNoAplica: true };
+      if (it.recommendedBy) {
+        if (!require('mongoose').isValidObjectId(it.recommendedBy)) return { invalido: true };
+        return { recommendedBy: it.recommendedBy, recommendedByNoAplica: false };
+      }
+      // Línea sin dato: hereda el de la venta.
+      return req.body.recommendedBy
+        ? { recommendedBy: req.body.recommendedBy, recommendedByNoAplica: false }
+        : { recommendedBy: null, recommendedByNoAplica: !!req.body.recommendedByNoAplica };
+    });
+    if (recomendadoLinea.some((r) => r?.invalido)) {
+      return res.status(400).json({ message: 'El profesional que recomendó un producto no es válido' });
+    }
+    if (porLinea) {
+      // La venta queda con quien recomendó: si es uno solo, ese; si son varios, el primero
+      // (las líneas dicen el resto). Nadie en ninguna línea = «No aplica».
+      const quienes = [...new Set(recomendadoLinea.map((r) => r.recommendedBy).filter(Boolean).map(String))];
+      req.body.recommendedBy = quienes[0] || null;
+      req.body.recommendedByNoAplica = !quienes.length;
+      if (appointmentToCharge) {
+        const { findRecommender } = require('../services/purchaseRecommenders');
+        const elegidos = [...new Set(recomendadoLinea
+          .filter((r, i) => !items[i].recetaFollowUp && r.recommendedBy)
+          .map((r) => String(r.recommendedBy)))];
+        for (const u of elegidos) {
+          if (!(await findRecommender(appointmentToCharge.clinic, u))) {
+            return res.status(400).json({ message: 'El profesional que recomendó la compra no es válido' });
+          }
+        }
       }
     }
 
@@ -770,6 +822,8 @@ exports.createSale = async (req, res) => {
               const lp = linkedMap.get(l.product);
               return { product: lp._id, productCode: lp.code, productName: lp.name, quantity: l.quantity, source: l.source, fromComposition: !!l.composicion };
             }),
+            // Quién recomendó esta línea (dic-2026): solo cuando el cobro lo trae por línea.
+            ...(recomendadoLinea[idx] || {}),
             subtotal: tax.taxBase,
           };
         });
@@ -986,6 +1040,7 @@ exports.createSale = async (req, res) => {
           recommendedBy: req.body.recommendedBy || undefined,
           recommendedByNoAplica: !req.body.recommendedBy && !!req.body.recommendedByNoAplica,
           ...(recetaCobrada ? { receta: recetaCobrada } : {}),
+          ...(recetasCobradas.length ? { recetas: recetasCobradas } : {}),
           bankAccount: firstTransfer.bankAccount || undefined,
           creditCard: firstCard.creditCard || undefined,
           cardPos: firstCard.cardPos || '',

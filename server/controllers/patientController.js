@@ -309,6 +309,7 @@ exports.getPatientPurchases = async (req, res) => {
     const [sales, treatments] = await Promise.all([
       Sale.find({ clinic: req.clinicId, patient: patientId, status: { $ne: 'anulada' } })
         .populate('recommendedBy', 'name')
+        .populate('items.recommendedBy', 'name')
         .sort({ createdAt: -1 })
         .limit(200),
       Treatment.find({ clinic: req.clinicId, patient: patientId })
@@ -321,7 +322,8 @@ exports.getPatientPurchases = async (req, res) => {
       date: s.createdAt,
       total: s.total,
       paymentMethod: s.paymentMethod,
-      recommendedBy: s.recommendedBy ? s.recommendedBy.name : null,
+      // Varias recetas de doctores distintos (dic-2026): todos los que recomendaron.
+      recommendedBy: require('../utils/recomendadoPor').nombresRecomendadores(s) || null,
       items: (s.items || []).map((i) => ({
         name: i.productName,
         quantity: i.quantity,

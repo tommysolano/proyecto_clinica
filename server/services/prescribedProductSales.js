@@ -6,6 +6,7 @@ const Appointment = require('../models/Appointment');
 const { invoiceNumbers } = require('../utils/invoiceNumbers');
 const { importesDeVenta } = require('../utils/valorAtendido');
 const id = (v) => String(v?._id || v || '');
+const { recetasDeVenta } = require('../utils/recomendadoPor');
 const round = (v) => Math.round((Number(v) || 0) * 100) / 100;
 const day = (v) => new Date(v).toLocaleDateString('en-CA', { timeZone: 'America/Guayaquil' });
 const key = (v) => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
@@ -18,7 +19,7 @@ module.exports = async function prescribedProductSales(req, { s, allowed, select
   const [sales, appointments] = await Promise.all([
     Sale.find({ ...s.clinicFilter, status: 'completada', $or: [
       { date: { $gte: s.start, $lte: s.end } }, { date: null, createdAt: { $gte: s.start, $lte: s.end } },
-    ] }).select('clinic patient clientName items total paid balance date createdAt invoice receta').populate('clinic', 'name nombreComercial').lean(),
+    ] }).select('clinic patient clientName items total paid balance date createdAt invoice receta recetas').populate('clinic', 'name nombreComercial').lean(),
     // Pacientes únicos con atención completada; no contar asignaciones pendientes.
     Appointment.find({ ...s.clinicFilter, date: { $gte: s.start, $lte: s.end },
       status: { $nin: ['cancelada', 'no_asistio'] },
@@ -27,7 +28,7 @@ module.exports = async function prescribedProductSales(req, { s, allowed, select
   ]);
   const [records, products, patients, invoiceLabels] = await Promise.all([
     ClinicalRecord.find({ $or: [{ patient: { $in: sales.map((v) => v.patient).filter(Boolean) } },
-      { 'followUps._id': { $in: sales.map((v) => v.receta?.followUp).filter(Boolean) } }] })
+      { 'followUps._id': { $in: sales.flatMap((v) => recetasDeVenta(v).map((r) => r.followUp)).filter(Boolean) } }] })
       .select('patient followUps._id followUps.createdBy followUps.createdByRole followUps.fecha'
         + ' followUps.recetaItems.product followUps.recetaItems.name followUps.recetaItems.isService followUps.recetaItems.isSerum followUps.recetaItems.fromDerivacion').lean(),
     Product.find({ _id: { $in: sales.flatMap((v) => v.items.map((i) => i.product)).filter(Boolean) } }).select('name category').lean(),
@@ -52,23 +53,27 @@ module.exports = async function prescribedProductSales(req, { s, allowed, select
   for (const sale of sales) {
     const date = sale.date || sale.createdAt;
     const amounts = importesDeVenta(sale);
+    // Una venta puede cobrar varias recetas (dic-2026): cada línea va con la suya.
+    const fusVenta = recetasDeVenta(sale).map((r) => id(r.followUp)).filter(Boolean);
     for (let index = 0; index < sale.items.length; index++) {
       const item = sale.items[index];
       const productId = id(item.product);
       if (['servicio', 'programa'].includes(item.category || catalog.get(productId)?.category)) continue;
       const quantity = Number(item.quantity) || 0;
-      let recipe = recipeById.get(id(sale.receta?.followUp));
+      let recipe = item.recetaFollowUp
+        ? recipeById.get(id(item.recetaFollowUp))
+        : fusVenta.map((f) => recipeById.get(f)).find((f) => f && matches(f, item)) || recipeById.get(fusVenta[0]);
       // La venta de un suero no es otra dosis: se cuenta desde administrations.
       const serumMatches = (f) => (f.recetaItems || []).some((i) => i.isSerum && (i.product ? id(i.product) === productId : key(i.name) && key(i.name) === key(item.productName)));
       if (recipe && (!sale.patient || id(recipe.patient) === id(sale.patient)) && serumMatches(recipe)) continue;
-      if (!sale.receta?.followUp && (byPatient.get(id(sale.patient)) || []).some((f) => {
+      if (!fusVenta.length && (byPatient.get(id(sale.patient)) || []).some((f) => {
         const age = new Date(`${day(date)}T12:00:00Z`) - new Date(`${day(f.fecha)}T12:00:00Z`);
         return age >= 0 && age <= 60 * 86400000 && serumMatches(f);
       })) continue;
       let source = 'Receta vinculada';
       if (recipe && (!sale.patient || id(recipe.patient) === id(sale.patient)) && matches(recipe, item)) {
         // El enlace explícito prevalece, aunque otra persona haya recomendado o cobrado.
-      } else if (!sale.receta?.followUp) {
+      } else if (!fusVenta.length) {
         const boughtDay = new Date(`${day(date)}T23:59:59.999-05:00`);
         const candidates = (byPatient.get(id(sale.patient)) || []).filter((f) => {
           const age = new Date(`${day(date)}T12:00:00Z`) - new Date(`${day(f.fecha)}T12:00:00Z`);

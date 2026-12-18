@@ -90,6 +90,16 @@ const saleItemSchema = new mongoose.Schema({
   stockMoved: { type: Number },
   // Ítems vinculados que se usaron con esta línea (no suman al precio).
   linkedItems: { type: [saleLinkedItemSchema], default: [] },
+  /**
+   * RECOMENDADO POR, POR LÍNEA (dic-2026). Un cobro puede llevar recetas de VARIOS doctores:
+   * cada línea dice quién la recomendó (comisión por recomendación). La línea que salió de
+   * una receta (`recetaFollowUp`) es del doctor que la escribió —lo fija el servidor, el
+   * cajero no lo cambia—. Vacío en las ventas anteriores: ahí manda el `recommendedBy` de la
+   * venta (utils/recomendadoPor).
+   */
+  recommendedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  recommendedByNoAplica: { type: Boolean, default: false },
+  recetaFollowUp: { type: mongoose.Schema.Types.ObjectId, default: null },
   subtotal: { type: Number, required: true },
 });
 
@@ -272,6 +282,19 @@ const saleSchema = new mongoose.Schema(
       doctor: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
       fecha: { type: Date, default: null },
     },
+    /**
+     * VARIAS RECETAS EN UN COBRO (dic-2026). Todas las recetas cobradas en esta venta, cada
+     * una con su doctor. `receta` sigue siendo la primera, para las ventas y reportes de antes:
+     * quien busque «¿esta receta ya se cobró?» mira las dos (utils/recomendadoPor.filtroRecetas).
+     */
+    recetas: {
+      type: [new mongoose.Schema({
+        followUp: { type: mongoose.Schema.Types.ObjectId, default: null },
+        doctor: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+        fecha: { type: Date, default: null },
+      }, { _id: false })],
+      default: undefined,
+    },
     appointment: { type: mongoose.Schema.Types.ObjectId, ref: 'Appointment' },
     additionalAppointmentCharge: { type: Boolean, default: false },
     previousAppointmentSales: { type: [mongoose.Schema.Types.ObjectId], ref: 'Sale', default: [] },
@@ -292,6 +315,8 @@ saleSchema.index(
 // Mismo motivo que en Appointment: 'firstVisit' pregunta si el paciente ya compró
 // aquí alguna vez, sin filtrar por sucursal, en cada agendamiento.
 saleSchema.index({ patient: 1 });
+// «¿Esta receta ya se cobró?» con varias recetas por venta (dic-2026).
+saleSchema.index({ 'recetas.followUp': 1 }, { sparse: true });
 // Cobros de las citas visibles en la agenda.
 saleSchema.index({ appointment: 1, status: 1, createdAt: 1 });
 // Ventas, caja y reportes filtran por sucursal y fecha: con solo `clinic` se leían
