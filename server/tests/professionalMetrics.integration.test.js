@@ -651,3 +651,69 @@ test('las compras de productos no se convierten en valor de consulta y conservan
   visit = r.doctores.find((d) => d.doctorId === String(s.doctor._id)).detalle.find((d) => d.citaId === String(a._id));
   assert.equal(visit.valor, 30);
 });
+
+test('«Recomendado por» del cobro identifica al doctor cuando la receta no lo hace (dic-2026)', async () => {
+  const s = await seed();
+  const otro = await User.create({ name: 'Doctor Dos', email: 'doc2@t.com', password: 'secreto123', clinics: [{ clinic: s.clinicId, role: 'cardiologia' }] });
+  // 1) Receta vinculada + producto que no está en ella, con la doctora en «Recomendado por».
+  await s.sale({ recommendedBy: s.doctor._id, receta: { followUp: s.record.followUps[0]._id } });
+  let p = (await H.runController(ctrl.activity, s.req())).payload.productSales;
+  const extra = p.items.find((r) => r.product === 'Otro producto');
+  assert.equal(p.summary.quantity, 3, 'la medicina por la receta y el otro producto por el recomendado');
+  assert.equal(extra.professionalId, String(s.doctor._id));
+  assert.equal(extra.recipeDate, null);
+  assert.equal(extra.byRecommendation, true);
+  assert.match(extra.source, /Recomendado por/);
+  assert.equal(p.items.find((r) => r.product === 'Medicina').source, 'Receta vinculada');
+  assert.equal(p.summary.recommendedUnits, 1);
+
+  // 2) Sin receta elegida: el recomendado manda sobre la coincidencia de 60 días.
+  await Sale.deleteMany({});
+  await s.sale({ recommendedBy: otro._id });
+  p = (await H.runController(ctrl.activity, s.req())).payload.productSales;
+  assert.deepEqual(p.items.map((r) => [r.product, r.professional]).sort(), [['Medicina', 'Doctor Dos'], ['Otro producto', 'Doctor Dos']]);
+  assert.equal(p.summary.unattributedUnits, 0);
+
+  // 3) Una receta vinculada que SÍ tiene el producto prevalece sobre otro doctor recomendado.
+  await Sale.deleteMany({});
+  await s.sale({ recommendedBy: otro._id, receta: { followUp: s.record.followUps[0]._id } });
+  p = (await H.runController(ctrl.activity, s.req())).payload.productSales;
+  assert.equal(p.items.find((r) => r.product === 'Medicina').professional, 'Doctora');
+  assert.equal(p.items.find((r) => r.product === 'Otro producto').professional, 'Doctor Dos');
+
+  // 4) Por línea: la línea manda sobre la venta; «no aplica» en la línea no hereda el de la venta.
+  await Sale.deleteMany({});
+  await s.sale({ recommendedBy: s.doctor._id, receta: { followUp: s.record.followUps[0]._id }, items: [
+    { product: s.product._id, productName: 'Medicina', quantity: 2, unitPrice: 20, subtotal: 40, lineTotal: 40 },
+    { product: s.extra._id, productName: 'Otro producto', quantity: 1, unitPrice: 60, subtotal: 60, lineTotal: 60, recommendedBy: otro._id },
+    { product: s.extra._id, productName: 'Otro producto', quantity: 4, unitPrice: 60, subtotal: 240, lineTotal: 240, recommendedByNoAplica: true },
+  ], subtotal: 340, total: 340 });
+  p = (await H.runController(ctrl.activity, s.req())).payload.productSales;
+  assert.equal(p.items.find((r) => r.product === 'Otro producto').professional, 'Doctor Dos');
+  assert.equal(p.summary.quantity, 3);
+  assert.equal(p.summary.unattributedUnits, 4, 'la línea sin recomendado y fuera de la receta sigue sin atribuir');
+
+  // 5) Enfermería en «Recomendado por» no es una prescripción (ni en doctores ni en enfermería).
+  await Sale.deleteMany({});
+  await s.sale({ recommendedBy: s.nurse._id, receta: { followUp: s.record.followUps[0]._id } });
+  p = (await H.runController(ctrl.activity, s.req())).payload.productSales;
+  assert.equal(p.summary.quantity, 2);
+  assert.equal(p.summary.unattributedUnits, 1);
+  const enf = (await H.runController(ctrl.activity, s.req({ area: 'enfermeria' }))).payload.productSales;
+  assert.equal(enf.summary.quantity, 0);
+
+  // 6) Filtrar por el doctor recomendado lo muestra solo a él; el Excel no inventa fecha de receta.
+  await Sale.deleteMany({});
+  await s.sale({ recommendedBy: otro._id });
+  p = (await H.runController(ctrl.activity, s.req({ doctor: String(otro._id) }))).payload.productSales;
+  assert.equal(p.summary.quantity, 3);
+  assert.equal(p.byDoctor[0].name, 'Doctor Dos');
+  const { res, state } = H.mockRes();
+  const done = new Promise((resolve, reject) => { res.on('finish', resolve); res.on('error', reject); });
+  await ctrl.excel(s.req(), res);
+  await done;
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(state.payload);
+  const sheet = wb.getWorksheet('Productos de recetas');
+  assert.ok(sheet.getRows(1, sheet.rowCount).some((r) => r.values.includes('Sin receta vinculada')));
+});

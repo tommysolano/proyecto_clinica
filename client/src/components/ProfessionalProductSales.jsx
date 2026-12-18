@@ -2,7 +2,6 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { BarChart, Bar, CartesianGrid, XAxis, YAxis, Tooltip, ResponsiveContainer, LineChart, Line } from 'recharts';
 import Paginador from './Paginador';
-import DateInput from './DateInput';
 
 const money = (v) => `$${Number(v || 0).toLocaleString('es-EC', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const date = (v) => new Date(v).toLocaleDateString('es-EC', { timeZone: 'America/Guayaquil' });
@@ -11,22 +10,6 @@ const cell = 'p-3 border-t border-slate-100 align-top';
 
 export default function ProfessionalProductSales({ data, canSeeSales, onPage, onFilters, filters, loading }) {
   const [measure, setMeasure] = useState('quantity');
-  const [period, setPeriod] = useState('day');
-  const [anchor, setAnchor] = useState(new Date().toLocaleDateString('en-CA', { timeZone: 'America/Guayaquil' }));
-  const applyPeriod = () => {
-    if (!anchor) return;
-    const start = new Date(`${anchor}T12:00:00Z`);
-    const end = new Date(start);
-    if (period === 'week') {
-      start.setUTCDate(start.getUTCDate() - (start.getUTCDay() + 6) % 7);
-      end.setTime(start.getTime());
-      end.setUTCDate(end.getUTCDate() + 6);
-    } else if (period === 'month') {
-      start.setUTCDate(1);
-      end.setUTCMonth(end.getUTCMonth() + 1, 0);
-    }
-    onFilters({ startDate: start.toISOString().slice(0, 10), endDate: end.toISOString().slice(0, 10) });
-  };
   if (!data) return null;
   const label = { quantity: 'Unidades compradas', total: 'Importe vendido', serumApplications: 'Sueros aplicados', performedServices: 'Servicios realizados' }[measure];
   const chartTitle = { quantity: 'Profesionales con más unidades compradas', total: 'Profesionales con mayor importe vendido', serumApplications: 'Profesionales con más sueros aplicados', performedServices: 'Profesionales con más servicios realizados' }[measure];
@@ -45,8 +28,9 @@ export default function ProfessionalProductSales({ data, canSeeSales, onPage, on
     </div>
     <p className="text-xs text-slate-500">Los sueros se cuentan por fecha de aplicación y se atribuyen a quien los recetó. Cada dosis aplicada cuenta una vez, aunque también se haya vendido o figure en el seguimiento de enfermería. Las dosis pendientes, los intentos sin aplicación y las aplicaciones anuladas quedan fuera. Estos conteos se muestran separados de las unidades e importes de productos comprados.</p>
     {data.serums.unscoped > 0 && <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3">{data.serums.unscoped} aplicaciones antiguas no tienen sucursal identificable y quedan fuera del alcance seleccionado.</p>}
-    <p className="text-xs text-slate-500">Compras por fecha de venta, aunque la receta sea anterior al período. Se cuentan las unidades compradas y el importe de esos productos, con descuentos e impuestos de la venta. Se excluyen servicios y ventas anuladas. El prescriptor es quien escribió la receta; “Recomendado por” se consulta en su propia pestaña.</p>
-    <p className="text-xs text-slate-500">Se usa la receta vinculada a la venta. En ventas antiguas sin vínculo, solo se atribuye si el paciente tiene un único prescriptor para ese producto en los 60 días anteriores. El detalle identifica estas coincidencias.</p>
+    <p className="text-xs text-slate-500">Compras por fecha de venta, aunque la receta sea anterior al período. Se cuentan las unidades compradas y el importe de esos productos, con descuentos e impuestos de la venta. Se excluyen servicios y ventas anuladas. El prescriptor es quien escribió la receta.</p>
+    <p className="text-xs text-slate-500">Se usa la receta vinculada a la venta. Si el producto no está en esa receta, o el cobro no eligió receta, se usa el doctor anotado en “Recomendado por” al cobrar; una recomendación de enfermería, caja o call center no cuenta como receta. En ventas antiguas sin vínculo ni doctor recomendado, solo se atribuye si el paciente tiene un único prescriptor para ese producto en los 60 días anteriores. El detalle identifica cada caso.</p>
+    {summary.recommendedUnits > 0 && <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl p-3">{summary.recommendedUnits} de las unidades compradas se identificaron por el “Recomendado por” anotado en el cobro, sin receta vinculada.</p>}
     {(summary.unattributedUnits > 0 || summary.reservedUnits > 0) && <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3">En las sucursales y fechas consultadas hay {summary.unattributedUnits} unidades sin prescriptor identificable{summary.ambiguousUnits > 0 ? ` (${summary.ambiguousUnits} con varios posibles prescriptores)` : ''}. Quedan fuera del ranking, incluso al filtrar un profesional.{summary.reservedUnits > 0 ? ` Además, ${summary.reservedUnits} unidades tienen detalle de atención reservado.` : ''}</p>}
     <div className="flex items-center gap-3 flex-wrap">
       <label className="text-sm text-slate-600">Ordenar ranking y gráficas por <select className="ml-2 rounded-lg border border-slate-200 p-2 bg-white" value={measure} onChange={(e) => setMeasure(e.target.value)}><option value="quantity">Unidades compradas</option><option value="total">Importe vendido</option><option value="serumApplications">Sueros aplicados</option><option value="performedServices">Servicios realizados</option></select></label>
@@ -100,17 +84,10 @@ export default function ProfessionalProductSales({ data, canSeeSales, onPage, on
           <option value="total-desc">Importe: mayor a menor</option><option value="total-asc">Importe: menor a mayor</option>
         </select>
       </label>
-      <label className="text-sm text-slate-600">Ver por
-        <select className="block rounded-lg border border-slate-200 p-2 bg-white" value={period} onChange={(e) => setPeriod(e.target.value)}>
-          <option value="day">Día</option><option value="week">Semana (lunes a domingo)</option><option value="month">Mes</option>
-        </select>
-      </label>
-      <label className="text-sm text-slate-600">Fecha de referencia<DateInput value={anchor} onChange={(e) => setAnchor(e.target.value)} className="block rounded-lg border border-slate-200 p-2" /></label>
-      <button type="button" disabled={loading || !anchor} onClick={applyPeriod} className="rounded-lg bg-emerald-600 px-3 py-2 text-sm text-white disabled:opacity-50">Ver período</button>
-    </div><p className="text-xs text-slate-500 mb-3">El período actualiza las fechas de todo el reporte. El orden se aplica a todas las páginas y al Excel.</p>
+    </div><p className="text-xs text-slate-500 mb-3">El período se elige arriba, en los filtros. El orden se aplica a todas las páginas y al Excel.</p>
     <table className="w-full text-sm"><thead className="text-xs text-slate-500"><tr><th className="p-3 text-left">Compra / factura</th><th className="p-3 text-left">Profesional / receta</th><th className="p-3 text-left">Paciente / sucursal</th><th className="p-3 text-left">Producto</th><th className="p-3 text-right">Unidades</th><th className="p-3 text-right">Importe</th></tr></thead><tbody>
       {!data.items.length && <tr><td colSpan={6} className="p-6 text-center text-slate-400">Sin compras para estos filtros.</td></tr>}
-      {data.items.map((r) => <tr key={r.id}><td className={cell}>{date(r.date)}<p>{canSeeSales ? <Link className="text-emerald-700 underline" to={`/ventas/${r.saleId}`}>{r.invoiceNumber || 'Sin factura emitida'}</Link> : r.invoiceNumber || 'Sin factura emitida'}</p><p className="text-xs text-slate-500">{r.payment}{r.invoiceStatus ? ` · SRI: ${r.invoiceStatus}` : ''}</p></td><td className={cell}><b>{r.professional}</b><p className="text-xs text-slate-500">Receta: {date(r.recipeDate)}</p><p className="text-xs text-slate-500">{r.source}</p></td><td className={cell}>{r.patient}<p className="text-xs text-slate-500">{r.clinic}</p></td><td className={cell}>{r.product}</td><td className={`${cell} text-right`}>{r.quantity}</td><td className={`${cell} text-right`}>{money(r.total)}</td></tr>)}
+      {data.items.map((r) => <tr key={r.id}><td className={cell}>{date(r.date)}<p>{canSeeSales ? <Link className="text-emerald-700 underline" to={`/ventas/${r.saleId}`}>{r.invoiceNumber || 'Sin factura emitida'}</Link> : r.invoiceNumber || 'Sin factura emitida'}</p><p className="text-xs text-slate-500">{r.payment}{r.invoiceStatus ? ` · SRI: ${r.invoiceStatus}` : ''}</p></td><td className={cell}><b>{r.professional}</b>{r.recipeDate ? <p className="text-xs text-slate-500">Receta: {date(r.recipeDate)}</p> : <p className="text-xs text-slate-500">Sin receta vinculada</p>}<p className={`text-xs ${r.byRecommendation ? 'text-indigo-700' : 'text-slate-500'}`}>{r.source}</p></td><td className={cell}>{r.patient}<p className="text-xs text-slate-500">{r.clinic}</p></td><td className={cell}>{r.product}</td><td className={`${cell} text-right`}>{r.quantity}</td><td className={`${cell} text-right`}>{money(r.total)}</td></tr>)}
     </tbody></table></div>
     <Paginador pagination={{ ...data, limit: 50 }} onPage={onPage} unidad="líneas de productos comprados" />
     <div className={`${box} overflow-x-auto`}><h2 className="font-semibold text-slate-800 mb-2">Sueros aplicados · detalle</h2>

@@ -57,6 +57,9 @@ import {
   HiOutlineClipboardDocumentList,
   HiOutlineLockClosed,
   HiOutlineArrowRightCircle,
+  // «Ya agendada» en Derivaciones del doctor: sin esta importación, abrir la ventana
+  // con una derivación ya agendada tumbaba la agenda entera (dic-2026).
+  HiOutlineCheck,
   HiOutlineBanknotes,
 } from 'react-icons/hi2';
 import DateInput from '../components/DateInput';

@@ -20,14 +20,41 @@ import ProfessionalProductSales from '../components/ProfessionalProductSales';
 import { useAuth } from '../context/AuthContext';
 
 const hoyEc = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Guayaquil' });
-const inicioMes = () => `${hoyEc().slice(0, 8)}01`;
+
+/*
+ * PERÍODO (dic-2026), como la navegación de días de la agenda: Día, Semana (lunes
+ * a domingo) o Mes con anterior / siguiente / actual; o Período personalizado con
+ * Desde–Hasta. Las fechas se cuentan sobre 'YYYY-MM-DD' en UTC para que el cambio
+ * de hora del equipo no corra el día.
+ */
+const ymd = (d) => d.toISOString().slice(0, 10);
+const utc = (s) => new Date(`${s}T12:00:00Z`);
+const sumarDias = (s, n) => { const d = utc(s); d.setUTCDate(d.getUTCDate() + n); return ymd(d); };
+function rangoDe(modo, ref) {
+  if (modo === 'semana') { const lunes = sumarDias(ref, -((utc(ref).getUTCDay() + 6) % 7)); return [lunes, sumarDias(lunes, 6)]; }
+  if (modo === 'mes') { const d = utc(ref); return [`${ref.slice(0, 8)}01`, ymd(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0, 12)))]; }
+  return [ref, ref];
+}
+function moverRango(modo, desde, n) {
+  if (modo === 'mes') { const d = utc(desde); return rangoDe('mes', ymd(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + n, 1, 12)))); }
+  return rangoDe(modo, sumarDias(desde, modo === 'semana' ? 7 * n : n));
+}
+const PASO = {
+  dia: { atras: 'Día anterior', adelante: 'Día siguiente', actual: 'Hoy' },
+  semana: { atras: 'Semana anterior', adelante: 'Semana siguiente', actual: 'Esta semana' },
+  mes: { atras: 'Mes anterior', adelante: 'Mes siguiente', actual: 'Este mes' },
+};
+const etiquetaRango = (modo, desde, hasta) => modo === 'mes'
+  ? utc(desde).toLocaleDateString('es-EC', { month: 'long', year: 'numeric', timeZone: 'UTC' }).replace(/^./, (c) => c.toUpperCase())
+  : `${utc(desde).toLocaleDateString('es-EC', { timeZone: 'UTC' })} – ${utc(hasta).toLocaleDateString('es-EC', { timeZone: 'UTC' })}`;
 const money = (n) => `$${Number(n || 0).toLocaleString('es-EC', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const fecha = (d) => new Date(d).toLocaleDateString('es-EC', { timeZone: 'America/Guayaquil' });
 
 export default function DoctorServicesReport() {
   const { user } = useAuth();
-  const [desde, setDesde] = useState(inicioMes());
-  const [hasta, setHasta] = useState(hoyEc());
+  const [modo, setModo] = useState('mes');
+  const [desde, setDesde] = useState(() => rangoDe('mes', hoyEc())[0]);
+  const [hasta, setHasta] = useState(() => rangoDe('mes', hoyEc())[1]);
   const [doctor, setDoctor] = useState('');
   const [product, setProduct] = useState('');
   const [productSort, setProductSort] = useState('date-desc');
@@ -71,7 +98,7 @@ export default function DoctorServicesReport() {
   };
   const filterPurchases = async (changes) => {
     if (cargando) return;
-    if (changes.startDate) setDesde(changes.startDate);
+    if (changes.startDate) { setDesde(changes.startDate); setModo('personalizado'); }
     if (changes.endDate) setHasta(changes.endDate);
     if (changes.productSort) setProductSort(changes.productSort);
     await consultar({ ...applied, ...changes });
@@ -84,6 +111,21 @@ export default function DoctorServicesReport() {
     finally { setCargando(false); }
   };
   useEffect(() => { consultar(); /* primera carga */ }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Día, semana y mes consultan al moverse, como la agenda; el personalizado espera a Consultar.
+  const irA = ([d, h]) => {
+    if (cargando) return;
+    setDesde(d);
+    setHasta(h);
+    consultar({ ...params, startDate: d, endDate: h });
+  };
+  const cambiarModo = (m) => {
+    setModo(m);
+    if (m !== 'personalizado') irA(rangoDe(m, hoyEc()));
+  };
+  const rangoActual = modo === 'personalizado' ? null : rangoDe(modo, hoyEc());
+  const enActual = rangoActual && rangoActual[0] === desde && rangoActual[1] === hasta;
+  const botonNav = 'px-3 py-2 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 cursor-pointer text-sm shrink-0 disabled:opacity-50';
 
   const excel = () => downloadFile(tab === 'atenciones' ? '/reports/doctor-services.xlsx' : '/reports/professional-activity.xlsx', { params: applied, filename: 'metricas_profesionales.xlsx' })
     .catch(() => toast.error('No se pudo descargar el Excel'));
@@ -106,12 +148,35 @@ export default function DoctorServicesReport() {
       </div>
 
       <div className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-wrap items-end gap-3">
-        <label className="text-xs text-slate-500 flex flex-col">Desde
-          <DateInput value={desde} max={hasta} onChange={(e) => setDesde(e.target.value)} className="block mt-1 border border-slate-200 rounded-xl px-2 py-1.5 text-sm" />
+        <label className="text-xs text-slate-500">Período
+          <select value={modo} onChange={(e) => cambiarModo(e.target.value)} disabled={cargando} className="block mt-1 border border-slate-200 rounded-xl px-2 py-2 text-sm">
+            <option value="dia">Día</option><option value="semana">Semana</option><option value="mes">Mes</option><option value="personalizado">Período personalizado</option>
+          </select>
         </label>
-        <label className="text-xs text-slate-500 flex flex-col">Hasta
-          <DateInput value={hasta} min={desde} onChange={(e) => setHasta(e.target.value)} className="block mt-1 border border-slate-200 rounded-xl px-2 py-1.5 text-sm" />
-        </label>
+        {modo === 'personalizado' ? <>
+          <label className="text-xs text-slate-500 flex flex-col">Desde
+            <DateInput value={desde} max={hasta} onChange={(e) => setDesde(e.target.value)} className="block mt-1 border border-slate-200 rounded-xl px-2 py-1.5 text-sm" />
+          </label>
+          <label className="text-xs text-slate-500 flex flex-col">Hasta
+            <DateInput value={hasta} min={desde} onChange={(e) => setHasta(e.target.value)} className="block mt-1 border border-slate-200 rounded-xl px-2 py-1.5 text-sm" />
+          </label>
+        </> : (
+          <div className="flex items-center gap-1.5">
+            <button type="button" onClick={() => irA(moverRango(modo, desde, -1))} disabled={cargando} title={PASO[modo].atras} aria-label={PASO[modo].atras} className={botonNav}>
+              <span className="md:hidden">‹</span><span className="hidden md:inline">‹ {PASO[modo].atras}</span>
+            </button>
+            {modo === 'dia'
+              ? <DateInput value={desde} onChange={(e) => /^\d{4}-\d{2}-\d{2}$/.test(e.target.value) && irA([e.target.value, e.target.value])} className="px-3 py-2 border border-slate-200 rounded-xl text-sm bg-slate-50/50" />
+              : <span className="px-3 py-2 border border-slate-200 rounded-xl text-sm bg-slate-50/50 text-slate-700 whitespace-nowrap">{etiquetaRango(modo, desde, hasta)}</span>}
+            <button type="button" onClick={() => irA(moverRango(modo, desde, 1))} disabled={cargando} title={PASO[modo].adelante} aria-label={PASO[modo].adelante} className={botonNav}>
+              <span className="md:hidden">›</span><span className="hidden md:inline">{PASO[modo].adelante} ›</span>
+            </button>
+            <button type="button" onClick={() => irA(rangoActual)} disabled={cargando}
+              className={`px-3 py-2 rounded-lg cursor-pointer text-sm shrink-0 disabled:opacity-50 ${enActual ? 'bg-emerald-600 text-white border-none' : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'}`}>
+              {PASO[modo].actual}
+            </button>
+          </div>
+        )}
         <label className="text-xs text-slate-500">Área
           <select value={area} onChange={(e) => { setArea(e.target.value); setDoctor(''); }} className="block mt-1 border border-slate-200 rounded-xl px-2 py-2 text-sm">
             <option value="doctor">Doctores</option><option value="enfermeria">Enfermería</option>
