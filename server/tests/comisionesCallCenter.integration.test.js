@@ -449,15 +449,47 @@ test('PDF del agente: resumen y pacientes nuevos agrupados por sucursal, con su 
   const texto = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
   assert.match(texto, /Agente: Asesora Activa/);
   assert.match(texto, /Sucursal: Todas/);
-  // Resumen: Central tiene 2 agendadas (1 nuevo, 1 recurrente); Extension, 1 nueva.
-  assert.match(texto, /Central 2 1 0 1 \$0\.25/);
-  assert.match(texto, /Extension 1 1 0 0 \$0\.25/);
-  assert.match(texto, /Total 3 2 0 1 \$0\.50/);
+  // Resumen: solo pacientes nuevos que generan comisión.
+  assert.match(texto, /Central 1 \$0\.25/);
+  assert.match(texto, /Extension 1 \$0\.25/);
+  assert.match(texto, /Total 2 \$0\.50/);
+  assert.doesNotMatch(texto, /Agendadas|Nuevos sin asistir|Recurrentes|Sin tarifa/);
   // Detalle de los nuevos, cada uno bajo su sucursal.
   assert.match(texto, /Central · 1 nuevo · \$0\.25.*PACIENTE NUEVO.*Total Central \$0\.25/);
   assert.match(texto, /Extension · 1 nuevo · \$0\.25.*DE OTRA SEDE Ecografía \$0\.25 Total Extension \$0\.25/);
   assert.ok(!/PACIENTE VIEJO/.test(texto), 'los recurrentes no van en el detalle (no pagan)');
   assert.match(texto, /Total a pagar: \$0\.50/);
+});
+
+test('PDF del agente: omite pacientes y sucursales sin comisión por falta de tarifa o tarifa cero', async () => {
+  const { clinicId, userId, activa, hoy } = await seed();
+  let html = '';
+  const ruta = require.resolve('puppeteer');
+  const original = require.cache[ruta];
+  require.cache[ruta] = { id: ruta, filename: ruta, loaded: true, exports: {
+    launch: async () => ({
+      newPage: async () => ({ setContent: async (h) => { html = h; }, pdf: async () => Buffer.from('%PDF-falso') }),
+      close: async () => {},
+    }),
+  } };
+  try {
+    for (const amount of [null, 0]) {
+      if (amount != null) await CallCenterRate.create({ amount, validFrom: new Date(hoy.getTime() - 86400000) });
+      const { res, state } = H.mockRes();
+      res.end = (buf) => { state.payload = buf; return res; };
+      await commissions.callCenterReportPdf(H.mockReq(clinicId, userId, {}, {
+        role: 'marketing', query: { start: ymd(hoy), end: ymd(hoy), clinic: 'all', agent: String(activa._id) },
+      }), res);
+      assert.equal(state.headers['Content-Type'], 'application/pdf', JSON.stringify(state.payload));
+      const texto = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+      assert.match(texto, /Sin comisiones en el período/);
+      assert.match(texto, /Pacientes nuevos: 0/);
+      assert.match(texto, /Total a pagar: \$0\.00/);
+      assert.doesNotMatch(texto, /PACIENTE NUEVO|PACIENTE VIEJO|Sin tarifa|Recurrentes|Nuevos sin asistir/);
+    }
+  } finally {
+    if (original) require.cache[ruta] = original; else delete require.cache[ruta];
+  }
 });
 
 test('PDF del agente: sin agente válido responde 400', async () => {

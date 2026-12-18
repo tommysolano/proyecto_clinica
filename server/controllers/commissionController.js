@@ -3244,9 +3244,8 @@ exports.callCenterAppointments = async (req, res) => {
 
 /**
  * PDF DEL CALL CENTER POR AGENTE (dic-2026, pedido de marketing). Igual que el PDF de los
- * doctores, pero ordenado POR SUCURSAL como la pantalla: por cada sucursal, sus agendadas,
- * nuevos, nuevos sin asistir, recurrentes y lo que se paga, y el detalle de los pacientes
- * nuevos (los únicos que pagan) con su tarifa. Mismos filtros que el resumen (fechas,
+ * doctores, pero ordenado POR SUCURSAL: solo los pacientes nuevos que generan comisión,
+ * con su tarifa y el total a pagar. Mismos filtros que el resumen (fechas,
  * sucursal, `fecha=cita|agendada`) y `agent`. Sale de las mismas funciones que el resumen
  * (`agendamientosCallCenter`, `clasificarAgendamientos`, `tarifaCC`): no puede decir otra cifra.
  */
@@ -3261,26 +3260,22 @@ exports.callCenterReportPdf = async (req, res) => {
     const [tipo, tarifas] = await Promise.all([clasificarAgendamientos(appts), cargarTarifasCC()]);
     const nombre = usuarios.get(String(agente))?.name || 'Call center';
 
-    // Por sucursal: los mismos conteos de la tarjeta del agente.
+    // El PDF de liquidación solo incluye atenciones que generan comisión.
     const sucursales = new Map();
     const deSucursal = (suc) => {
-      if (!sucursales.has(suc)) sucursales.set(suc, { clinic: suc, total: 0, nuevos: 0, nuevosSinAsistir: 0, recurrentes: 0, ganado: 0, sinTarifa: 0, filas: [] });
+      if (!sucursales.has(suc)) sucursales.set(suc, { clinic: suc, nuevos: 0, ganado: 0, filas: [] });
       return sucursales.get(suc);
     };
     const nuevosIds = [];
     for (const a of appts) {
+      if (tipo.get(String(a._id)) !== 'nuevo') continue;
+      const tarifa = tarifaCC(tarifas, a.createdBy, fechaNuevo(a));
+      if (!tarifa || !(tarifa.amount > 0)) continue;
       const s = deSucursal(sucursalDeCita(a));
-      s.total += 1;
-      const t = tipo.get(String(a._id));
-      if (t === 'nuevo') {
-        s.nuevos += 1;
-        const tarifa = tarifaCC(tarifas, a.createdBy, fechaNuevo(a));
-        s.ganado += tarifa ? tarifa.amount : 0;
-        if (!tarifa) s.sinTarifa += 1;
-        nuevosIds.push(a._id);
-        s.filas.push({ id: String(a._id), cita: a, comision: tarifa ? tarifa.amount : null });
-      } else if (t === 'nuevoSinAsistir') s.nuevosSinAsistir += 1;
-      else if (t === 'recurrente') s.recurrentes += 1;
+      s.nuevos += 1;
+      s.ganado += tarifa.amount;
+      nuevosIds.push(a._id);
+      s.filas.push({ id: String(a._id), cita: a, comision: tarifa.amount });
     }
     // El nombre del paciente solo hace falta para los nuevos (los que van en el detalle).
     const pacientes = new Map((await Appointment.find({ _id: { $in: nuevosIds } })
@@ -3289,11 +3284,10 @@ exports.callCenterReportPdf = async (req, res) => {
 
     const lista = [...sucursales.values()]
       .map((s) => ({ ...s, ganado: r2cc(s.ganado) }))
-      .sort((x, y) => y.nuevos - x.nuevos || y.total - x.total || x.clinic.localeCompare(y.clinic));
+      .sort((x, y) => y.nuevos - x.nuevos || x.clinic.localeCompare(y.clinic));
     const tot = lista.reduce((t, s) => ({
-      total: t.total + s.total, nuevos: t.nuevos + s.nuevos, nuevosSinAsistir: t.nuevosSinAsistir + s.nuevosSinAsistir,
-      recurrentes: t.recurrentes + s.recurrentes, ganado: r2cc(t.ganado + s.ganado), sinTarifa: t.sinTarifa + s.sinTarifa,
-    }), { total: 0, nuevos: 0, nuevosSinAsistir: 0, recurrentes: 0, ganado: 0, sinTarifa: 0 });
+      nuevos: t.nuevos + s.nuevos, ganado: r2cc(t.ganado + s.ganado),
+    }), { nuevos: 0, ganado: 0 });
 
     const fmtMoney = (v) => `$${Number(v || 0).toFixed(2)}`;
     // La fecha de la cita es un día (medianoche UTC, como en el PDF de doctores); la de
@@ -3310,24 +3304,21 @@ exports.callCenterReportPdf = async (req, res) => {
       ? lista.map((s) => `
             <tr>
               <td>${escapeHtml(s.clinic)}</td>
-              <td class="num">${s.total}</td>
               <td class="num">${s.nuevos}</td>
-              <td class="num">${s.nuevosSinAsistir}</td>
-              <td class="num">${s.recurrentes}</td>
               <td class="num">${fmtMoney(s.ganado)}</td>
             </tr>`).join('')
-      : '<tr><td colspan="6" class="vacio">No agendó citas en el período.</td></tr>';
+      : '<tr><td colspan="3" class="vacio">Sin comisiones en el período.</td></tr>';
 
     const bloques = lista.filter((s) => s.filas.length).map((s) => {
       const filas = s.filas
         .sort((x, y) => new Date(fechaNuevo(x.cita)) - new Date(fechaNuevo(y.cita)))
         .map(({ id, cita, comision }) => `
-            <tr${comision == null ? ' class="cero"' : ''}>
+            <tr>
               <td>${escapeHtml(fechaCorta(cita.createdAt))}</td>
               <td>${escapeHtml(diaCita(cita.date))}${cita.startTime ? ` ${escapeHtml(cita.startTime)}` : ''}</td>
               <td>${escapeHtml(pacientes.get(id) || '—')}</td>
               <td>${escapeHtml([cita.serviceName, ...(cita.services || []).map((x) => x.name)].filter(Boolean).join(', ') || '—')}</td>
-              <td class="num">${comision == null ? 'Sin tarifa' : fmtMoney(comision)}</td>
+              <td class="num">${fmtMoney(comision)}</td>
             </tr>`).join('');
       return `
   <div class="sucursal">
@@ -3382,17 +3373,16 @@ exports.callCenterReportPdf = async (req, res) => {
 
   <div class="subtitulo">Resumen por sucursal</div>
   <table>
-    <thead><tr><th>Sucursal</th><th class="num">Agendadas</th><th class="num">Nuevos</th><th class="num">Nuevos sin asistir</th><th class="num">Recurrentes</th><th class="num">A pagar</th></tr></thead>
+    <thead><tr><th>Sucursal</th><th class="num">Pacientes nuevos</th><th class="num">A pagar</th></tr></thead>
     <tbody>${filasResumen}</tbody>
-    ${lista.length > 1 ? `<tfoot><tr><td class="lbl">Total</td><td class="num">${tot.total}</td><td class="num">${tot.nuevos}</td><td class="num">${tot.nuevosSinAsistir}</td><td class="num">${tot.recurrentes}</td><td class="num"><b>${fmtMoney(tot.ganado)}</b></td></tr></tfoot>` : ''}
+    ${lista.length > 1 ? `<tfoot><tr><td class="lbl">Total</td><td class="num">${tot.nuevos}</td><td class="num"><b>${fmtMoney(tot.ganado)}</b></td></tr></tfoot>` : ''}
   </table>
-  <p class="nota">Solo los pacientes nuevos (primera cita asistida o completada) generan comisión, con la tarifa vigente el día en que asistieron. Los nuevos sin asistir no cuentan hasta que asistan.</p>
+  <p class="nota">Pacientes nuevos con comisión por su primera cita asistida o completada, según la tarifa vigente el día en que asistieron.</p>
 
   ${bloques ? `<div class="subtitulo" style="margin-top:20px">Pacientes nuevos por sucursal</div>${bloques}` : ''}
 
   <table class="totales">
     <tr><td class="lbl">Pacientes nuevos:</td><td class="val">${tot.nuevos}</td></tr>
-    ${tot.sinTarifa ? `<tr><td class="lbl">Sin tarifa vigente ($0):</td><td class="val">${tot.sinTarifa}</td></tr>` : ''}
     <tr class="final"><td class="lbl">Total a pagar:</td><td class="val">${fmtMoney(tot.ganado)}</td></tr>
   </table>
 
