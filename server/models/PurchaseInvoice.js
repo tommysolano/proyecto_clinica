@@ -247,6 +247,8 @@ purchaseInvoiceSchema.virtual('retentionSummary').get(function () {
 // puede contener dos registros históricos con el mismo proveedor y serie. El índice
 // no debe impedir conservar ambos cuando cada uno tiene su propio sourceRef.
 purchaseInvoiceSchema.index({ clinic: 1, supplier: 1, serie: 1 });
+// Último precio de compra del catálogo, consultado solo para los ítems de la página.
+purchaseInvoiceSchema.index({ 'items.product': 1, clinic: 1 });
 purchaseInvoiceSchema.index(
   { clinic: 1, sourceModel: 1, sourceRef: 1 },
   { unique: true, partialFilterExpression: { sourceModel: { $type: 'string' }, sourceRef: { $type: 'objectId' } } }

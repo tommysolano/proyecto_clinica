@@ -252,6 +252,9 @@ exports.getProducts = async (req, res) => {
       .lean(), paging ? Product.countDocuments(query) : null]);
     // Compuestos con composición: cuánto alcanzan sus componentes (`compositeAvailable`).
     await require('../utils/composicion').anotarDisponibles(products);
+    if (req.query.includeLastPurchasePrice === 'true') {
+      await require('../services/productPurchasePrices').annotateLastPurchasePrices(products, catalogClinics(req.clinicId));
+    }
     res.json(paging ? pageResult(products, total, paging) : products);
   } catch (error) {
     res.status(500).json({ message: 'Error al obtener productos' });

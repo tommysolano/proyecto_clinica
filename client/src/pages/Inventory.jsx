@@ -95,7 +95,7 @@ export default function Inventory() {
 
   const { items: products, setItems: setProducts, loading, reload: fetchProducts, pagination, loadMore } = useProgressiveList('/products', {
     search: debouncedSearch, category: categoryFilter, inventoryCategory: categoriaFilter || undefined,
-    lowStock: showLowStock || undefined, includeDisabled: 'true',
+    lowStock: showLowStock || undefined, includeDisabled: 'true', includeLastPurchasePrice: 'true',
   }, { enabled: tab === 'products' });
   // Los formularios conservan acceso al catálogo completo, pero solo lo piden
   // al abrirse. Paginar la tabla no debe recortar las opciones de un traslado.
@@ -324,16 +324,17 @@ export default function Inventory() {
                     <th className="text-left px-6 py-3.5 text-xs font-semibold text-emerald-700 uppercase tracking-wider">Producto</th>
                     <th className="text-left px-6 py-3.5 text-xs font-semibold text-emerald-700 uppercase tracking-wider hidden md:table-cell">Tipo</th>
                     <th className="text-left px-6 py-3.5 text-xs font-semibold text-emerald-700 uppercase tracking-wider hidden lg:table-cell">Categoría</th>
-                    <th className="text-right px-6 py-3.5 text-xs font-semibold text-emerald-700 uppercase tracking-wider">Precio</th>
+                    <th className="text-right px-6 py-3.5 text-xs font-semibold text-emerald-700 uppercase tracking-wider" title="Precio unitario de la última factura de compra registrada. Solo lectura.">Precio de compra</th>
+                    <th className="text-right px-6 py-3.5 text-xs font-semibold text-emerald-700 uppercase tracking-wider">Precio de venta</th>
                     <th className="text-right px-6 py-3.5 text-xs font-semibold text-emerald-700 uppercase tracking-wider">Stock</th>
                     <th className="text-right px-6 py-3.5 text-xs font-semibold text-emerald-700 uppercase tracking-wider">Acciones</th>
                   </tr>
                 </thead>
                 <tbody>
                   {loading ? (
-                    <tr><td colSpan="7" className="text-center py-10 text-slate-500">Cargando...</td></tr>
+                    <tr><td colSpan="8" className="text-center py-10 text-slate-500">Cargando...</td></tr>
                   ) : products.length === 0 ? (
-                    <tr><td colSpan="7"><EmptyState icon={HiOutlineCube} title="No se encontraron productos" hint="Ajusta la búsqueda o crea un nuevo producto." /></td></tr>
+                    <tr><td colSpan="8"><EmptyState icon={HiOutlineCube} title="No se encontraron productos" hint="Ajusta la búsqueda o crea un nuevo producto." /></td></tr>
                   ) : (
                     products.map((p) => (
                       <tr key={p._id} className={`border-b border-emerald-50 hover:bg-emerald-50/30 transition-colors ${p.disabled ? 'opacity-60' : ''}`}>
@@ -348,6 +349,9 @@ export default function Inventory() {
                         </td>
                         <td className="px-6 py-3.5 text-sm text-slate-600 hidden md:table-cell capitalize">{types[p.category] || p.category}</td>
                         <td className="px-6 py-3.5 text-sm text-slate-600 hidden lg:table-cell">{p.inventoryCategory?.name || p.categoria || '—'}</td>
+                        <td className="px-6 py-3.5 text-sm text-slate-600 text-right whitespace-nowrap" title="Solo lectura. Se actualiza desde las facturas de compra.">
+                          {p.lastPurchasePrice == null ? '—' : `$${Number(p.lastPurchasePrice).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`}
+                        </td>
                         <td className="px-6 py-3.5 text-sm text-slate-800 text-right">${p.salePrice.toFixed(2)}</td>
                         <td className="px-6 py-3.5 text-right">
                           {p.unlimited ? (

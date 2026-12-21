@@ -527,7 +527,7 @@ export default function ProductFormModal({
           )}
           {productForm.category === 'servicio' && (
             <div className="sm:col-span-2 bg-emerald-50 border border-emerald-200 rounded-xl p-2 text-xs text-emerald-700">
-              Los servicios son <strong>ilimitados</strong>: no manejan stock, precio de compra ni unidad.
+              Los servicios son <strong>ilimitados</strong>: no manejan stock ni unidad. Su precio de compra se consulta desde las facturas registradas.
             </div>
           )}
           {productForm.category !== 'servicio' && productForm.category !== 'programa' && (
