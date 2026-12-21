@@ -62,6 +62,7 @@ async function ensureSaleInvoice(sale, session) {
       // Una venta importada ya tiene número de documento: se recupera su
       // vínculo local sin emitir otra factura ni inventar autorización del SRI.
       ...(imported ? { estado: 'IMPORTADA', estab: imported[1], ptoEmi: imported[2], secuencial: imported[3],
+        createdAt: sale.createdAt,
         fechaEmision: new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Guayaquil' }).format(new Date(sale.createdAt)),
         errorUltimo: 'Documento histórico importado; autorización SRI no disponible en los datos de origen.' } : {}),
     }], { session });

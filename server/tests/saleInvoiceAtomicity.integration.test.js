@@ -98,7 +98,7 @@ test('recuperación histórica: restaura el documento importado y numera una sol
   const sold = await s.sell();
   await Invoice.deleteMany({ sale: sold.payload._id });
   await Sale.updateOne({ _id: sold.payload._id }, { $unset: { invoice: 1 } });
-  const imported = await Sale.create({ clinic: s.clinicId, saleNumber: '001-002-000000123', status: 'completada', subtotal: 30, taxableSubtotal: 30, subtotal0: 30, taxAmount: 0, total: 30, items: [], createdBy: s.userId });
+  const imported = await Sale.create({ clinic: s.clinicId, saleNumber: '001-002-000000123', status: 'completada', subtotal: 30, taxableSubtotal: 30, subtotal0: 30, taxAmount: 0, total: 30, items: [], createdBy: s.userId, createdAt: H.docDate(-30) });
   await InvoicingConfig.create({ clinic: s.clinicId, ruc: '0999999999001', razonSocial: 'Prueba', establecimiento: '001', puntoEmision: '001', ambiente: '1', secuencial: 10 });
   const { recoverSaleInvoices } = require('../scripts/recoverSaleInvoices');
   const dry = await recoverSaleInvoices({ log: () => {} });
@@ -111,6 +111,7 @@ test('recuperación histórica: restaura el documento importado y numera una sol
   const historical = await Invoice.findOne({ sale: imported._id });
   assert.equal(historical.numeroFactura, '001-002-000000123');
   assert.equal(historical.estado, 'IMPORTADA');
+  assert.equal(historical.createdAt.toISOString(), imported.createdAt.toISOString(), 'conserva el período del documento histórico');
   assert.equal(historical.claveAcceso, undefined, 'no inventa autorización para documentos importados');
   assert.equal(historical.xmlFirmado, null);
   await recoverSaleInvoices({ commit: true, prepareOnly: true, log: () => {} });
