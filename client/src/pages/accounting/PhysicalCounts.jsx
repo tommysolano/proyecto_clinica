@@ -96,7 +96,7 @@ export default function PhysicalCounts() {
     setBusy(true);
     try {
       const r = await api.post('/inventory-advanced/counts', form);
-      toast.success('Toma iniciada. El stock del sistema quedó congelado (snapshot).');
+      toast.success('Toma iniciada.');
       setShow(false);
       setSelected(r.data);
       load();
@@ -251,7 +251,7 @@ export default function PhysicalCounts() {
                 </h2>
                 <p className="text-[11px] text-slate-500">
                   {fmtDate(selected.date)} · {selected.status}
-                  {selected.snapshotAt && ' · «Stock del sistema» = lo que decía el sistema al INICIAR la toma'}
+                  {selected.status === 'BORRADOR' && ' · «Stock del sistema» = lo que el sistema tiene ahora en la bodega'}
                 </p>
               </div>
               <div className="flex gap-2">
@@ -404,7 +404,7 @@ export default function PhysicalCounts() {
           )}
           <p className="text-[11px] text-slate-500 bg-slate-50 rounded-lg p-2">
             Se cargarán solo los productos <b>inventariables</b> de esa bodega (nunca servicios), con el
-            stock y el costo que el sistema tiene <b>en este momento</b>. Ese snapshot no cambia después.
+            su costo actual. Al aprobarla, el stock de cada producto contado queda igual a lo contado.
           </p>
 
           <div className="flex justify-end gap-2">
@@ -436,7 +436,7 @@ export default function PhysicalCounts() {
               )}
             </div>
             <p className="text-xs text-slate-600">
-              Para los productos contados se aplica la diferencia contra las existencias al iniciar la toma, conservando las compras, ventas y traslados posteriores.
+              Cada producto contado queda con exactamente lo contado: la diferencia se calcula contra el stock que la bodega tenga al confirmar.
               {Array.isArray(selected.managedProducts) && ' Los productos excluidos se ajustan a cero con el saldo vigente de esta bodega al confirmar.'}
               {' '}Se generará el asiento contable cuando corresponda.
               {resumen.conDif === 0 && ' No hay diferencias: la toma se cerrará sin asiento.'}

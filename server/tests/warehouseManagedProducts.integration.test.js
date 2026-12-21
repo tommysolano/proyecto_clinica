@@ -73,7 +73,7 @@ async function upload(s, count, workbook) {
   return H.runController(ctrl.uploadCountSheet, req);
 }
 function fill(workbook, quantities = [8, 6]) {
-  workbook.getWorksheet('Toma fisica').eachRow((row, index) => { if (index > 1) row.getCell(6).value = quantities[index - 2]; });
+  workbook.getWorksheet('Toma fisica').eachRow((row, index) => { if (index > 1) row.getCell(5).value = quantities[index - 2]; });
 }
 
 test('parametriza productos de la empresa sin modificar existencias y rechaza servicios o productos ajenos', async () => {
@@ -139,10 +139,10 @@ for (const invalid of ['blank', 'missing', 'negative', 'text', 'duplicate', 'unk
     const wb = await download(s, count);
     fill(wb);
     const ws = wb.getWorksheet('Toma fisica');
-    if (invalid === 'blank') ws.getRow(3).getCell(6).value = null;
+    if (invalid === 'blank') ws.getRow(3).getCell(5).value = null;
     if (invalid === 'missing') ws.spliceRows(3, 1);
-    if (invalid === 'negative') ws.getRow(3).getCell(6).value = -1;
-    if (invalid === 'text') ws.getRow(3).getCell(6).value = 'no contado';
+    if (invalid === 'negative') ws.getRow(3).getCell(5).value = -1;
+    if (invalid === 'text') ws.getRow(3).getCell(5).value = 'no contado';
     if (invalid === 'duplicate') ws.addRow(['P1', '', '', '', '', 99]);
     if (invalid === 'unknown') ws.addRow(['AJENO', '', '', '', '', 0]);
     if (invalid === 'excluded') ws.addRow(['P3', '', '', '', '', 0]);
@@ -193,7 +193,7 @@ test('acepta cero explícito y coma decimal; un archivo incompleto posterior no 
   const wb = await download(s, count);
   fill(wb, [0, '2,5']);
   ok(await upload(s, count, wb));
-  wb.getWorksheet('Toma fisica').getRow(2).getCell(6).value = null;
+  wb.getWorksheet('Toma fisica').getRow(2).getCell(5).value = null;
   assert.equal((await upload(s, count, wb)).statusCode, 400);
   const saved = await PhysicalCount.findById(count._id);
   assert.equal(saved.items.find((it) => String(it.product) === String(s.products[0]._id)).countedQty, 0);

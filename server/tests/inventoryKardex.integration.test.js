@@ -706,13 +706,14 @@ test('D9) toma por EXCEL: conserva las existencias de referencia y lo contado pa
   assert.ok(ws, 'la hoja de la toma existe');
   const filas = {};
   ws.eachRow((row, n) => { if (n > 1) filas[row.getCell(1).value] = n; });
-  assert.equal(ws.getRow(filas[prod.code]).getCell(5).value, 10, 'stock del sistema en la bodega');
-  assert.equal(ws.getRow(filas[prod.code]).getCell(6).value, null, 'lo no contado sale vacío');
+  // dic-2026: solo identificación, «Toma física» y «Observaciones»; sin stock del sistema ni diferencia.
+  assert.deepEqual(ws.getRow(1).values.slice(1), ['Código', 'Código de barras', 'Producto', 'Unidad', 'Toma física', 'Observaciones']);
+  assert.equal(ws.getRow(filas[prod.code]).getCell(5).value, null, 'lo no contado sale vacío');
   assert.equal(wb.getWorksheet('Datos de la toma').getRow(1).getCell(2).value, pc.code);
 
-  // Quien cuenta llena «Stock físico» de un producto y deja vacío el otro.
-  ws.getRow(filas[prod.code]).getCell(6).value = 8;
-  ws.getRow(filas[prod.code]).getCell(8).value = 'dos rotos';
+  // Quien cuenta llena «Toma física» de un producto y deja vacío el otro.
+  ws.getRow(filas[prod.code]).getCell(5).value = 8;
+  ws.getRow(filas[prod.code]).getCell(6).value = 'dos rotos';
   const buffer = Buffer.from(await wb.xlsx.writeBuffer());
   const req = H.mockReq(clinicId, userId, {}, { params: { id: String(pc._id) } });
   req.file = { buffer };
@@ -867,4 +868,43 @@ test('D16) la toma cuenta productos del catálogo de la EMPRESA, aunque se hayan
   } finally {
     companies.invalidateCompanyCache();
   }
+});
+
+test('D10) toma por Excel (dic-2026): de -2 en el sistema a 3 contados, el stock queda en 3 aunque haya movimientos antes de aprobar', async () => {
+  const { clinicId, userId, A, prod } = await tomaSetup();
+  // Déficit importado: el sistema dice -2 en la bodega.
+  await InventoryLayer.create({ clinic: clinicId, product: prod._id, warehouse: A._id, qtyInitial: -2, qtyRemaining: -2, unitCost: 5, date: d('2026-06-01') });
+  assert.equal((await kardex.currentStock({ clinicId, product: prod._id, warehouse: A._id })).qty, -2);
+  const pc = ok(await iniciar(clinicId, userId, { warehouse: String(A._id) }));
+
+  const ExcelJS = require('exceljs');
+  const { Writable } = require('node:stream');
+  const chunks = [];
+  const res = new Writable({ write(c, _e, cb) { chunks.push(Buffer.from(c)); cb(); } });
+  res.setHeader = () => {};
+  res.status = () => res;
+  res.json = (p) => { throw new Error(JSON.stringify(p)); };
+  const fin = new Promise((resolve) => res.on('finish', resolve));
+  await ctrl.downloadCountSheet(H.mockReq(clinicId, userId, {}, { params: { id: String(pc._id) } }), res);
+  await fin;
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(Buffer.concat(chunks));
+  const ws = wb.getWorksheet('Toma fisica');
+  ws.eachRow((row, n) => { if (n > 1 && row.getCell(1).value === prod.code) row.getCell(5).value = 3; });
+  const req = H.mockReq(clinicId, userId, {}, { params: { id: String(pc._id) } });
+  req.file = { buffer: Buffer.from(await wb.xlsx.writeBuffer()) };
+  const subida = ok(await run(ctrl.uploadCountSheet, req));
+  const item = subida.count.items.find((x) => String(x.product) === String(prod._id));
+  assert.equal(item.systemQty, -2);
+  assert.equal(item.difference, 5);
+
+  // Entre la subida y la aprobación entran 4: el sistema pasa a 2. La revisión lo muestra.
+  await entrada(clinicId, userId, { product: prod, warehouse: A, qty: 4, cost: 5, date: d('2026-06-10') });
+  const vista = ok(await run(ctrl.getCount, H.mockReq(clinicId, userId, {}, { params: { id: String(pc._id) } })));
+  const enRevision = vista.items.find((x) => String(x.product) === String(prod._id));
+  assert.equal(enRevision.systemQty, 2, '«Stock del sistema» es el de ahora, no el del inicio');
+  assert.equal(enRevision.difference, 1);
+
+  ok(await confirmar(clinicId, userId, pc._id, { date: '2026-06-15' }));
+  assert.equal((await kardex.currentStock({ clinicId, product: prod._id, warehouse: A._id })).qty, 3, 'queda exactamente lo contado');
 });

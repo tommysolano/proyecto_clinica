@@ -1431,6 +1431,7 @@ exports.getCount = async (req, res) => {
   const count = await PhysicalCount.findOne({ _id: req.params.id, clinic: req.clinicId })
     .populate('warehouse', 'code name').populate('category', 'code name').populate('responsible confirmedBy', 'name');
   if (!count) return res.status(404).json({ message: 'Toma no encontrada' });
+  if (count.status === 'BORRADOR') await alDiaConLaBodega(count);
   res.json(countForRole(req, count));
 };
 
@@ -1582,10 +1583,41 @@ exports.updateCount = async (req, res) => {
  * La hoja NO lleva costos: quien cuenta cuenta unidades. La columna clave es «Código»; una
  * celda de «Stock físico» vacía significa «no lo conté» y no toca ese producto.
  */
+/**
+ * LA TOMA SE APLICA CONTRA EL STOCK DE HOY (dic-2026). Antes la diferencia se calculaba con el
+ * `systemQty` congelado al INICIAR la toma: si entre el inicio y la aprobación había ventas o
+ * compras, el stock final no quedaba igual a lo contado. Ahora, mientras la toma está en
+ * borrador, «Stock sistema» es el saldo vivo de la bodega (capas, incluidos los déficits) y al
+ * aprobar se ajusta exactamente hasta lo contado. El costo (`unitCost`) sigue siendo el del snapshot.
+ */
+async function alDiaConLaBodega(pc, { session = null } = {}) {
+  if (!pc?.warehouse || !pc.items?.length) return pc;
+  const q = InventoryLayer.aggregate([
+    { $match: { warehouse: new mongoose.Types.ObjectId(String(pc.warehouse._id || pc.warehouse)), product: { $in: pc.items.map((it) => it.product) }, qtyRemaining: { $ne: 0 } } },
+    { $group: { _id: '$product', qty: { $sum: '$qtyRemaining' } } },
+  ]);
+  if (session) q.session(session);
+  const saldo = new Map((await q).map((b) => [String(b._id), kardex.round4(b.qty)]));
+  for (const it of pc.items) {
+    it.systemQty = saldo.get(String(it.product)) || 0;
+    if (it.automaticZero) continue;
+    if (it.counted) {
+      it.difference = kardex.round4((Number(it.countedQty) || 0) - it.systemQty);
+      it.adjustmentValue = kardex.round2(it.difference * (Number(it.unitCost) || 0));
+    } else {
+      it.countedQty = it.systemQty;
+      it.difference = 0;
+      it.adjustmentValue = 0;
+    }
+  }
+  if (pc.markModified) pc.markModified('items');
+  return pc;
+}
+
 const COUNT_SHEET_NAME = 'Toma fisica';
 const COUNT_SHEET_ALIASES = {
   code: ['Código', 'Codigo', 'Cod'],
-  counted: ['Stock físico', 'Stock fisico', 'Físico', 'Fisico', 'Contado', 'Cantidad contada'],
+  counted: ['Toma física', 'Toma fisica', 'Stock físico', 'Stock fisico', 'Físico', 'Fisico', 'Contado', 'Cantidad contada'],
   notes: ['Observación', 'Observacion', 'Observaciones', 'Notas'],
 };
 
@@ -1667,6 +1699,7 @@ exports.refreshCount = async (req, res) => {
     const pc = await PhysicalCount.findOne({ _id: req.params.id, clinic: req.clinicId });
     if (!pc) return res.status(404).json({ message: 'Toma no encontrada' });
     const cambios = await sincronizarToma(pc);
+    if (pc.status === 'BORRADOR') { await alDiaConLaBodega(pc); await pc.save(); }
     await pc.populate([
       { path: 'warehouse', select: 'code name' },
       { path: 'category', select: 'code name' },
@@ -1692,27 +1725,24 @@ exports.downloadCountSheet = async (req, res) => {
       { header: 'Código de barras', key: 'barcode', width: 18 },
       { header: 'Producto', key: 'name', width: 46 },
       { header: 'Unidad', key: 'unit', width: 12 },
-      { header: 'Stock sistema', key: 'system', width: 15 },
-      { header: 'Stock físico', key: 'counted', width: 15 },
-      { header: 'Diferencia', key: 'diff', width: 13 },
-      { header: 'Observación', key: 'notes', width: 40 },
+      // Sin «Stock sistema» ni «Diferencia» (dic-2026, pedido del usuario): la fórmula confundía
+      // y el sistema calcula la diferencia contra su stock de HOY al aprobar.
+      { header: 'Toma física', key: 'counted', width: 15 },
+      { header: 'Observaciones', key: 'notes', width: 40 },
     ];
     ws.getRow(1).font = { bold: true };
     ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD1FAE5' } };
     const items = pc.items.filter((it) => !it.automaticZero)
       .sort((a, b) => String(a.productName || '').localeCompare(String(b.productName || '')));
-    items.forEach((it, i) => {
-      const r = i + 2;
+    items.forEach((it) => {
       const row = ws.addRow({
         code: it.productCode || '',
         barcode: it.barcode || '',
         name: it.productName || '',
         unit: unidad.get(String(it.product)) || '',
-        system: Number(it.systemQty) || 0,
         // Lo ya contado (si se subió antes o se tecleó en pantalla) vuelve a salir; lo no
         // contado sale vacío para que se note qué falta.
         counted: it.counted ? Number(it.countedQty) || 0 : null,
-        diff: { formula: `IF(F${r}="","",F${r}-E${r})` },
         notes: it.notes || '',
       });
       row.getCell('counted').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF9C3' } };
@@ -1730,9 +1760,9 @@ exports.downloadCountSheet = async (req, res) => {
       ['Estado', pc.status],
       [],
       ['Cómo llenarla', Array.isArray(pc.managedProducts)
-        ? 'Completa todas las cantidades de «Stock físico». Escribe 0 si no hay unidades. Una celda vacía impide completar la toma.'
-        : 'Escribe en la columna amarilla «Stock físico» lo que cuentas en la bodega. Deja vacía la celda de lo que no contaste.'],
-      ['', '«Stock sistema» es lo que el sistema decía al iniciar la toma: no lo cambies, no se tiene en cuenta al subir.'],
+        ? 'Completa todas las cantidades de «Toma física». Escribe 0 si no hay unidades. Una celda vacía impide completar la toma.'
+        : 'Escribe en la columna amarilla «Toma física» lo que cuentas en la bodega. Deja vacía la celda de lo que no contaste.'],
+      ['', 'Al aprobar la toma, el stock del sistema de cada producto contado queda igual a lo que escribiste.'],
       ['', 'No cambies la columna «Código» ni el nombre de la hoja. Puedes escribir una observación por producto.'],
       ['', 'Cuando termines, súbela en Bodegas → Toma física → «Subir Excel contado».'],
     ].forEach((r) => info.addRow(r));
@@ -1741,9 +1771,8 @@ exports.downloadCountSheet = async (req, res) => {
       info.addRow(['Productos a cero', pc.items.filter((it) => it.automaticZero).length]);
       info.addRow(['Al confirmar', 'Los productos excluidos de la bodega quedan en cero, incluidos los de otras categorías. Los habilitados de otras categorías conservan sus existencias.']);
       const excluded = wb.addWorksheet('Productos a cero');
-      excluded.columns = [{ header: 'Código', key: 'code', width: 18 },
-        { header: 'Producto', key: 'name', width: 50 }, { header: 'Stock sistema', key: 'qty', width: 18 }];
-      pc.items.filter((it) => it.automaticZero).forEach((it) => excluded.addRow({ code: it.productCode, name: it.productName, qty: it.systemQty }));
+      excluded.columns = [{ header: 'Código', key: 'code', width: 18 }, { header: 'Producto', key: 'name', width: 50 }];
+      pc.items.filter((it) => it.automaticZero).forEach((it) => excluded.addRow({ code: it.productCode, name: it.productName }));
       excluded.getRow(1).font = { bold: true };
     }
     info.getColumn(1).font = { bold: true };
@@ -1764,6 +1793,7 @@ exports.uploadCountSheet = async (req, res) => {
     if (pc.status !== 'BORRADOR') return res.status(400).json({ message: 'La toma ya está cerrada: no se puede cargar otro conteo.' });
     // El Excel pudo bajarse con la lista ya al día: la toma también lo está antes de cruzar códigos.
     await sincronizarToma(pc);
+    await alDiaConLaBodega(pc);
 
     const { loadWorkbookFull, findSheet, mapHeaders, rowsToObjects, parseNumber, cellValue, norm } = require('../utils/excelImport');
     const wb = await loadWorkbookFull(req.file.buffer);
@@ -1779,7 +1809,7 @@ exports.uploadCountSheet = async (req, res) => {
     const headers = mapHeaders(ws, COUNT_SHEET_ALIASES);
     const claves = Object.values(headers);
     if (!claves.includes('code') || !claves.includes('counted')) {
-      return res.status(400).json({ message: 'El Excel debe tener las columnas «Código» y «Stock físico» en la primera fila.' });
+      return res.status(400).json({ message: 'El Excel debe tener las columnas «Código» y «Toma física» en la primera fila.' });
     }
 
     const porCodigo = new Map(pc.items.map((it) => [norm(it.productCode), it]));
@@ -1863,6 +1893,8 @@ exports.confirmCount = async (req, res) => {
       const wh = await Warehouse.findOne({ _id: pc.warehouse, clinic: bodegasDeLaEmpresa(req.clinicId) }).session(session);
       if (!wh) throw Object.assign(new Error('La bodega de la toma ya no existe'), { status: 400 });
       const costCenter = wh.costCenter || null;
+      // El stock final debe quedar IGUAL a lo contado aunque haya habido ventas desde el inicio.
+      await alDiaConLaBodega(pc, { session });
       if (Array.isArray(pc.managedProducts) && pc.items.some((it) => !it.automaticZero && !it.counted)) {
         throw Object.assign(new Error('Falta contar productos habilitados. Completa todas las cantidades antes de confirmar; escribe 0 si no hay unidades.'), { status: 400 });
       }

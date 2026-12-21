@@ -48,20 +48,21 @@ test('compra, traslado, conteo y movimientos posteriores mantienen un solo saldo
   ok(await s.run(inventory.transferStock, { product: s.product._id, fromWarehouse: s.A._id, toWarehouse: s.B._id, quantity: 4 }));
   const count = ok(await s.run(inventory.startCount, { warehouse: s.A._id }));
   ok(await s.run(inventory.updateCount, { items: [{ product: s.product._id, countedQty: 5 }] }, { id: count._id }));
-  // Después de contar 5 en vez de 6, entran 3 y se traslada 1. Se conserva el -1 del conteo.
+  // Después de contar 5, entran 3 y se traslada 1 (la bodega pasa a 8). Al aprobar, la bodega
+  // queda en lo CONTADO (dic-2026, pedido del usuario): 5, no 5 + 3 − 1.
   ok(await s.buy(3, s.A._id));
   const purchaseMovements = await InventoryMovement.find({ sourceModel: 'PurchaseInvoice' }).sort({ createdAt: 1 });
   assert.deepEqual(purchaseMovements.map((m) => m.balanceAfter), [10, 9], 'las compras guardan el saldo de su bodega, no el global');
   ok(await s.run(inventory.transferStock, { product: s.product._id, fromWarehouse: s.A._id, toWarehouse: s.B._id, quantity: 1 }));
   ok(await s.run(inventory.confirmCount, {}, { id: count._id }));
-  assert.equal((await s.stock(s.A)).qty, 7);
+  assert.equal((await s.stock(s.A)).qty, 5);
   assert.equal((await s.stock(s.B)).qty, 5);
-  assert.equal((await Product.findById(s.product._id)).stock, 12);
+  assert.equal((await Product.findById(s.product._id)).stock, 10);
   const view = ok(await s.run(inventory.warehouseStock));
-  assert.equal(view.find((r) => String(r.product._id) === String(s.product._id)).totalQty, 12);
-  assert.equal((await history.buildKardex(s.clinicId, { product: s.product._id, warehouse: s.A._id })).saldoFinal.qty, 7);
+  assert.equal(view.find((r) => String(r.product._id) === String(s.product._id)).totalQty, 10);
+  assert.equal((await history.buildKardex(s.clinicId, { product: s.product._id, warehouse: s.A._id })).saldoFinal.qty, 5);
   ok(await s.run(inventory.transferStock, { product: s.product._id, fromWarehouse: s.B._id, toWarehouse: s.A._id, quantity: 2 }));
-  assert.equal((await s.stock(s.A)).qty, 9);
+  assert.equal((await s.stock(s.A)).qty, 7);
   assert.equal((await s.stock(s.B)).qty, 3);
   const saved = await PhysicalCount.findById(count._id);
   assert.equal(saved.items.find((i) => String(i.product) === String(s.product._id)).countedQty, 5, 'el conteo es evidencia histórica, no otra existencia actual');

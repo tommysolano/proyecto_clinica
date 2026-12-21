@@ -14,9 +14,9 @@ import CountSelectionNotice from './CountSelectionNotice';
 /**
  * TOMA FÍSICA DESDE BODEGAS (nov-2026).
  *
- * Por bodega: se inicia una toma (congela lo que el sistema dice que hay), se descarga en Excel,
- * quien cuenta llena «Stock físico» y la sube. Compara las existencias del mismo inventario
- * al iniciar la toma con lo contado, para registrar únicamente la diferencia.
+ * Por bodega: se inicia una toma, se descarga en Excel, quien cuenta llena «Toma física» y la
+ * sube. Al aprobarla, el stock del sistema de cada producto contado queda igual a lo contado
+ * (la diferencia se calcula contra el stock de ese momento, dic-2026).
  *
  * Confirmar la toma (ajustar el stock y generar el asiento) sigue siendo un paso aparte, en
  * Tomas físicas: es una decisión contable, no de quien cuenta.
@@ -121,7 +121,7 @@ export default function WarehouseCountPanel({ warehouses, initialWarehouse = '',
       });
       setCounts((prev) => [r.data, ...prev]);
       setTomaId(r.data._id);
-      toast.success(`Toma ${r.data.code} iniciada${nombreCat ? ` (solo ${nombreCat}: ${r.data.items?.length || 0} productos)` : ''}: el stock del sistema quedó congelado.`);
+      toast.success(`Toma ${r.data.code} iniciada${nombreCat ? ` (solo ${nombreCat}: ${r.data.items?.length || 0} productos)` : ''}.`);
     } catch (e) { toast.error(e.response?.data?.message || 'No se pudo iniciar la toma'); }
     finally { setBusy(false); }
   };
@@ -275,10 +275,10 @@ export default function WarehouseCountPanel({ warehouses, initialWarehouse = '',
           </div>
         </div>
         <p className="text-xs text-slate-500">
-          1) <b>Inicia la toma</b> (de toda la bodega o de una sola categoría: entonces el Excel trae solo esos productos y los demás no se tocan): el sistema congela cuánto dice que hay.
-          2) <b>Descarga el Excel</b> y llena la columna amarilla «Stock físico» con lo que cuentas.
+          1) <b>Inicia la toma</b> (de toda la bodega o de una sola categoría: entonces el Excel trae solo esos productos y los demás no se tocan).
+          2) <b>Descarga el Excel</b> y llena la columna amarilla «Toma física» con lo que cuentas.
           3) <b>Súbelo</b>: aquí verás lo del sistema junto a lo contado.
-          El stock no cambia hasta que contabilidad <b>confirme</b> la toma.
+          Al <b>aprobar</b> la toma, el stock del sistema de cada producto contado queda igual a lo contado.
         </p>
       </div>
 
