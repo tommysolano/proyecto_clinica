@@ -28,6 +28,8 @@ import { nombresRecomendadores, recomendadorDeLinea, variosRecomendadores } from
  */
 
 const ESTADO_FACTURA = {
+  PENDIENTE_EMISION: ['Factura local pendiente de emisión', 'bg-amber-100 text-amber-700'],
+  IMPORTADA: ['Importada (estado SRI sin verificar)', 'bg-slate-100 text-slate-600'],
   AUTORIZADO: ['Autorizada', 'bg-emerald-100 text-emerald-700'],
   RECIBIDA: ['Recibida (pend. autorización)', 'bg-blue-100 text-blue-700'],
   EN_PROCESO: ['En proceso en el SRI', 'bg-amber-100 text-amber-700'],
@@ -37,7 +39,7 @@ const ESTADO_FACTURA = {
   ERROR: ['Error de envío', 'bg-red-100 text-red-700'],
   ANULADA: ['Anulada', 'bg-slate-300 text-slate-700'],
 };
-const PENDIENTES = ['EN_COLA', 'RECIBIDA', 'EN_PROCESO', 'ERROR', 'DEVUELTA', 'NO_AUTORIZADO'];
+const PENDIENTES = ['PENDIENTE_EMISION', 'EN_COLA', 'RECIBIDA', 'EN_PROCESO', 'ERROR', 'DEVUELTA', 'NO_AUTORIZADO'];
 const CORREO = { NO_CONFIGURADO: 'Envío automático no configurado', SIN_CORREO: 'Sin correo del comprador', PENDIENTE: 'Pendiente de envío', ENVIANDO: 'Enviando', ENVIADO: 'Enviado', ERROR: 'Error de envío' };
 const METODO = { efectivo: 'Efectivo', tarjeta: 'Tarjeta', transferencia: 'Transferencia', credito: 'Crédito (por cobrar)', anticipo: 'Saldo a favor / anticipo' };
 const METODO_COBRO = { EFECTIVO: 'Efectivo', TRANSFERENCIA: 'Transferencia', CHEQUE: 'Cheque', TARJETA: 'Tarjeta', DEPOSITO: 'Depósito', OTRO: 'Otro' };
@@ -59,7 +61,7 @@ function autorizadaOtroDia(inv) {
 }
 const nombre = (x) => (x && typeof x === 'object' ? x.name || '' : '');
 const banco = (b) => (b && typeof b === 'object' ? [b.name, b.bank, b.accountNumber ? `N° ${b.accountNumber}` : ''].filter(Boolean).join(' · ') : '');
-const numeroFactura = (f) => (f ? `${f.estab}-${f.ptoEmi}-${String(f.secuencial || '').padStart(9, '0')}` : '');
+const numeroFactura = (f) => (f?.secuencial ? `${f.estab}-${f.ptoEmi}-${String(f.secuencial).padStart(9, '0')}` : f ? 'Pendiente de emisión' : '');
 
 function Dato({ label, children, mono = false, wide = false }) {
   if (children === null || children === undefined || children === '' || children === false) return null;
@@ -164,7 +166,7 @@ export default function VentaDetalle() {
   };
   const facturar = async () => {
     setBusy(true);
-    try { const r = await api.post(`/invoices/from-sale/${sale._id}`); toast.success(r.data?.message || 'Factura emitida'); await cargar(); }
+    try { const r = await api.post(`/invoices/from-sale/${sale._id}`, { reemitir: factura?.estado === 'NO_AUTORIZADO' }); toast.success(r.data?.message || 'Factura emitida'); await cargar(); }
     catch (e) { toast.error(e.response?.data?.message || 'No se pudo facturar'); }
     finally { setBusy(false); }
   };
@@ -253,7 +255,7 @@ export default function VentaDetalle() {
           {Number(sale?.balance) > 0.01 && sale?.status !== 'anulada' && <div className="text-xs font-medium text-amber-700">Saldo por cobrar {money(sale.balance)}</div>}
         </div>
         <div className="w-full flex flex-wrap gap-2">
-          {factura && factura.estado !== 'NO_AUTORIZADO' && (
+          {factura?.secuencial && !['NO_AUTORIZADO', 'IMPORTADA', 'PENDIENTE_EMISION'].includes(factura.estado) && (
             <button type="button" onClick={verPdf} className="btn-secondary"><HiOutlineDocumentArrowDown className="w-4 h-4" /> Ver RIDE (PDF)</button>
           )}
           {factura?.estado === 'AUTORIZADO' && canRetry && !['PENDIENTE', 'ENVIANDO'].includes(factura.emailDelivery?.status) && (

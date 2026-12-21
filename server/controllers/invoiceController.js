@@ -18,7 +18,7 @@ const {
   runInvoiceRetryQueue,
 } = require('../utils/invoiceRetry');
 const { isPastDocumentDate } = require('../utils/fiscalDocumentDate');
-const { serieDelEmisor, serieDeFactura, reservarSecuencial, puntoDelUsuario, ambienteDelPunto, configDeEmpresa, assertCajaAbiertaParaFacturar } = require('../services/puntoEmision');
+const { serieDelEmisor, serieDeFactura, reservarSecuencial, puntoDelUsuario, ambienteDelPunto, configDeEmpresa } = require('../services/puntoEmision');
 const { scopedDocuments, documentoDeLaEmpresa } = require('../services/scopedDocuments');
 const { invoiceListFilter } = require('../utils/invoiceListFilter');
 
@@ -236,10 +236,12 @@ exports._fmtFechaEmision = fmtFechaEmision;
  * - `fechaEmision`: por defecto, la de la venta o HOY si la venta es de un día anterior.
  * - `reemplazaA`: la factura NO_AUTORIZADO que esta reemplaza (refacturación).
  */
-async function emitirFacturaDeVenta({ sale, clinicId, userId, serieDe, fechaEmision: fechaPedida = null, reemplazaA = null }) {
-  let invoice;
+async function emitirFacturaDeVenta({ sale, clinicId, userId, serieDe, fechaEmision: fechaPedida = null, reemplazaA = null, localInvoice = null, prepareOnly = false }) {
+  let invoice = localInvoice;
   try {
-    const { config, p12Buffer, password } = await loadForSigning(clinicId);
+    const config = await configDeEmpresa(clinicId);
+    if (!config?.ruc || !config.razonSocial) throw new Error('Configure los datos del emisor en Configuración SRI.');
+    const signing = prepareOnly ? null : await loadForSigning(clinicId);
     const clinic = await Clinic.findById(clinicId);
 
     // Serie de la caja que emite. Sin punto se corta aquí, antes de gastar un número.
@@ -271,7 +273,7 @@ async function emitirFacturaDeVenta({ sale, clinicId, userId, serieDe, fechaEmis
     });
 
     // Construir Invoice en BD primero, en cola
-    invoice = await Invoice.create({
+    const invoiceData = {
       clinic: clinicId,
       sale: sale._id,
       // El centro de costo de la venta (dic-2026). Sin él, las facturas de Central no
@@ -315,12 +317,16 @@ async function emitirFacturaDeVenta({ sale, clinicId, userId, serieDe, fechaEmis
       balance: Number(sale.balance || 0),
       paid: !!sale.paid,
       createdBy: userId,
-    });
+    };
+    invoice = invoice ? Object.assign(invoice, invoiceData) : new Invoice(invoiceData);
+    await invoice.save();
 
     sale.invoice = invoice._id;
-    await sale.save();
+    await Sale.updateOne({ _id: sale._id }, { $set: { invoice: invoice._id } });
+    if (prepareOnly) return invoice;
 
     // Generar XML, firmar y guardar (queda "emitida localmente" en EN_COLA).
+    const { p12Buffer, password } = signing;
     const xml = buildFacturaXml(factura);
     const xmlFirmado = signXml(xml, p12Buffer, password);
     invoice.xmlFirmado = xmlFirmado;
@@ -338,7 +344,9 @@ async function emitirFacturaDeVenta({ sale, clinicId, userId, serieDe, fechaEmis
     return invoice;
   } catch (error) {
     if (invoice) {
-      invoice.estado = 'ERROR';
+      invoice.estado = invoice.secuencial ? 'ERROR' : 'PENDIENTE_EMISION';
+      invoice.errorUltimo = error.message;
+      invoice.proximoReintento = new Date(Date.now() + 5 * 60 * 1000);
       invoice.mensajesSri = [
         ...(invoice.mensajesSri || []),
         { identificador: 'EXCEPTION', mensaje: error.message },
@@ -354,6 +362,8 @@ async function emitirFacturaDeVenta({ sale, clinicId, userId, serieDe, fechaEmis
 
 /** Código HTTP y cuerpo según el estado que alcanzó la factura. */
 function respuestaDeEmision(invoice) {
+  if (invoice.estado === 'IMPORTADA') return { status: 200, body: { message: 'Documento histórico importado; no se vuelve a emitir al SRI.', invoice } };
+  if (invoice.estado === 'PENDIENTE_EMISION') return { status: 202, body: { message: invoice.errorUltimo || 'Factura local pendiente de preparar para emisión.', invoice } };
   if (invoice.estado === 'AUTORIZADO') return { status: 201, body: invoice };
   if (['RECIBIDA', 'EN_PROCESO', 'EN_COLA'].includes(invoice.estado)) {
     const message =
@@ -367,6 +377,47 @@ function respuestaDeEmision(invoice) {
   }
   return { status: 500, body: { message: invoice.errorUltimo || 'Error al emitir la factura', invoice } };
 }
+
+// Completa siempre LA MISMA factura local de la venta. El arriendo impide que
+// navegador, cola y recuperación reserven varios números para el mismo cobro.
+async function processSaleInvoice(saleId, { prepareOnly = false } = {}) {
+  const { ensureSaleInvoice, prepareSaleInvoiceStorage } = require('../services/saleInvoice');
+  await prepareSaleInvoiceStorage();
+  const sale = await Sale.findById(saleId).populate('patient', 'firstName lastName cedula address phone email');
+  if (!sale || sale.status === 'anulada') throw Object.assign(new Error('La venta no existe o está anulada.'), { status: 400 });
+  const local = await ensureSaleInvoice(sale);
+  if (!['PENDIENTE_EMISION', 'EN_COLA', 'ERROR'].includes(local.estado) || local.xmlFirmado) return local;
+  const until = new Date(Date.now() + 10 * 60 * 1000);
+  let invoice = await Invoice.findOneAndUpdate({ _id: local._id,
+    estado: { $in: ['PENDIENTE_EMISION', 'EN_COLA', 'ERROR'] },
+    $or: [{ emitiendoHasta: null }, { emitiendoHasta: { $lte: new Date() } }],
+  }, { $set: { emitiendoHasta: until } }, { new: true });
+  if (!invoice) return Invoice.findById(local._id);
+  try {
+    if (!invoice.secuencial) {
+      invoice = await emitirFacturaDeVenta({ sale, clinicId: sale.clinic, userId: sale.createdBy,
+        localInvoice: invoice, prepareOnly,
+        serieDe: (config) => sale.puntoEmision
+          ? serieDeFactura(sale.clinic, config, { puntoEmision: sale.puntoEmision })
+          : serieDelEmisor(sale.clinic, sale.createdBy, config),
+      });
+    } else if (!prepareOnly) {
+      await refirmarFactura(invoice);
+      await processInvoice(invoice, { authAttempts: 3, authDelayMs: 1500 });
+    }
+    return invoice;
+  } catch (error) {
+    await Invoice.updateOne({ _id: local._id, emitiendoHasta: until }, { $set: {
+      errorUltimo: error.message, proximoReintento: new Date(Date.now() + 5 * 60 * 1000),
+    } });
+    if (invoice.secuencial) await Invoice.updateOne({ _id: local._id, emitiendoHasta: until,
+      estado: { $in: ['EN_COLA', 'ERROR'] }, xmlFirmado: null }, { $set: { estado: 'ERROR' } });
+    throw error;
+  } finally {
+    await Invoice.updateOne({ _id: local._id, emitiendoHasta: until }, { $set: { emitiendoHasta: null } });
+  }
+}
+exports.processSaleInvoice = processSaleInvoice;
 
 function responderErrorDeEmision(res, error) {
   // Errores de negocio (p. ej. sin punto de emisión asignado, certificado vencido): el motivo tal cual.
@@ -388,41 +439,23 @@ exports.emitFromSale = async (req, res) => {
       'firstName lastName cedula address phone email'
     );
     if (!sale) return res.status(404).json({ message: 'Venta no encontrada' });
-    let reemplazaA = null;
-    if (sale.invoice) {
-      /**
-       * Una factura NO AUTORIZADA por el SRI no tiene validez y su número ya no se puede
-       * reenviar (el SRI registró la clave). La venta se vuelve a facturar con un número
-       * nuevo; la rechazada queda en el listado como constancia (oct-2026).
-       */
-      const anterior = await Invoice.findById(sale.invoice).select('estado');
-      if (!anterior || anterior.estado !== 'NO_AUTORIZADO') {
-        return res
-          .status(400)
-          .json({ message: 'La venta ya tiene una factura asociada' });
-      }
-      reemplazaA = anterior._id;
-      sale.invoice = null;
+    if (sale.status === 'anulada') return res.status(400).json({ message: 'No se puede facturar una venta anulada' });
+    await require('../services/saleInvoice').prepareSaleInvoiceStorage();
+    const current = await require('../services/saleInvoice').ensureSaleInvoice(sale);
+    if (current.estado === 'NO_AUTORIZADO' && !req.body?.reemitir) {
+      const { status, body } = respuestaDeEmision(current);
+      return res.status(status).json(body);
     }
-    if (sale.status === 'anulada') {
-      return res.status(400).json({ message: 'No se puede facturar una venta anulada' });
+    // La petición de un cliente antiguo es idempotente: la venta ya guardó su factura.
+    if (current.estado !== 'NO_AUTORIZADO') {
+      if (sale.status === 'anulada') return res.status(400).json({ message: 'No se puede facturar una venta anulada' });
+      const invoice = await processSaleInvoice(sale._id);
+      const { status, body } = respuestaDeEmision(invoice);
+      return res.status(status).json(body);
     }
-    // Con punto de emisión no se factura con la caja cerrada (409 CAJA_CERRADA).
-    try {
-      await assertCajaAbiertaParaFacturar(req.clinicId, req.user._id);
-    } catch (e) {
-      return res.status(e.status || 409).json({ message: e.message, code: e.code });
-    }
-
-    const invoice = await emitirFacturaDeVenta({
-      sale, clinicId: req.clinicId, userId: req.user._id, reemplazaA,
-      // Serie del que EMITE: su punto de emisión (caja) o, si la sucursal no usa puntos, la
-      // de la configuración.
-      serieDe: (config) => serieDelEmisor(req.clinicId, req.user._id, config),
-    });
-    if (reemplazaA) await Invoice.updateOne({ _id: reemplazaA, reemplazadaPor: null }, { $set: { reemplazadaPor: invoice._id } });
-    const { status, body } = respuestaDeEmision(invoice);
-    return res.status(status).json(body);
+    // Reemisión explícita: usa también el candado y la serie original del
+    // controlador de refacturación. Una petición repetida nunca crea otra.
+    return exports.reissue({ ...req, params: { ...req.params, id: String(current._id) } }, res);
   } catch (error) {
     if (error.invoice && error.invoice.reemplazaA) {
       await Invoice.updateOne({ _id: error.invoice.reemplazaA, reemplazadaPor: null }, { $set: { reemplazadaPor: error.invoice._id } }).catch(() => {});
@@ -786,15 +819,19 @@ async function refirmarFactura(invoice) {
  */
 exports.retry = async (req, res) => {
   try {
-    const invoice = await facturaDeLaEmpresa(req, req.params.id);
+    let invoice = await facturaDeLaEmpresa(req, req.params.id);
     if (!invoice) return res.status(404).json({ message: 'Factura no encontrada' });
-    if (['AUTORIZADO', 'ANULADA'].includes(invoice.estado)) {
+    if (['AUTORIZADO', 'ANULADA', 'IMPORTADA'].includes(invoice.estado)) {
       return res
         .status(400)
         .json({ message: `La factura ya está ${invoice.estado.toLowerCase()}` });
     }
-    if (necesitaRefirmar(invoice)) await refirmarFactura(invoice);
-    await processInvoice(invoice, { force: true, authAttempts: 2, authDelayMs: 1200 });
+    if (invoice.estado === 'PENDIENTE_EMISION' || (!invoice.xmlFirmado && invoice.sale)) {
+      invoice = await processSaleInvoice(invoice.sale);
+    } else {
+      if (necesitaRefirmar(invoice)) await refirmarFactura(invoice);
+      await processInvoice(invoice, { force: true, authAttempts: 2, authDelayMs: 1200 });
+    }
     const messages = {
       AUTORIZADO: 'Factura autorizada por el SRI',
       RECIBIDA: 'Factura recibida por el SRI; pendiente de autorización',
@@ -861,7 +898,7 @@ exports.sriStatus = async (req, res) => {
       checkSriAvailability(ambiente),
       Invoice.countDocuments({
         clinic: req.clinicId,
-        estado: { $in: ['EN_COLA', 'RECIBIDA', 'EN_PROCESO', 'ERROR'] },
+        estado: { $in: ['PENDIENTE_EMISION', 'EN_COLA', 'RECIBIDA', 'EN_PROCESO', 'ERROR'] },
       }),
     ]);
     res.json({

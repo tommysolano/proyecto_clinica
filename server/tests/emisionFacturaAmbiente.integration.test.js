@@ -171,7 +171,7 @@ test('certificado de OTRO RUC: no se emite ni se gasta número, con el motivo cl
   assert.equal(r.payload.code, 'CERTIFICADO_DE_OTRO_RUC');
   assert.match(r.payload.message, /0952737070001/);
   assert.match(r.payload.message, /0999999999001/);
-  assert.equal(await Invoice.countDocuments({ clinic: clinicId }), 0, 'no queda factura a medias');
+  assert.equal(await Invoice.countDocuments({ clinic: clinicId, sale: venta._id, estado: 'PENDIENTE_EMISION' }), 1, 'la factura local se conserva sin emitir ni firmar con otro RUC');
   assert.equal((await InvoicingConfig.findOne({ clinic: clinicId })).secuencial, antes, 'no se gastó número');
   assert.equal(llamadas.length, 0, 'no se llamó al SRI');
 });
@@ -182,14 +182,15 @@ test('una venta con factura NO AUTORIZADA se vuelve a facturar con otro número'
   const venta = await vender(userId);
   const f1 = (await emitir(userId, venta._id)).payload;
   await Invoice.updateOne({ _id: f1._id }, { $set: { estado: 'NO_AUTORIZADO', errorUltimo: 'FIRMA INVALIDA' } });
-  const r = await emitir(userId, venta._id);
+  const r = await H.runController(invoices.emitFromSale, H.mockReq(clinicId, userId, { reemitir: true }, { params: { saleId: String(venta._id) } }));
   assert.equal(r.statusCode, 201, JSON.stringify(r.payload));
   assert.notEqual(r.payload.secuencial, f1.secuencial, 'número nuevo');
   assert.notEqual(r.payload.claveAcceso, f1.claveAcceso);
   assert.equal(await Invoice.countDocuments({ clinic: clinicId }), 2, 'la rechazada queda como constancia');
   // Con una factura vigente (no rechazada) sigue sin dejar facturar dos veces.
   const otra = await emitir(userId, venta._id);
-  assert.equal(otra.statusCode, 400);
+  assert.equal(otra.statusCode, 201);
+  assert.equal(String(otra.payload._id), String(r.payload._id), 'repetir la petición devuelve la misma factura');
 });
 
 test('certificado VENCIDO: no se emite ni se gasta número, con el motivo claro', async () => {
@@ -201,7 +202,7 @@ test('certificado VENCIDO: no se emite ni se gasta número, con el motivo claro'
   assert.equal(r.statusCode, 400, JSON.stringify(r.payload));
   assert.equal(r.payload.code, 'CERTIFICADO_VENCIDO');
   assert.match(r.payload.message, /venció/);
-  assert.equal(await Invoice.countDocuments({ clinic: clinicId }), 0, 'no queda factura a medias');
+  assert.equal(await Invoice.countDocuments({ clinic: clinicId, sale: venta._id, estado: 'PENDIENTE_EMISION' }), 1, 'se conserva la factura local hasta renovar el certificado');
   assert.equal((await InvoicingConfig.findOne({ clinic: clinicId })).secuencial, antes, 'no se gastó número');
   assert.equal(llamadas.length, 0, 'no se llamó al SRI');
 });

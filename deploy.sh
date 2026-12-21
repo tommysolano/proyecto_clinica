@@ -456,6 +456,12 @@ if ! ( cd "$APP_DIR/server" && node scripts/clearPhantomWhatsappWindowOnce.js --
   echo "   sudo -iu clinica bash -lc 'cd $APP_DIR/server && node scripts/clearPhantomWhatsappWindowOnce.js --commit'"
 fi
 
+# Recuperar facturas locales faltantes y sus enlaces (dic-2026). Idempotente:
+# conserva números importados y nunca vuelve a cobrar ni reemite rechazadas.
+if ! ( cd "$APP_DIR/server" && node scripts/recoverSaleInvoices.js --commit ); then
+  echo "ADVERTENCIA: quedaron facturas locales pendientes de emisión; revisa Configuración SRI y el log de recuperación."
+fi
+
 # Facturar las ventas del laboratorio que quedaron SIN factura el 29-10-2026 (su caja
 # «Caja principal» 003-001 estaba en Central y el codigo la buscaba en la sucursal activa).
 # Necesita el certificado, que solo esta en este servidor. Marca en `onetimetasks`.

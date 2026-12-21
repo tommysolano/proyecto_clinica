@@ -33,6 +33,7 @@ const FILTRO_VACIO = { startDate: '', endDate: '', estado: '', puntoEmision: '',
 const urlDetalleFactura = (inv) => `/ventas/${inv?.sale?._id || inv?.sale || inv?._id}`;
 
 const ESTADO_STYLES = {
+  PENDIENTE_EMISION: 'bg-amber-100 text-amber-700',
   AUTORIZADO: 'bg-emerald-100 text-emerald-700',
   RECIBIDA: 'bg-blue-100 text-blue-700',
   EN_PROCESO: 'bg-amber-100 text-amber-700',
@@ -45,6 +46,8 @@ const ESTADO_STYLES = {
 
 // Etiquetas legibles para el contador (el enum interno es más técnico).
 const ESTADO_LABEL = {
+  PENDIENTE_EMISION: 'Factura local pendiente de emisión',
+  IMPORTADA: 'Importada (estado SRI sin verificar)',
   AUTORIZADO: 'Autorizada',
   RECIBIDA: 'Recibida (pend. autorización)',
   EN_PROCESO: 'En proceso en el SRI',
@@ -56,7 +59,7 @@ const ESTADO_LABEL = {
 };
 
 // Estados no finales: la factura sigue en juego y puede reintentarse.
-const PENDING_ESTADOS = ['EN_COLA', 'RECIBIDA', 'EN_PROCESO', 'ERROR', 'DEVUELTA', 'NO_AUTORIZADO'];
+const PENDING_ESTADOS = ['PENDIENTE_EMISION', 'EN_COLA', 'RECIBIDA', 'EN_PROCESO', 'ERROR', 'DEVUELTA', 'NO_AUTORIZADO'];
 
 export default function Invoices({ onNewSale }) {
   const { hasRole, restrictedAdmin } = useAuth();
@@ -499,8 +502,8 @@ export default function Invoices({ onNewSale }) {
               </tr>
             ) : (
               invoices.map((inv) => {
-                const num = `${inv.estab}-${inv.ptoEmi}-${String(inv.secuencial).padStart(9, '0')}`;
-                const isFinal = inv.estado === 'AUTORIZADO' || inv.estado === 'ANULADA';
+                const num = inv.secuencial ? `${inv.estab}-${inv.ptoEmi}-${String(inv.secuencial).padStart(9, '0')}` : 'Pendiente de emisión';
+                const isFinal = ['AUTORIZADO', 'ANULADA', 'IMPORTADA'].includes(inv.estado);
                 return (
                   <tr key={inv._id} className="border-t border-emerald-50 hover:bg-emerald-50/30">
                     {modoRefacturar && (
@@ -531,7 +534,7 @@ export default function Invoices({ onNewSale }) {
                       {fmtDate(inv.createdAt)}
                     </td>
                     <td className="px-5 py-3 text-slate-600 text-xs">
-                      {inv.puntoEmision?.nombre || `${inv.estab}-${inv.ptoEmi}`}
+                      {inv.puntoEmision?.nombre || (inv.estab ? `${inv.estab}-${inv.ptoEmi}` : 'Pendiente de configurar')}
                       {inv.puntoEmision?.nombre && <p className="text-[11px] text-slate-400 font-mono">{inv.estab}-{inv.ptoEmi}</p>}
                     </td>
                     <td className="px-5 py-3 text-right font-medium text-slate-800">

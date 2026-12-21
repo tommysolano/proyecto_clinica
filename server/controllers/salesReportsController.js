@@ -112,7 +112,7 @@ exports.summary = async (req, res) => {
       days.set(date, row);
     }
     const documents = report.documentos.map((d) => ({ id: d.id, date: d.date, saleNumber: d.numero,
-      invoiceNumber: d.factura, invoiceStatus: d.invoiceStatus, client: d.cliente, total: d.total, status: d.estado }))
+      invoiceId: d.facturaId, invoiceNumber: d.factura, invoiceStatus: d.invoiceStatus, client: d.cliente, total: d.total, status: d.estado }))
       .sort((a, b) => new Date(b.date) - new Date(a.date) || b.id.localeCompare(a.id));
     const { byCostCenter, byEmissionPoint } = await ventasPorCentroYPunto(req, report.documentos);
     res.json({ general, voided, documentCount: r.documentos, collections,

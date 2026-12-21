@@ -1,4 +1,6 @@
 const mongoose = require('mongoose');
+const needsFiscalData = function () { return !['PENDIENTE_EMISION', 'ANULADA'].includes(this.estado); };
+const needsAccessKey = function () { return needsFiscalData.call(this) && this.estado !== 'IMPORTADA'; };
 
 const sriMessageSchema = new mongoose.Schema(
   {
@@ -65,10 +67,13 @@ const invoiceSchema = new mongoose.Schema(
     costCenter: { type: mongoose.Schema.Types.ObjectId, ref: 'CostCenter', default: null, index: true },
     // Documento
     tipoDocumento: { type: String, enum: ['factura'], default: 'factura' },
-    claveAcceso: { type: String, required: true, unique: true, index: true },
-    secuencial: { type: String, required: true },
-    estab: { type: String, required: true },
-    ptoEmi: { type: String, required: true },
+    // La factura local nace con la venta. Los datos fiscales se completan al
+    // preparar la emisión; nunca se inventan claves ni números provisionales.
+    claveAcceso: { type: String, required: needsAccessKey, unique: true, sparse: true, index: true },
+    secuencial: { type: String, required: needsFiscalData },
+    estab: { type: String, required: needsFiscalData },
+    ptoEmi: { type: String, required: needsFiscalData },
+    emitiendoHasta: { type: Date, default: null },
     /**
      * REFACTURACIÓN (dic-2026): una factura NO_AUTORIZADO no se reenvía; su venta se vuelve
      * a facturar con fecha de hoy y número nuevo de la misma caja. La rechazada queda como
@@ -82,8 +87,8 @@ const invoiceSchema = new mongoose.Schema(
     puntoEmision: { type: mongoose.Schema.Types.ObjectId, ref: 'PuntoEmision', default: null, index: true },
     // Dirección del establecimiento con la que se firmó (la del punto o la de la config): el RIDE la reimprime.
     dirEstablecimiento: { type: String, default: '' },
-    ambiente: { type: String, enum: ['1', '2'], required: true },
-    fechaEmision: { type: String, required: true }, // DD/MM/YYYY
+    ambiente: { type: String, enum: ['1', '2'], required: needsAccessKey },
+    fechaEmision: { type: String, required: needsFiscalData }, // DD/MM/YYYY
     // Estados
     // EN_COLA: pendiente de envío al SRI
     // RECIBIDA: SRI la recibió pero aún no autoriza
@@ -96,6 +101,8 @@ const invoiceSchema = new mongoose.Schema(
     estado: {
       type: String,
       enum: [
+        'PENDIENTE_EMISION',
+        'IMPORTADA',
         'EN_COLA',
         'RECIBIDA',
         'EN_PROCESO',
@@ -164,7 +171,7 @@ const invoiceSchema = new mongoose.Schema(
 );
 
 invoiceSchema.virtual('numeroFactura').get(function () {
-  return `${this.estab}-${this.ptoEmi}-${this.secuencial}`;
+  return this.secuencial ? `${this.estab}-${this.ptoEmi}-${this.secuencial}` : 'Pendiente de emisión';
 });
 
 invoiceSchema.index({ estado: 1, 'emailDelivery.status': 1, 'emailDelivery.nextAttempt': 1 });

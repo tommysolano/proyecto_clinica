@@ -341,7 +341,7 @@ export default function SalesReports() {
                   {/* El número abre el detalle completo de la factura en una pestaña nueva. */}
                   {doc.invoiceNumber
                     ? <a href={`/ventas/${doc.id}`} target="_blank" rel="noopener" title="Ver el detalle completo (pestaña nueva)" className="text-sky-700 hover:underline">{doc.invoiceNumber}</a>
-                    : 'Sin factura vinculada'}
+                    : doc.invoiceId ? <a href={`/ventas/${doc.id}`} target="_blank" rel="noopener" className="text-amber-700 hover:underline">Factura pendiente de emisión</a> : 'Sin factura vinculada'}
                 </td>
                 <td className="px-3 py-2 text-xs">{doc.saleNumber ? <a href={`/ventas/${doc.id}`} target="_blank" rel="noopener" className="hover:underline">{doc.saleNumber}</a> : '—'}</td>
                 <td className="px-3 py-2">{doc.client || '—'}</td>

@@ -441,6 +441,7 @@ exports.createSale = async (req, res) => {
       } catch (e) {
         return res.status(e.status || 409).json({ message: e.message, code: e.code });
       }
+      await require('../services/saleInvoice').prepareSaleInvoiceStorage();
       const txSaleId = await runInTransaction(async (session) => {
         saleWarnings.length = 0; // idempotente ante reintentos de la transacción
         let previousAppointmentSales = [];
@@ -1540,10 +1541,19 @@ exports.createSale = async (req, res) => {
             + 'Asígneles una categoría de tipo SERVICIO en Inventario → Categorías para contabilizar su ingreso en la cuenta de la categoría.'
           );
         }
+        // El cobro y su documento local se confirman juntos. Si falla guardar
+        // la factura, la transacción tampoco registra venta, caja ni inventario.
+        await require('../services/saleInvoice').ensureSaleInvoice(txSale, session);
         return txSale._id;
       });
 
+      try {
+        await require('./invoiceController').processSaleInvoice(txSaleId);
+      } catch (e) {
+        saleWarnings.push(`La factura quedó guardada pendiente de emisión: ${e.message}`);
+      }
       const txPopulated = await Sale.findById(txSaleId)
+        .populate('invoice', 'estado estab ptoEmi secuencial errorUltimo importeTotal')
         .populate('patient', 'firstName lastName cedula')
         .populate('createdBy', 'name');
       emitToClinic(req.clinicId, 'sale:created', { id: txSaleId });
@@ -1600,6 +1610,7 @@ async function reverseSaleTx(session, { clinicId, saleId, userId, reversalDate, 
     .session(session);
   if (!sale) throw Object.assign(new Error('Venta no encontrada'), { status: 404 });
   if (sale.status === 'anulada') throw Object.assign(new Error('La venta ya esta anulada'), { status: 400 });
+  if (sale.invoice?.emitiendoHasta > new Date()) throw Object.assign(new Error('La factura se está emitiendo. Espera a que termine antes de anular la venta.'), { status: 409 });
   if (!allowInvoiced && sale.invoice && sale.invoice.estado === 'AUTORIZADO') {
     throw Object.assign(
       new Error('No se puede anular: tiene factura autorizada por el SRI. Anule primero la factura electronica.'),
@@ -1873,6 +1884,11 @@ async function reverseSaleTx(session, { clinicId, saleId, userId, reversalDate, 
   }
   sale.balance = 0;
   await sale.save({ session });
+  await require('../models/Invoice').updateMany({ sale: sale._id, xmlFirmado: null,
+    estado: { $in: ['PENDIENTE_EMISION', 'EN_COLA', 'ERROR'] } }, { $set: {
+      estado: 'ANULADA', anuladaAt: new Date(), anuladaBy: userId,
+      motivoAnulacion: 'Venta anulada antes de emitir la factura', proximoReintento: null,
+    } }, { session });
   return { message: 'Venta anulada exitosamente' };
 }
 

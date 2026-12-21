@@ -337,11 +337,9 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
     : '';
 
   // Si todavía no se conoce el punto, se vuelve a consultar al registrar la venta.
-  const miPuntoCargadoRef = useRef(false);
   const cargarMiPunto = () => api.get('/puntos-emision/mio').then((r) => {
     const d = r.data || { usaPuntos: false, punto: null };
     setMiPunto(d);
-    miPuntoCargadoRef.current = true;
     return d;
   });
 
@@ -351,19 +349,6 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
     cargarMiPunto().catch(() => cargarMiPunto().catch(() => {}));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  /** ¿Se emite la factura de la venta recién guardada? Si aún no se sabía la caja, se pregunta ahora. */
-  const decidirFacturar = async () => {
-    if (!canInvoice) return false;
-    if (miPuntoCargadoRef.current) return !!miPunto.punto;
-    try {
-      const d = await cargarMiPunto();
-      return canInvoice && !!d.punto;
-    } catch {
-      toast.error('No se pudo comprobar tu caja: la venta quedó registrada SIN FACTURA. Factúrala desde el historial de ventas.', { duration: 15000 });
-      return false;
-    }
-  };
 
   // Al abrir el cobro se relee el punto: su secuencial avanza con cada factura (de esta caja o
   // de otra pestaña) y el cajero ve en el modal el número que llevará la factura.
@@ -1746,9 +1731,12 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
       setModalOpen(false);
       fetchSales();
       fetchProducts();
-      // Factura electrónica desde el punto de venta de quien cobra (no bloquea la venta:
-      // si falla, la venta queda registrada y se puede facturar luego).
-      if (res.data?._id && (await decidirFacturar())) await emitirFactura(res.data);
+      // El servidor guarda y procesa la factura con la venta. No depende de
+      // una segunda petición del navegador ni de que esta pestaña siga abierta.
+      const invoice = res.data?.invoice;
+      if (invoice?.estado === 'AUTORIZADO') toast.success('Factura autorizada por el SRI');
+      else if (invoice?.estado === 'NO_AUTORIZADO' || invoice?.estado === 'DEVUELTA') toast.error(`Factura rechazada: ${invoice.errorUltimo || invoice.estado}`);
+      else if (invoice?.estado) toast('Factura guardada; emisión o autorización pendiente.', { duration: 7000 });
       // Incrustada en la agenda: la agenda sigue (asignar doctor/enfermero).
       if (embebido || soloFormulario) onCobrado?.(res.data);
     } catch (err) {
@@ -1844,7 +1832,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
   const emitirFactura = async (sale) => {
     setInvoicingId(sale._id);
     try {
-      const res = await api.post(`/invoices/from-sale/${sale._id}`);
+      const res = await api.post(`/invoices/from-sale/${sale._id}`, { reemitir: sale.invoice?.estado === 'NO_AUTORIZADO' });
       // Respuesta: la factura directa (201 autorizada) o { message, invoice } (202/en cola).
       const inv = res.data?.invoice || res.data;
       if (inv.estado === 'AUTORIZADO') {
@@ -3367,7 +3355,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
                               : 'bg-amber-100 text-amber-700'
                           }`}
                         >
-                          {s.invoice.estado}
+                          {s.invoice.estado === 'PENDIENTE_EMISION' ? 'Pendiente de emisión' : s.invoice.estado === 'IMPORTADA' ? 'Importada' : s.invoice.estado}
                         </span>
                       ) : null}
                       {s.invoice?.estab && (
@@ -3386,7 +3374,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
                         <HiOutlineEye className="w-4 h-4" />
                       </button>
                       {/* RIDE: la factura en PDF con el formato del SRI (sale del XML enviado). */}
-                      {s.invoice?._id && s.invoice.estado !== 'NO_AUTORIZADO' && (
+                      {s.invoice?.secuencial && !['NO_AUTORIZADO', 'IMPORTADA', 'PENDIENTE_EMISION'].includes(s.invoice.estado) && (
                         <button
                           onClick={() => verFacturaPdf(s.invoice._id)}
                           className="p-1.5 rounded-lg hover:bg-blue-50 text-slate-400 hover:text-blue-600 bg-transparent border-none cursor-pointer"

@@ -211,7 +211,8 @@ async function processInvoice(invoice, opts = {}) {
 async function runInvoiceRetryQueue(opts = {}) {
   const { clinicId, force = false, limit = 50, client } = opts;
   const query = {
-    estado: { $in: ['EN_COLA', 'RECIBIDA', 'EN_PROCESO', 'ERROR'] },
+    estado: { $in: ['PENDIENTE_EMISION', 'EN_COLA', 'RECIBIDA', 'EN_PROCESO', 'ERROR'] },
+    $and: [{ $or: [{ emitiendoHasta: null }, { emitiendoHasta: { $lte: new Date() } }] }],
   };
   if (clinicId) query.clinic = clinicId;
   if (!force) {
@@ -234,7 +235,11 @@ async function runInvoiceRetryQueue(opts = {}) {
   let autorizadas = 0;
   for (const inv of pendientes) {
     try {
-      await processInvoice(inv, { client, force });
+      if (inv.constructor.modelName === 'Invoice' && inv.sale && !inv.xmlFirmado
+        && ['PENDIENTE_EMISION', 'EN_COLA', 'ERROR'].includes(inv.estado)) {
+        const updated = await require('../controllers/invoiceController').processSaleInvoice(inv.sale);
+        inv.estado = updated.estado;
+      } else await processInvoice(inv, { client, force });
       processed++;
       if (inv.estado === 'AUTORIZADO') autorizadas++;
     } catch (e) {
@@ -251,8 +256,17 @@ async function runInvoiceRetryQueue(opts = {}) {
 function startInvoiceRetryJob() {
   const RUN_MS =
     Math.max(1, Number(process.env.SRI_RETRY_INTERVAL_MIN) || 5) * 60 * 1000;
+  let recoverAtStartup = true;
   const run = () =>
-    runInvoiceRetryQueue()
+    Promise.resolve().then(async () => {
+      // Incluye las ventas que pudo registrar la versión anterior mientras
+      // se desplegaba. Solo el líder ejecuta este job.
+      if (recoverAtStartup) {
+        await require('../scripts/recoverSaleInvoices').recoverSaleInvoices({ commit: true });
+        recoverAtStartup = false;
+      }
+      return runInvoiceRetryQueue();
+    })
       .then((r) => {
         if (r.found) {
           console.log(

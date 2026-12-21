@@ -147,8 +147,8 @@ async function buildSalesReport(clinicId, query = {}) {
   // Sin N+1: una consulta para las facturas, una para los productos, una para los cobros y una
   // para los centros de costo (el reporte muestra el NOMBRE, no un id que nadie puede leer).
   const [facturas, productos, cobrosPorVenta, centros] = await Promise.all([
-    Invoice.find({ _id: { $in: ventas.map((s) => s.invoice).filter(Boolean) } })
-      .select('estab ptoEmi secuencial autorizacion estado').lean(),
+    Invoice.find({ $or: [{ _id: { $in: ventas.map((s) => s.invoice).filter(Boolean) } }, { sale: { $in: saleIds } }] })
+      .select('sale estab ptoEmi secuencial autorizacion estado reemplazadaPor createdAt').lean(),
     Product.find({ _id: { $in: [...new Set(ventas.flatMap((s) => (s.items || []).map((i) => i.product)))] } })
       .select('code name category categoria').lean(),
     loadLaterCollections(reportClinicIds, saleIds),
@@ -156,6 +156,12 @@ async function buildSalesReport(clinicId, query = {}) {
       .select('code name').lean(),
   ]);
   const facturaPorId = new Map(facturas.map((f) => [String(f._id), f]));
+  const facturasPorVenta = new Map();
+  for (const f of facturas) {
+    const key = String(f.sale);
+    if (!facturasPorVenta.has(key)) facturasPorVenta.set(key, []);
+    facturasPorVenta.get(key).push(f);
+  }
   const prodPorId = new Map(productos.map((p) => [String(p._id), p]));
   const centroPorId = new Map(centros.map((c) => [String(c._id), `${c.code} - ${c.name}`]));
   const selSet = seleccion ? new Set(seleccion.map(String)) : null;
@@ -167,7 +173,9 @@ async function buildSalesReport(clinicId, query = {}) {
 
   for (const s of ventas) {
     const anulada = s.status === 'anulada';
-    const f = s.invoice ? facturaPorId.get(String(s.invoice)) : null;
+    const linked = s.invoice ? facturaPorId.get(String(s.invoice)) : null;
+    const f = linked && (!linked.sale || String(linked.sale) === String(s._id)) ? linked
+      : require('./saleInvoice').chooseInvoice(s, facturasPorVenta.get(String(s._id)) || []);
     const pay = normalizeSalePayments(s, cobrosPorVenta.get(String(s._id)) || []);
 
     // Filtro por método: se aplica al DOCUMENTO (una venta mixta entra si alguno de sus pagos
