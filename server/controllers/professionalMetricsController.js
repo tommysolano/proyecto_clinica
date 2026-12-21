@@ -80,9 +80,9 @@ exports.excel = async (req, res) => {
 };
 
 /**
- * PDF POR DOCTOR (dic-2026): resumen de lo que vendió y atendió, ítem por ítem, en
- * cantidades (sin importes), con los mismos filtros de la página. Sale de la misma
- * función que el ranking: no puede decir otra cifra.
+ * PDF POR DOCTOR (dic-2026): los PRODUCTOS que vendió, ítem por ítem, en cantidades (sin
+ * importes), con los mismos filtros de la página. Sin servicios, sueros ni el recuadro de
+ * resumen (pedido del usuario). Sale de la misma función que el ranking.
  */
 const escapeHtml = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 exports.doctorPdf = async (req, res) => {
@@ -98,6 +98,8 @@ exports.doctorPdf = async (req, res) => {
     const fecha = (s) => (s ? s.split('-').reverse().join('/') : '');
     const desde = fecha(req.query.startDate);
     const hasta = fecha(req.query.endDate || req.query.startDate);
+    // Solo PRODUCTOS (dic-2026): los servicios y los sueros vendidos no van en este PDF.
+    const productos = (doc.items || []).filter((i) => i.kind === 'Producto');
     const producto = req.query.product ? p.products.find((v) => String(v._id) === req.query.product)?.name || 'Producto seleccionado' : '';
     const tabla = (titulo, cabeza, filas, vacio) => `
   <h2>${titulo}</h2>
@@ -115,21 +117,15 @@ exports.doctorPdf = async (req, res) => {
   td { padding: 5px 6px; border-bottom: 1px solid #e2e8f0; }
   .num { text-align: right; white-space: nowrap; }
   .vacio { text-align: center; color: #94a3b8; padding: 10px; }
-  .resumen td { width: 33%; border: 1px solid #e2e8f0; padding: 8px; }
-  .resumen b { display: block; font-size: 16px; color: #0f172a; margin-top: 2px; }
   .footer { margin-top: 24px; color: #94a3b8; font-size: 9px; text-align: center; }
 </style></head><body>
-  <h1>Resumen de ventas y atenciones</h1>
+  <h1>Resumen de ventas de productos</h1>
   <p class="meta"><b>Profesional:</b> ${escapeHtml(doc.name)}</p>
   <p class="meta"><b>Período:</b> ${escapeHtml(desde)} – ${escapeHtml(hasta)} · <b>Sucursal:</b> ${escapeHtml(sede ? sede.nombreComercial || sede.name : 'Todas')}${producto ? ` · <b>Producto:</b> ${escapeHtml(producto)}` : ''}</p>
-  <table class="resumen" style="margin-top:12px"><tr>
-    <td>Pacientes atendidos<b>${doc.attendedPatients}</b></td><td>De ellos, compraron<b>${doc.attendedBuyers}</b></td><td>Unidades vendidas<b>${doc.quantity}</b></td>
-  </tr><tr>
-    <td>Ventas (cobros)<b>${doc.invoices}</b></td><td>Sueros aplicados<b>${doc.serumApplications}</b></td><td>Servicios realizados<b>${doc.performedServices}</b></td>
-  </tr></table>
-  ${tabla('Ítems vendidos', ['Ítem', 'Tipo', 'Cantidad'], doc.items.map((i) => [i.name, i.kind, i.quantity]), 'Sin ventas en el período.')}
-  ${tabla('Sueros aplicados', ['Suero', 'Dosis'], doc.serumsDetail.map((i) => [i.name, i.quantity]), 'Sin sueros aplicados en el período.')}
-  ${tabla('Servicios realizados', ['Servicio', 'Veces'], doc.servicesDetail.map((i) => [i.name, i.quantity]), 'Sin servicios realizados en el período.')}
+  ${tabla('Productos vendidos', ['Producto', 'Cantidad'], [
+    ...productos.map((i) => [i.name, i.quantity]),
+    ...(productos.length ? [['Total de unidades', productos.reduce((s, i) => s + (Number(i.quantity) || 0), 0)]] : []),
+  ], 'Sin ventas de productos en el período.')}
   <div class="footer">Generado el ${new Date().toLocaleString('es-EC', { timeZone: 'America/Guayaquil' })} · Sistema de gestión clínica</div>
 </body></html>`;
     const puppeteer = require('puppeteer');

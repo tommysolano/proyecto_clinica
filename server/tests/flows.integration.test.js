@@ -536,16 +536,20 @@ test('FLUJO 19 — Cierre anual genera asiento de resultados (clinicId string, c
 
 // ─────────────────────────────────────────────────────────────────────────────
 test('FLUJO 20 — Enero conserva los saldos del mayor continuo sin duplicar asiento de apertura', async () => {
-  const { clinicId, userId } = await H.seedClinic({ date: new Date('2026-12-15') });
+  const date = H.docDate();
+  const year = date.getFullYear();
+  const { clinicId, userId } = await H.seedClinic({ date });
   const cid = String(clinicId);
   const serv = await H.makeProduct(clinicId, { category: 'servicio', salePrice: 100, unlimited: true, taxCategory: 'IVA_0' });
-  // Venta de contado en 2026 deja caja 100, ingreso 100
-  await H.runController(sale.createSale, H.mockReq(cid, userId, {
-    items: [{ product: serv._id, quantity: 1, unitPrice: 100 }], paymentMethod: 'efectivo', date: new Date('2026-12-20'),
+  // La venta debe poder crearse hoy: una fecha fija acaba siendo pasada.
+  const sold = await H.runController(sale.createSale, H.mockReq(cid, userId, {
+    items: [{ product: serv._id, quantity: 1, unitPrice: 100 }], paymentMethod: 'efectivo', date,
   }));
-  // Cierra 2026 (traslada resultado) y abre 2027
-  await H.runController(fiscal.closeYear, H.mockReq(cid, userId, { year: 2026 }));
-  const r = await H.runController(fiscal.openYear, H.mockReq(cid, userId, { year: 2027 }));
+  assert.equal(sold.statusCode, 201, JSON.stringify(sold.payload));
+  // Cierra el ejercicio (traslada resultado) y abre el año siguiente.
+  const closed = await H.runController(fiscal.closeYear, H.mockReq(cid, userId, { year }));
+  assert.equal(closed.statusCode, 200, JSON.stringify(closed.payload));
+  const r = await H.runController(fiscal.openYear, H.mockReq(cid, userId, { year: year + 1 }));
   assert.equal(r.statusCode, 200, JSON.stringify(r.payload));
   assert.equal(r.payload.policy, 'CONTINUOUS_LEDGER');
   assert.equal(r.payload.asiento, null, 'no debe duplicar saldos en un mayor continuo');

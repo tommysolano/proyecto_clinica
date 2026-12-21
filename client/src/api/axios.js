@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { isCompanyScope } from '../utils/accountingScope';
+import { getAccountingScope } from '../utils/accountingScope';
 
 // En producción (Vercel) VITE_API_URL apunta al backend de Render.
 // En desarrollo el proxy de Vite redirige '/api' → localhost:5000.
@@ -82,7 +82,7 @@ function catalogKey(config) {
     // Solo la lista corta de nombres de sucursales, no la ficha completa.
     || (url === '/clinics' && params.scope === 'names' && Object.keys(params).length === 1);
   if (!cacheable) return null;
-  return `${localStorage.getItem('token') || ''}|${isCompanyScope() ? 'company' : 'branch'}|${url}|${JSON.stringify(params)}`;
+  return `${localStorage.getItem('token') || ''}|${getAccountingScope()}|${url}|${JSON.stringify(params)}`;
 }
 const cloneData = (data) => {
   try {
@@ -95,8 +95,8 @@ const cloneData = (data) => {
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem('token');
   if (token) config.headers.Authorization = `Bearer ${token}`;
-  // Contabilidad de toda la empresa en vez del centro de costo de la sucursal.
-  if (isCompanyScope()) config.headers['X-Accounting-Scope'] = 'company';
+  // Alcance contable elegido en la cabecera: toda la empresa o el centro de una sucursal.
+  config.headers['X-Accounting-Scope'] = getAccountingScope();
   const key = catalogKey(config);
   if (key) {
     const network = axios.getAdapter(config.adapter || axios.defaults.adapter);

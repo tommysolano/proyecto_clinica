@@ -28,6 +28,8 @@ const cashClosingSchema = new mongoose.Schema(
     },
     salesCount: { type: Number, default: 0 },
     totalSales: { type: Number, default: 0 },
+    // Desglose informativo: ya forma parte de los cobros y del mayor de Caja.
+    patientCredits: { type: mongoose.Schema.Types.Mixed, default: null },
     // Desglose de denominaciones (opcional)
     denominations: [{ value: Number, count: Number }],
     // ABIERTA = caja en curso; CERRADO = cerrada/cuadrada; ANULADO = anulada

@@ -158,6 +158,69 @@ test('Todas las citas incluye agenda y sin programa sin duplicar las del chat ni
   assert.equal(all.programas[0].gasto, crm.programas[0].gasto);
 });
 
+test('asistencias del programa incluyen servicios adicionales y coinciden con asistidas y completadas de la agenda', async () => {
+  const s = await seed();
+  const prog = ok(await H.runController(ctrl.create, pedir(s.clinicId, s.userId, {
+    name: 'Detox', servicios: [{ serviceItem: String(s.detox._id), name: s.detox.name }],
+  })));
+  const conv = await chat(s.clinicId, s.patient);
+  const appointments = [
+    { serviceItem: s.detox._id, status: 'asistida' },
+    { status: 'completada', additionalServices: [{ serviceItem: s.detox._id, name: s.detox.name }] },
+    // El mismo servicio principal y adicional sigue siendo UNA asistencia.
+    { serviceItem: s.detox._id, status: 'completada', additionalServices: [{ serviceItem: s.detox._id, name: s.detox.name }] },
+    { status: 'no_asistio', additionalServices: [{ serviceItem: s.detox._id, name: s.detox.name }] },
+    { status: 'cancelada', additionalServices: [{ serviceItem: s.detox._id, name: s.detox.name }] },
+    { status: 'pendiente', additionalServices: [{ serviceItem: s.detox._id, name: s.detox.name }] },
+  ];
+  for (const appointment of appointments) {
+    await cita(s.clinicId, s.patient, conv, s.otro, {
+      conversation: null, agreedValue: 10, ...appointment,
+      serviceName: appointment.serviceItem ? s.detox.name : s.otro.name,
+    });
+  }
+  const result = ok(await H.runController(ctrl.analytics, pedir(s.clinicId, s.userId, {}, {
+    query: { from: hoy(), to: hoy(), por: 'cita', origen: 'todas' },
+  })));
+  const calendar = ok(await H.runController(require('../controllers/appointmentController').getCalendarSummary,
+    pedir(s.clinicId, s.userId, {}, { query: { startDate: hoy(), endDate: hoy(), service: String(s.detox._id), clinic: 'all' } })));
+  const program = result.programas.find((p) => String(p._id) === String(prog._id));
+  const calendarAttended = calendar.reduce((n, day) => n + day.estados.asistida + day.estados.completada, 0);
+  assert.equal(calendarAttended, 3);
+  assert.equal(program.efectivas, calendarAttended);
+  assert.equal(program.citas, 6);
+  assert.equal(program.canceladas, 1);
+  assert.equal(program.noAsistio, 1);
+  assert.equal(program.pendientes, 1);
+  assert.equal(program.ingresos, 25, 'la visita con otro servicio reparte su valor entre ambos');
+  assert.equal(result.totales.efectivas, 3);
+  assert.equal(program.citasDetalle.length, 6);
+  assert.equal(program.serie.reduce((n, day) => n + day.efectivas, 0), 3);
+});
+
+test('el chat también reconoce el servicio adicional por su nombre histórico, sin duplicar asistencias', async () => {
+  const s = await seed();
+  ok(await H.runController(ctrl.create, pedir(s.clinicId, s.userId, {
+    name: 'Detox', servicios: [{ serviceItem: String(s.detox._id), name: s.detox.name }],
+  })));
+  const conv = await chat(s.clinicId, s.patient);
+  await cita(s.clinicId, s.patient, conv, s.otro, {
+    status: 'asistida', agreedValue: 20,
+    additionalServices: [{ name: ' DETOX  PLUS ' }],
+  });
+  await cita(s.clinicId, s.patient, conv, s.otro, {
+    status: 'completada', agreedValue: 20,
+    additionalServices: [{ serviceItem: s.detox._id, name: s.detox.name }, { serviceItem: s.detox._id, name: s.detox.name }],
+  });
+  const result = ok(await H.runController(ctrl.analytics, pedir(s.clinicId, s.userId, {}, {
+    query: { from: hoy(), to: hoy(), por: 'cita', origen: 'chat' },
+  })));
+  assert.equal(result.programas[0].efectivas, 2);
+  assert.equal(result.programas[0].citas, 2);
+  assert.equal(result.programas[0].ingresos, 40);
+  assert.equal(result.sinPrograma.citas, 0);
+});
+
 test('Todas las citas funciona sin programas y respeta fecha de creación o fecha de cita', async () => {
   const s = await seed();
   await Appointment.create({ clinic: s.clinicId, patient: s.patient._id, date: new Date(), createdAt: new Date('2001-01-01'), startTime: '10:00', status: 'completada', agreedValue: 15 });

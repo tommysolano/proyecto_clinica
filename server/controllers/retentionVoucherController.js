@@ -368,7 +368,9 @@ exports.retry = async (req, res) => {
     if (!['ERROR', 'DEVUELTA', 'EN_COLA', 'FIRMADO'].includes(v.estado)) {
       return res.status(400).json({ message: `No se puede reintentar en estado ${v.estado}` });
     }
-    const { config } = await loadForSigning(req.clinicId);
+    // Solo consulta la autorización: no firma, así que no exige el certificado vigente.
+    const config = await require('../services/puntoEmision').configDeEmpresa(req.clinicId);
+    if (!config) return res.status(400).json({ message: 'Configuración de facturación no encontrada' });
     // El ambiente con el que se EMITIÓ (va en la clave de acceso), no el de hoy.
     const aut = await autorizarComprobante(v.claveAcceso, v.ambiente || config.ambiente);
     const list = aut?.autorizaciones?.autorizacion;

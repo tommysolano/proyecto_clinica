@@ -662,7 +662,7 @@ function PestanaResultados({ programas, onCambio, irAProgramas }) {
       <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Origen de las citas">
         {[['chat', 'Solo desde chat'], ['todas', 'Todas las citas']].map(([value, label]) => <button type="button" key={value} aria-pressed={origen === value} onClick={() => { setOrigen(value); setAbierto(null); }} className={`rounded-xl px-4 py-2 text-sm font-medium cursor-pointer ${origen === value ? 'bg-emerald-600 text-white border border-emerald-600' : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'}`}>{label}</button>)}
       </div>
-      <p className="text-xs text-slate-500">{origen === 'todas' ? 'Incluye todas las citas de la agenda a las que tienes acceso, con o sin chat y con o sin programa. Los datos de chats y la inversión siguen correspondiendo al CRM.' : 'Incluye únicamente citas con un chat vinculado a este CRM, independientemente del rol de quien las agendó.'}</p>
+      <p className="text-xs text-slate-500">{origen === 'todas' ? 'Cada programa cuenta las citas de sus servicios principales, adicionales e históricos. Para comparar con el calendario, usa Fecha de la cita, el mismo rango y los mismos servicios. Los chats y la inversión corresponden al CRM.' : 'Incluye únicamente citas con un chat vinculado a este CRM, independientemente del rol de quien las agendó.'}</p>
       {!programas.length && <p className="text-sm text-slate-500">No hay programas configurados. Las citas se muestran en “Sin programa”. Puedes configurar uno en <button type="button" onClick={irAProgramas} className="text-emerald-700 underline bg-transparent border-none cursor-pointer p-0">Programas</button>.</p>}
       <div className="bg-white rounded-xl border border-slate-200 p-3 flex flex-wrap gap-3 items-end">
         <label className="text-sm">Programa
@@ -780,7 +780,7 @@ function PestanaResultados({ programas, onCambio, irAProgramas }) {
                       <tr
                         className="border-t border-slate-200 text-slate-500 cursor-pointer hover:bg-slate-50"
                         onClick={() => setAbierto(abierto === 'sin' ? null : 'sin')}
-                        title="Citas que no corresponden a ningún programa"
+                        title={origen === 'todas' ? 'Citas con algún servicio sin programa' : 'Citas que no corresponden a ningún programa'}
                       >
                         <td className="px-3 py-2 italic">
                           {abierto === 'sin' ? <HiOutlineChevronDown className="inline w-4 h-4 mr-1" /> : <HiOutlineChevronRight className="inline w-4 h-4 mr-1" />}
@@ -814,12 +814,14 @@ function PestanaResultados({ programas, onCambio, irAProgramas }) {
       )}
 
       <p className="text-[11px] text-slate-400 m-0">
-        {origen === 'todas' && <><b>Todas las citas</b> incluye los ingresos de la agenda y de “Sin programa”; el balance frente a publicidad compara ese ingreso total con el gasto, sin atribuir todas esas citas a los anuncios. </>}
-        <b>Efectivas</b> = asistidas o completadas. <b>Ingresos</b> = lo facturado en las citas efectivas (si la cita no tiene factura, el valor escrito en ella),
+        {origen === 'todas' && <><b>Todas las citas:</b> una visita puede aparecer en varios programas si recibió sus servicios; el total general cuenta visitas únicas. “Sin programa” incluye la parte de visitas con servicios sin asignar.
+          Los ingresos se distribuyen por servicio; si solo existe un valor total de la visita, se reparte entre sus servicios. Los productos vendidos aparte se asignan al servicio principal. Si un servicio pertenece a varios programas, su ingreso se reparte entre ellos.
+          El anuncio identifica el origen de la cita y no cambia el servicio contado. </>}
+        <b>Efectivas</b> = asistidas o completadas. <b>Ingresos</b> = el valor atendido en las citas efectivas, incluidas las sesiones prepagadas utilizadas (si no hay factura, el valor escrito en la cita),
         sin canjes y cortesías no facturados ni servicios marcados «no genera ingresos». <b>Publicidad / ingresos</b> = inversión × 100 / ingresos: qué
         parte de lo que entró se gastó en anuncios (cuanto más bajo, mejor). La <b>inversión</b> suma, día por día, el gasto vigente en cada fecha, y solo cuentan los días ya
-        transcurridos. Una cita es del programa por el <b>anuncio</b> del que vino su chat; si el chat no vino de un
-        anuncio de ningún programa, por su <b>servicio</b> (cuando ese servicio es de un solo programa).
+        transcurridos. {origen === 'chat' && <>Una cita es del programa por el <b>anuncio</b> del que vino su chat; si el chat no vino de un
+        anuncio de ningún programa, por su <b>servicio principal o adicional</b> (cuando los servicios identifican un único programa).</>}
       </p>
     </div>
   );

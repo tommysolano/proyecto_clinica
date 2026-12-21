@@ -20,6 +20,7 @@ import {
 } from 'react-icons/hi2';
 import DateInput from '../components/DateInput';
 import Paginador from '../components/Paginador';
+import RefacturarNoAutorizadas from '../components/RefacturarNoAutorizadas';
 
 // Facturas por página (el servidor pagina; antes solo llegaban las 50 últimas).
 const POR_PAGINA = 50;
@@ -98,6 +99,53 @@ export default function Invoices({ onNewSale }) {
   const [busyId, setBusyId] = useState(null);
   const [sriStatus, setSriStatus] = useState(null);
   const [retryingAll, setRetryingAll] = useState(false);
+
+  /*
+   * VOLVER A FACTURAR LAS NO AUTORIZADAS (dic-2026). Con el estado «No autorizada» se
+   * eligen (una, varias o todas las del filtro) y se facturan de nuevo con fecha de hoy.
+   */
+  const canRefacturar = !restrictedAdmin && hasRole('admin', 'contabilidad');
+  const modoRefacturar = canRefacturar && filter.estado === 'NO_AUTORIZADO';
+  const [porRefacturar, setPorRefacturar] = useState([]);
+  const [seleccion, setSeleccion] = useState(() => new Set());
+  const [refacturando, setRefacturando] = useState(null); // items de la ventana abierta
+  const cargarPorRefacturar = async () => {
+    if (!modoRefacturar) { setPorRefacturar([]); setSeleccion(new Set()); return; }
+    try {
+      const { data } = await api.get('/invoices/reissuable', { params: paramsFiltro() });
+      const items = data.items || [];
+      setPorRefacturar(items);
+      // La selección solo conserva las que siguen pendientes en este filtro.
+      setSeleccion((s) => new Set([...s].filter((id) => items.some((i) => i._id === id))));
+    } catch {
+      setPorRefacturar([]);
+    }
+  };
+  useEffect(() => {
+    cargarPorRefacturar();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filter, modoRefacturar]);
+  const alternar = (id) => setSeleccion((s) => {
+    const n = new Set(s);
+    if (n.has(id)) n.delete(id); else n.add(id);
+    return n;
+  });
+  const idsRefacturables = new Set(porRefacturar.map((i) => i._id));
+  const pendientesDePagina = invoices.filter((inv) => idsRefacturables.has(inv._id));
+  const paginaMarcada = pendientesDePagina.length > 0 && pendientesDePagina.every((inv) => seleccion.has(inv._id));
+  const alternarPagina = () => setSeleccion((s) => {
+    const n = new Set(s);
+    pendientesDePagina.forEach((inv) => (paginaMarcada ? n.delete(inv._id) : n.add(inv._id)));
+    return n;
+  });
+  const abrirRefacturar = (ids) => {
+    const items = porRefacturar.filter((i) => ids.has(i._id));
+    if (items.length) setRefacturando(items);
+  };
+  const refacturarUna = (inv) => setRefacturando([{
+    _id: inv._id, numero: `${inv.estab}-${inv.ptoEmi}-${String(inv.secuencial).padStart(9, '0')}`,
+    cliente: inv.razonSocialComprador, total: inv.importeTotal,
+  }]);
 
   const load = async () => {
     setLoading(true);
@@ -392,12 +440,41 @@ export default function Invoices({ onNewSale }) {
         </div>
       </div>
 
+      {modoRefacturar && (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 flex flex-wrap items-center gap-3 text-sm">
+          <div className="text-amber-900">
+            <b>{porRefacturar.length}</b> factura{porRefacturar.length === 1 ? '' : 's'} no autorizada{porRefacturar.length === 1 ? '' : 's'} por volver a facturar en este filtro
+            {seleccion.size > 0 && <> · <b>{seleccion.size}</b> seleccionada{seleccion.size === 1 ? '' : 's'}</>}
+            <span className="block text-xs text-amber-800 mt-0.5">Se emiten de nuevo con fecha de hoy y número nuevo de su misma caja. Cargue antes el certificado renovado.</span>
+          </div>
+          <div className="ml-auto flex flex-wrap gap-2">
+            {porRefacturar.length > 0 && seleccion.size < porRefacturar.length && (
+              <button type="button" onClick={() => setSeleccion(new Set(porRefacturar.map((i) => i._id)))} className="btn-secondary">
+                Seleccionar las {porRefacturar.length}
+              </button>
+            )}
+            {seleccion.size > 0 && (
+              <button type="button" onClick={() => setSeleccion(new Set())} className="btn-secondary">Quitar selección</button>
+            )}
+            <button type="button" onClick={() => abrirRefacturar(seleccion)} disabled={!seleccion.size} className="btn-primary disabled:opacity-50">
+              Volver a facturar con fecha de hoy ({seleccion.size})
+            </button>
+          </div>
+        </div>
+      )}
+
       {pagination && <Paginador pagination={pagination} onPage={irAPagina} unidad="facturas" />}
 
       <div className="bg-white rounded-2xl shadow-md shadow-slate-200/60 border border-emerald-100 overflow-hidden">
         <table className="tbl">
           <thead className="bg-emerald-50/50 text-emerald-700">
             <tr>
+              {modoRefacturar && (
+                <th className="pl-5 py-3 w-8">
+                  <input type="checkbox" checked={paginaMarcada} onChange={alternarPagina} disabled={!pendientesDePagina.length}
+                    title="Seleccionar las de esta página" aria-label="Seleccionar las de esta página" />
+                </th>
+              )}
               <th className="text-left px-5 py-3 text-xs font-semibold uppercase tracking-wider">N° Factura</th>
               <th className="text-left px-5 py-3 text-xs font-semibold uppercase tracking-wider">Cliente</th>
               <th className="text-left px-5 py-3 text-xs font-semibold uppercase tracking-wider">Fecha</th>
@@ -410,13 +487,13 @@ export default function Invoices({ onNewSale }) {
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={7} className="text-center py-10 text-slate-500">
+                <td colSpan={modoRefacturar ? 8 : 7} className="text-center py-10 text-slate-500">
                   Cargando...
                 </td>
               </tr>
             ) : invoices.length === 0 ? (
               <tr>
-                <td colSpan={7}>
+                <td colSpan={modoRefacturar ? 8 : 7}>
                   <EmptyState icon={HiOutlineDocumentText} title="No hay facturas" hint="Emite una factura desde una venta." />
                 </td>
               </tr>
@@ -426,6 +503,13 @@ export default function Invoices({ onNewSale }) {
                 const isFinal = inv.estado === 'AUTORIZADO' || inv.estado === 'ANULADA';
                 return (
                   <tr key={inv._id} className="border-t border-emerald-50 hover:bg-emerald-50/30">
+                    {modoRefacturar && (
+                      <td className="pl-5 py-3">
+                        {idsRefacturables.has(inv._id) && (
+                          <input type="checkbox" checked={seleccion.has(inv._id)} onChange={() => alternar(inv._id)} aria-label={`Seleccionar ${num}`} />
+                        )}
+                      </td>
+                    )}
                     <td className="px-5 py-3 font-mono text-xs whitespace-nowrap">
                       <a href={urlDetalleFactura(inv)} target="_blank" rel="noopener" title="Ver el detalle completo (pestaña nueva)" className="text-sky-700 hover:underline">{num}</a>
                     </td>
@@ -466,6 +550,17 @@ export default function Invoices({ onNewSale }) {
                           Próx. reintento: {fmtDateTime(inv.proximoReintento)}
                         </p>
                       )}
+                      {inv.reemplazadaPor && (
+                        <p className="text-[11px] text-slate-500 mt-1">
+                          Refacturada como <span className="font-mono">{inv.reemplazadaPor.estab}-{inv.reemplazadaPor.ptoEmi}-{String(inv.reemplazadaPor.secuencial).padStart(9, '0')}</span>
+                          {inv.reemplazadaPor.estado && ` (${ESTADO_LABEL[inv.reemplazadaPor.estado] || inv.reemplazadaPor.estado})`}
+                        </p>
+                      )}
+                      {inv.reemplazaA && (
+                        <p className="text-[11px] text-slate-500 mt-1">
+                          Reemplaza a <span className="font-mono">{inv.reemplazaA.estab}-{inv.reemplazaA.ptoEmi}-{String(inv.reemplazaA.secuencial).padStart(9, '0')}</span>
+                        </p>
+                      )}
                     </td>
                     <td className="px-5 py-3 text-right">
                       {inv.estado === 'AUTORIZADO' && (
@@ -477,7 +572,17 @@ export default function Invoices({ onNewSale }) {
                           <HiOutlineDocumentArrowDown className="w-4 h-4" />
                         </button>
                       )}
-                      {canRetry && !isFinal && (
+                      {canRefacturar && inv.estado === 'NO_AUTORIZADO' && !inv.reemplazadaPor && (
+                        <button
+                          onClick={() => refacturarUna(inv)}
+                          className="px-2 py-1 rounded-lg text-xs text-emerald-700 hover:bg-emerald-50 bg-transparent border border-emerald-200 cursor-pointer ml-1"
+                          title="Emitir una factura nueva para esta venta, con fecha de hoy y número nuevo de su caja"
+                        >
+                          Volver a facturar
+                        </button>
+                      )}
+                      {/* Una rechazada ya refacturada no se reenvía: su reemplazo es la factura válida. */}
+                      {canRetry && !isFinal && !inv.reemplazadaPor && (
                         <button
                           onClick={() => reintentar(inv)}
                           disabled={busyId === inv._id}
@@ -510,6 +615,19 @@ export default function Invoices({ onNewSale }) {
       </div>
 
       {pagination && invoices.length > 0 && <Paginador pagination={pagination} onPage={irAPagina} unidad="facturas" />}
+
+      {refacturando && (
+        <RefacturarNoAutorizadas
+          items={refacturando}
+          onClose={() => setRefacturando(null)}
+          onDone={() => {
+            setSeleccion(new Set());
+            load();
+            loadSriStatus();
+            cargarPorRefacturar();
+          }}
+        />
+      )}
 
       {/* Anular Modal */}
       <Modal

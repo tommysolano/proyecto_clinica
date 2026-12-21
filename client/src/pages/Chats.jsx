@@ -3355,6 +3355,7 @@ function ChatRail({ view, scope, canSupervise, unreadCounts = { mine: 0, all: 0 
         active={view === 'opportunities'}
         onClick={() => onSelectView('opportunities')}
       />
+      <Link to="/crm-abonos" title="Abonos de citas y asistencia" className="flex w-full flex-col items-center gap-1 rounded-xl py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"><span className="text-lg">$</span><span>Abonos</span></Link>
       {canSupervise && (
         <RailItem
           Icon={HiOutlineChartBar}

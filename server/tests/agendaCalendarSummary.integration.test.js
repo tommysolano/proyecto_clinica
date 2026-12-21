@@ -158,3 +158,27 @@ test('el resumen trae cada estado y el desglose por sucursal (totales de la agen
   assert.equal(sede.cancelada, 1);
   assert.ok(sede.nombre, 'lleva el nombre de la sucursal');
 });
+
+test('excluir varios servicios oculta la cita completa por principal, adicional, nombre o legado, igual en lista y calendario', async () => {
+  const { clinicId, userId, patient, hoy, s1, s2, doc } = await seed();
+  const other = await AppointmentServiceItem.create({ clinic: clinicId, name: 'Otro servicio', slug: 'otro' });
+  const make = (extra = {}) => Appointment.create({ clinic: clinicId, patient: patient._id, date: hoy, startTime: '12:00', serviceItem: other._id, serviceName: other.name, ...extra });
+  await make({ additionalServices: [{ serviceItem: s2._id, name: s2.name }] });
+  await make({ services: [{ product: s1._id, name: s1.name }] });
+  await make({ serviceItem: null, serviceName: s1.name });
+  const keep = await make({ doctor: doc._id, status: 'completada' });
+  const withoutService = await make({ serviceItem: null, serviceName: '' });
+  const request = (query) => H.mockReq(clinicId, userId, {}, { role: 'admin', query: { startDate: ymd(hoy), endDate: ymd(hoy), clinic: 'all', ...query } });
+  const excluded = { excludeService: `${s1._id},${s2._id}` };
+  const list = await H.runController(appt.getAppointments, request(excluded));
+  assert.equal(list.statusCode, 200);
+  assert.deepEqual(list.payload.map((a) => String(a._id)).sort(), [String(keep._id), String(withoutService._id)].sort());
+  const calendar = await H.runController(appt.getCalendarSummary, request(excluded));
+  assert.equal(calendar.payload[0].total, 2);
+  assert.equal(calendar.payload[0].asistida, 1);
+  const combined = { ...excluded, service: String(other._id), doctor: String(doc._id) };
+  assert.deepEqual((await H.runController(appt.getAppointments, request(combined))).payload.map((a) => String(a._id)), [String(keep._id)]);
+  assert.equal((await H.runController(appt.getCalendarSummary, request(combined))).payload[0].total, 1);
+  assert.equal((await H.runController(appt.getAppointments, request({}))).payload.length, 10, 'limpiar las exclusiones recupera las citas');
+  assert.equal((await H.runController(appt.getCalendarSummary, request({ excludeService: 'incorrecto' }))).statusCode, 400);
+});

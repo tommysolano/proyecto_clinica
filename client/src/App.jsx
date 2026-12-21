@@ -74,6 +74,7 @@ const Referrals = pagina(() => import('./pages/Referrals'));
 const Quotations = pagina(() => import('./pages/Quotations'));
 const Marketing = pagina(() => import('./pages/Marketing'));
 const Chats = pagina(() => import('./pages/Chats'));
+const CallCenterAdvances = pagina(() => import('./pages/CallCenterAdvances'));
 const CallLog = pagina(() => import('./pages/CallLog'));
 const OpportunitiesGlobal = pagina(() => import('./pages/OpportunitiesGlobal'));
 const Analytics = pagina(() => import('./pages/Analytics'));
@@ -466,6 +467,10 @@ function AppRoutes() {
                       <Chats />
                     </RoleRoute>
                   }
+                />
+                <Route
+                  path="/crm-abonos"
+                  element={<RoleRoute roles={['admin', 'call_center', 'marketing']}><CallCenterAdvances /></RoleRoute>}
                 />
                 <Route
                   path="/call-log"

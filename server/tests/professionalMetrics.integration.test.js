@@ -791,8 +791,11 @@ test('ranking por profesional: todos los doctores activos, detalle ítem por ít
     assert.equal(state.headers['Content-Type'], 'application/pdf', JSON.stringify(state.payload));
     const texto = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
     assert.match(texto, /Profesional: Doctora/);
-    assert.match(texto, /Medicina Producto 5/);
-    assert.match(texto, /Ecografía Servicio 1/);
+    // Solo productos (dic-2026): sin servicios vendidos, sin tipo, sin recuadro de resumen
+    // y sin sueros aplicados ni servicios realizados.
+    assert.match(texto, /Medicina 5/);
+    assert.match(texto, /Total de unidades 5/);
+    assert.doesNotMatch(texto, /Ecografía|Consulta general|Servicio|Suero|Pacientes atendidos|Ventas \(cobros\)/);
     assert.doesNotMatch(texto, /\$/, 'el PDF no muestra importes');
     const sinDoctor = await H.runController(ctrl.doctorPdf, s.req({}));
     assert.equal(sinDoctor.statusCode, 400);

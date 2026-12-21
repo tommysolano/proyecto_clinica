@@ -189,7 +189,7 @@ exports.correct = async (req, res) => {
       summaryBox.openedAt = window.start;
       const summary = await helpers.resumenSesion(summaryBox, window.end, session);
       Object.assign(box, { expectedCash: summary.expectedCash, byMethod: summary.byMethod,
-        salesCount: summary.salesCount, totalSales: summary.totalSales });
+        salesCount: summary.salesCount, totalSales: summary.totalSales, patientCredits: summary.patientCredits });
       if (box.status === 'CERRADO') {
         box.difference = money(box.countedCash - box.expectedCash);
         const adjustment = await helpers.postDifferenceEntry(box.clinic, box, req.user._id,

@@ -114,11 +114,53 @@ exports.summary = async (req, res) => {
     const documents = report.documentos.map((d) => ({ id: d.id, date: d.date, saleNumber: d.numero,
       invoiceNumber: d.factura, invoiceStatus: d.invoiceStatus, client: d.cliente, total: d.total, status: d.estado }))
       .sort((a, b) => new Date(b.date) - new Date(a.date) || b.id.localeCompare(a.id));
+    const { byCostCenter, byEmissionPoint } = await ventasPorCentroYPunto(req, report.documentos);
     res.json({ general, voided, documentCount: r.documentos, collections,
       byService: [...services.values()].sort((a, b) => b.total - a.total),
-      timeSeries: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)), documents });
+      timeSeries: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)), documents,
+      // La pantalla muestra el gráfico por centro solo con «Toda la empresa».
+      scope: { company: Boolean(req.companyClinicIds?.length) },
+      byCostCenter, byEmissionPoint });
   } catch (e) { res.status(500).json({ message: e.message }); }
 };
+
+/**
+ * VENTAS POR CENTRO DE COSTO Y POR PUNTO DE EMISIÓN (dic-2026), de las ventas no anuladas.
+ * El centro es el de la venta (Sale.costCenter). El punto es la serie `estab-ptoEmi` de su
+ * factura (las importadas de Contífico la traen en el número): así entran también las ventas
+ * anteriores a los puntos de emisión del sistema. Los puntos están registrados todos en la
+ * sucursal de datos (Central), por eso su centro se deduce de las ventas: cada punto lleva
+ * los centros en los que vendió.
+ */
+async function ventasPorCentroYPunto(req, documentos) {
+  const r2 = (n) => Math.round(n * 100) / 100;
+  const centros = new Map();
+  const puntos = new Map();
+  for (const d of documentos.filter((doc) => !doc.anulada)) {
+    const centro = d.costCenterName || '(sin centro de costo)';
+    const c = centros.get(centro) || { name: centro, count: 0, subtotal: 0, total: 0 };
+    c.count += 1; c.subtotal = r2(c.subtotal + d.subtotal); c.total = r2(c.total + d.total);
+    centros.set(centro, c);
+    const serie = /^\d{3}-\d{3}/.test(String(d.factura || '')) ? String(d.factura).slice(0, 7) : '';
+    const key = serie || 'sin-factura';
+    const p = puntos.get(key) || { serie, count: 0, subtotal: 0, total: 0, centros: {} };
+    p.count += 1; p.subtotal = r2(p.subtotal + d.subtotal); p.total = r2(p.total + d.total);
+    p.centros[centro] = r2((p.centros[centro] || 0) + d.total);
+    puntos.set(key, p);
+  }
+  // Nombre de cada punto («Caja 1»…), de los registrados en las sucursales que abarca el reporte.
+  const sedes = req.companyClinicIds?.length ? req.companyClinicIds : [req.clinicId, req.userClinicId].filter(Boolean);
+  const registrados = await require('../models/PuntoEmision').find({ clinic: { $in: sedes } })
+    .select('establecimiento codigo nombre').lean();
+  const nombrePorSerie = new Map(registrados.map((p) => [`${p.establecimiento}-${p.codigo}`, p.nombre || '']));
+  const byEmissionPoint = [...puntos.values()].map((p) => ({
+    serie: p.serie, name: p.serie ? (nombrePorSerie.get(p.serie) || '') : 'Sin factura',
+    count: p.count, subtotal: p.subtotal, total: p.total,
+    costCenters: Object.entries(p.centros).sort((a, b) => b[1] - a[1]).map(([name, total]) => ({ name, total })),
+  })).sort((a, b) => (a.serie ? 0 : 1) - (b.serie ? 0 : 1) || a.serie.localeCompare(b.serie));
+  const byCostCenter = [...centros.values()].sort((a, b) => b.total - a.total);
+  return { byCostCenter, byEmissionPoint };
+}
 
 /* ============================== REPORTE DE UN PRODUCTO (estilo Contífico) ============================== */
 

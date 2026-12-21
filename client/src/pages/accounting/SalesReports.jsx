@@ -40,6 +40,39 @@ function Cabecera({ vista, setVista, rango, setRango }) {
   );
 }
 
+/**
+ * Tabla bajo los gráficos por centro de costo y por punto de emisión: documentos, ventas
+ * sin IVA, total con IVA y su peso. `conCentros` añade en qué centro vendió cada punto.
+ */
+function ResumenTabla({ primera, filas, conCentros = false }) {
+  const total = filas.reduce((s, f) => s + (f.total || 0), 0);
+  if (!filas.length) return <p className="text-xs text-slate-400 text-center py-4">Sin ventas en el período</p>;
+  return (
+    <div className="overflow-x-auto mt-2">
+      <table className="w-full text-xs">
+        <thead className="text-slate-500"><tr>
+          <th className="px-2 py-1.5 text-left">{primera}</th>
+          {conCentros && <th className="px-2 py-1.5 text-left">Centro de costo</th>}
+          <th className="px-2 py-1.5 text-right">Documentos</th><th className="px-2 py-1.5 text-right">Sin IVA</th>
+          <th className="px-2 py-1.5 text-right">Con IVA</th><th className="px-2 py-1.5 text-right">%</th>
+        </tr></thead>
+        <tbody>
+          {filas.map((f) => (
+            <tr key={f.name} className="border-t border-slate-100">
+              <td className="px-2 py-1.5 text-slate-700">{f.name}</td>
+              {conCentros && <td className="px-2 py-1.5 text-slate-500">{(f.costCenters || []).map((c) => c.name).join(', ')}</td>}
+              <td className="px-2 py-1.5 text-right">{f.count}</td>
+              <td className="px-2 py-1.5 text-right font-mono">${fmt(f.subtotal)}</td>
+              <td className="px-2 py-1.5 text-right font-mono font-semibold">${fmt(f.total)}</td>
+              <td className="px-2 py-1.5 text-right text-slate-500">{total ? ((f.total / total) * 100).toFixed(1) : '0.0'}%</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 export default function SalesReports() {
   const [vista, setVista] = useState('resumen');   // resumen (gráficos) | detalle (conciliable)
   const [products, setProducts] = useState([]);
@@ -139,6 +172,11 @@ export default function SalesReports() {
   const v = data?.voided || {};
   const collectionsData = (data?.collections || []).map((c) => ({ name: METHOD_LABELS[c._id] || c._id || 'Otro', value: c.total, count: c.count }));
   const topServices = (data?.byService || []).slice(0, 12).map((s) => ({ name: s.name || s.code || '—', total: s.total, quantity: s.quantity }));
+  const costCenterData = data?.byCostCenter || [];
+  const showCostCenters = Boolean(data?.scope?.company) && costCenterData.length > 0;
+  const emissionPointData = (data?.byEmissionPoint || []).map((p) => ({
+    ...p, label: p.serie || 'Sin factura', name: p.serie ? `${p.serie}${p.name ? ` · ${p.name}` : ''}` : 'Sin factura',
+  }));
 
   const KPI = ({ label, value, sub, color = 'text-slate-800' }) => (
     <div className="bg-white rounded-2xl shadow-md shadow-slate-200/60 p-4">
@@ -233,6 +271,41 @@ export default function SalesReports() {
             </div>
           </div>
         </details>
+      </div>
+
+      {/* Dic-2026: lo vendido por centro de costo (solo con «Toda la empresa») y por punto de
+          emisión (con un centro elegido, solo los puntos que vendieron en ese centro). */}
+      <div className={`grid grid-cols-1 ${showCostCenters ? 'lg:grid-cols-2' : ''} gap-4`}>
+        {showCostCenters && (
+          <div className="bg-white rounded-2xl shadow-md shadow-slate-200/60 p-4">
+            <h3 className="text-sm font-semibold text-slate-700 mb-2">Ventas por centro de costo (sucursal)</h3>
+            <ResponsiveContainer width="100%" height={260}>
+              <PieChart>
+                <Pie data={costCenterData} dataKey="total" nameKey="name" cx="50%" cy="50%" outerRadius={90} label={(e) => `$${fmt(e.value)}`}>
+                  {costCenterData.map((_, i) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
+                </Pie>
+                <Tooltip formatter={(val) => `$${fmt(val)}`} />
+                <Legend />
+              </PieChart>
+            </ResponsiveContainer>
+            <ResumenTabla primera="Centro de costo" filas={costCenterData} />
+          </div>
+        )}
+        <div className="bg-white rounded-2xl shadow-md shadow-slate-200/60 p-4">
+          <h3 className="text-sm font-semibold text-slate-700 mb-2">Ventas por punto de emisión</h3>
+          <ResponsiveContainer width="100%" height={260}>
+            <BarChart data={emissionPointData}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
+              <XAxis dataKey="label" tick={{ fontSize: 11 }} />
+              <YAxis tick={{ fontSize: 11 }} />
+              <Tooltip formatter={(val) => `$${fmt(val)}`} />
+              <Bar dataKey="total" name="Total con IVA" radius={[4, 4, 0, 0]}>
+                {emissionPointData.map((_, i) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
+              </Bar>
+            </BarChart>
+          </ResponsiveContainer>
+          <ResumenTabla primera="Punto de emisión" filas={emissionPointData} conCentros />
+        </div>
       </div>
 
       {/* KPIs */}

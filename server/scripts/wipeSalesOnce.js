@@ -57,7 +57,6 @@ const Payment = require('../models/Payment');
 const JournalEntry = require('../models/JournalEntry');
 const BankTransaction = require('../models/BankTransaction');
 const InventoryMovement = require('../models/InventoryMovement');
-const Product = require('../models/Product');
 const Treatment = require('../models/Treatment');
 const CreditCardBatch = require('../models/CreditCardBatch');
 const CardSettlement = require('../models/CardSettlement');
@@ -258,12 +257,9 @@ async function restoreInventory(activeSaleIds, log) {
         delta += Number(m.quantity || 0);
       }
       if (delta > 0) {
-        await withSession(Product.updateOne({ _id: productId }, { $inc: { stock: delta } }), session);
-      }
-      const prod = await withSession(Product.findById(productId).select('clinic'), session);
-      if (prod) {
-        const cur = await kardex.currentStock({ clinicId: prod.clinic, product: productId }, session);
-        await withSession(Product.updateOne({ _id: productId }, { $set: { averageCost: cur.averageCost } }), session);
+        // reverseIssue ya sincroniza desde las capas: sumar delta otra vez duplica
+        // la devolución. Conserva también el desglose por sede y el costo global.
+        await require('../utils/inventoryStock').syncProductStock(productId, session);
       }
       // Se borran DENTRO de la misma transacción: si algo falla, ni se devolvió el stock
       // ni desapareció el movimiento (un reintento vuelve a empezar sin duplicar).

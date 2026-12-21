@@ -15,7 +15,6 @@ const COLUMNAS = [
   ['attendedBuyers', 'De ellos, compraron'],
   ['quantity', 'Unidades vendidas'],
   ['total', 'Importe vendido'],
-  ['invoices', 'Ventas'],
   ['serumApplications', 'Sueros aplicados'],
   ['performedServices', 'Servicios realizados'],
 ];

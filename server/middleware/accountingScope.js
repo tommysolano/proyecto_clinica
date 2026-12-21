@@ -1,4 +1,4 @@
-const { accountingScope } = require('../services/accountingScope');
+const { accountingScope, requestedScope } = require('../services/accountingScope');
 const Clinic = require('../models/Clinic');
 
 /**
@@ -9,7 +9,9 @@ const Clinic = require('../models/Clinic');
  * declaraciones) se ve igual, el de la empresa, desde cualquiera de ellas.
  *
  * `X-Accounting-Scope: company` (o `?scope=company`) quita el filtro de centro: la
- * empresa completa. Una sucursal sin centro ligado conserva su alcance normal.
+ * empresa completa. `clinic:<id>` lee el centro de otra sucursal ligada de la empresa
+ * (solo GET/HEAD; ver services/accountingScope.requestedScope). Una sucursal sin centro
+ * ligado conserva su alcance normal. `req.activeClinicId` guarda la sucursal activa.
  *
  * `reads` limita el cambio a GET/HEAD: en las rutas donde una sucursal también ESCRIBE
  * sus propios documentos (ventas, facturas), la escritura sigue en su sucursal.
@@ -21,10 +23,15 @@ module.exports = function accountingScopeMiddleware({ reads = false, skip = [] }
       if (!req.clinicId || req.accountingScope) return next();
       if (reads && !['GET', 'HEAD'].includes(req.method)) return next();
       if (skip.some((path) => req.path === path || req.path.startsWith(`${path}/`))) return next();
-      const company = String(req.get('x-accounting-scope') || req.query.scope || '').toLowerCase() === 'company';
-      const scope = await accountingScope(req.clinicId, { company });
+      // Otra sucursal solo para leer: lo que se escribe sigue en la sucursal activa.
+      const requested = await requestedScope(req, { allowOtherBranch: ['GET', 'HEAD'].includes(req.method) });
+      const own = await accountingScope(req.clinicId);
+      if (!own.linked) return next();
+      const scope = await accountingScope(requested.clinicId, { company: requested.company });
       if (!scope.linked) return next();
-      req.userClinicId = req.clinicId;
+      req.activeClinicId = req.clinicId;
+      // Sucursal cuyo centro se lee: sus documentos nuevos (guardados en ella) entran también.
+      req.userClinicId = requested.clinicId;
       req.clinicId = String(scope.dataClinic);
       req.costCenterScope = scope.costCenter
         ? (scope.costCenterIds.length > 1 ? { $in: scope.costCenterIds } : scope.costCenter._id) : null;

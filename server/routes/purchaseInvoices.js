@@ -7,6 +7,7 @@ router.use(auth, requireClinic);
 router.use(require('../middleware/accountingScope')({ skip: ['/wipe'] }));
 router.get('/', requireRole('admin', 'contabilidad'), c.list);
 router.get('/recurring-accounts', requireRole('admin', 'contabilidad'), c.recurringAccounts);
+router.get('/last-prices', requireRole('admin', 'contabilidad'), c.lastPrices);
 router.get('/:id', requireRole('admin', 'contabilidad'), c.get);
 // Abonos (pagos totales/parciales) aplicados a la factura, con su saldo.
 router.get('/:id/payments', requireRole('admin', 'contabilidad'), c.payments);

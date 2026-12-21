@@ -317,7 +317,21 @@ exports.loadForSigning = async (clinicId) => {
    * «FIRMA INVALIDA … RucComprobante / RucCertificado» y el número de factura ya se gastó.
    * Se corta aquí, antes de reservar ningún número, con el motivo claro.
    */
-  const rucs = rucsDelCertificado(loadP12(p12Buffer, password, { ruc: config.ruc }).certificate);
+  const p12 = loadP12(p12Buffer, password, { ruc: config.ruc });
+  /**
+   * CERTIFICADO VIGENTE (dic-2026). Al subirlo se revisaba la fecha, pero no al firmar.
+   * Cuando venció el 19-12, cada factura gastó un número y volvió NO_AUTORIZADO
+   * («FIRMA INVALIDA … fuera del periodo de validez del certificado»). Ahora se corta aquí,
+   * antes de reservar ningún número.
+   */
+  if (p12.validTo && new Date(p12.validTo) < new Date()) {
+    const vencio = new Date(p12.validTo).toLocaleDateString('es-EC', { timeZone: 'America/Guayaquil' });
+    throw Object.assign(new Error(
+      `El certificado de firma electrónica venció el ${vencio}. El SRI rechazaría la factura («FIRMA INVALIDA»). `
+      + 'Suba el certificado renovado en Configuración SRI; no se usó ningún número de factura.'
+    ), { status: 400, code: 'CERTIFICADO_VENCIDO' });
+  }
+  const rucs = rucsDelCertificado(p12.certificate);
   if (rucs.length && config.ruc && !rucs.includes(String(config.ruc).trim())) {
     throw Object.assign(new Error(
       `El certificado de firma electrónica cargado es del RUC ${rucs.join(', ')}, pero se factura con el RUC ${config.ruc}. `

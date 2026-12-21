@@ -18,7 +18,8 @@ import { newIdempotencyKey, withIdempotencyKey, intentKey } from '../../utils/id
 import { vatRateOptions } from '../../constants/vatRates';
 import DateInput from '../../components/DateInput';
 import { todayEc } from '../../utils/date';
-import { setCompanyScope } from '../../utils/accountingScope';
+import { setAccountingScope } from '../../utils/accountingScope';
+import { applyPurchasePrices, withPurchasePrice, withPurchaseInventoryDefaults } from '../../utils/purchaseInvoiceDefaults';
 
 const BUSQUEDA_HANDOFF = 'compras:busqueda-tras-cambiar-alcance';
 
@@ -278,10 +279,40 @@ export default function PurchaseInvoices() {
   // Aplica una cuenta recurrente a las líneas de GASTO que aún no tienen cuenta.
   const applyRecurring = (accId) => setForm((f) => ({ ...f, items: f.items.map((it) => (it.lineType === 'GASTO' && !(it.accountSplits || []).length ? { ...it, account: accId } : it)) }));
 
+  // La identidad de las líneas evita aplicar respuestas viejas a otro producto.
+  // Los precios cargados de una factura y los editados a mano quedan protegidos.
+  const priceLinesKey = JSON.stringify(form.items
+    .filter((it) => it.lineType === 'INVENTARIO' && it.product && !it._priceProtected)
+    .map((it) => [it._uid, it.product]));
+  useEffect(() => {
+    if (!show || !form.supplier || priceLinesKey === '[]') return;
+    let active = true;
+    const supplier = form.supplier;
+    const lines = JSON.parse(priceLinesKey);
+    const ids = [...new Set(lines.map(([, product]) => product))];
+    const requests = [];
+    for (let i = 0; i < ids.length; i += 100) {
+      requests.push(api.get('/purchase-invoices/last-prices', { params: { supplier, products: ids.slice(i, i + 100).join(',') } }));
+    }
+    Promise.all(requests).then((responses) => {
+      if (!active) return;
+      const prices = responses.flatMap((r) => r.data || []);
+      setForm((f) => f.supplier !== supplier ? f : { ...f, items: applyPurchasePrices(f.items, prices, lines) });
+    }).catch(() => {
+      if (active) toast.error('No se pudo consultar el último precio del proveedor. Revisa el precio de compra.');
+    });
+    return () => { active = false; };
+  }, [show, form.supplier, priceLinesKey]);
+
   const onSelectSupplier = (v) => {
     const sup = suppliers.find((s) => String(s._id) === String(v));
     const creditDays = sup?.creditDays || 0;
-    setForm((f) => ({ ...f, supplier: v, creditDays: creditDays || f.creditDays, fechaVencimiento: (creditDays || f.creditDays) ? addDays(f.fechaEmision, creditDays || f.creditDays) : f.fechaVencimiento }));
+    setForm((f) => ({
+      ...f, supplier: v, creditDays: creditDays || f.creditDays,
+      fechaVencimiento: (creditDays || f.creditDays) ? addDays(f.fechaEmision, creditDays || f.creditDays) : f.fechaVencimiento,
+      items: f.supplier === v ? f.items : f.items.map((it) => it.lineType === 'INVENTARIO' && !it._priceProtected
+        ? withPurchasePrice(it, it._fallbackPrice ?? 0) : it),
+    }));
   };
 
   const setInvoiceCostCenter = (cc) => setForm((f) => ({
@@ -297,6 +328,7 @@ export default function PurchaseInvoices() {
     items: f.items.map((it) => {
       if (it._uid !== u) return it;
       const next = { ...it, ...patch };
+      if ('unitPrice' in patch) next._priceProtected = true;
       // Descuento puesto en %: sigue a la cantidad y al precio.
       if (next._descPct != null && ('quantity' in patch || 'unitPrice' in patch)) next.discount = descuentoPorPct(next, next._descPct);
       return next;
@@ -320,6 +352,15 @@ export default function PurchaseInvoices() {
         const centroActual = it.costCenter || '';
         return { ...it, warehouse: warehouseId || '', costCenter: centroActual || propuesto || '' };
       }),
+    }));
+  };
+
+  const applyInventoryDefault = (field, value) => {
+    if (value === '' || value == null) return;
+    setForm((f) => ({
+      ...f,
+      _inventoryDefaults: { ...f._inventoryDefaults, [field]: value },
+      items: f.items.map((it) => withPurchaseInventoryDefaults(it, { [field]: value }, warehouses)),
     }));
   };
 
@@ -352,7 +393,7 @@ export default function PurchaseInvoices() {
     const it = makeItem(lineType);
     if (lineType === 'GASTO' && recurring.defaultAccount) it.account = recurring.defaultAccount._id;
     if (f.costCenter) it.costCenter = f.costCenter;
-    return { ...f, items: [...f.items, it] };
+    return { ...f, items: [...f.items, withPurchaseInventoryDefaults(it, f._inventoryDefaults, warehouses)] };
   });
   // Agrega una retención (regla del catálogo) a una línea. Evita duplicar type+code y no
   // permite retención de IVA en una línea sin IVA (la base sería 0). El backend recalcula.
@@ -387,15 +428,19 @@ export default function PurchaseInvoices() {
     const prod = products.find((p) => String(p._id) === String(productId));
     setForm((f) => ({
       ...f,
-      items: f.items.map((it) => (it._uid === u ? {
-        ...it, product: productId || '',
-        inventoryCategory: prod?.inventoryCategory?._id || prod?.inventoryCategory || '',
-        description: it.description || prod?.name || '',
-        // Sugerencia de costo: el promedio del kardex (lo que de verdad costó la última vez).
-        // `purchasePrice` queda como respaldo para los productos antiguos que aún lo tienen.
-        unitPrice: it.unitPrice || prod?.averageCost || prod?.purchasePrice || 0,
-        warehouse: productId ? it.warehouse : '',
-      } : it)),
+      items: f.items.map((it) => {
+        if (it._uid !== u || it.product === productId) return it;
+        const keepPrice = !!productId && !it.product && it._priceProtected;
+        const fallback = prod?.averageCost || prod?.purchasePrice || 0;
+        return withPurchasePrice({
+          ...it, product: productId || '',
+          inventoryCategory: prod?.inventoryCategory?._id || prod?.inventoryCategory || '',
+          description: prod?.name || '',
+          _priceProtected: !!keepPrice,
+          _fallbackPrice: fallback,
+          warehouse: productId ? it.warehouse : '',
+        }, keepPrice ? it.unitPrice : fallback);
+      }),
     }));
   };
 
@@ -769,6 +814,7 @@ export default function PurchaseInvoices() {
           ...makeItem(it.lineType || (it.product ? 'INVENTARIO' : (it.fixedAsset ? 'ACTIVO_FIJO' : 'GASTO'))),
           ...it,
           _uid: uid(),
+          _priceProtected: true,
           lineType: it.lineType || (it.product ? 'INVENTARIO' : (it.fixedAsset?.category || it.fixedAsset?.name ? 'ACTIVO_FIJO' : 'GASTO')),
           account: it.account?._id || it.account || '',
           product: it.product?._id || it.product || '',
@@ -989,6 +1035,7 @@ export default function PurchaseInvoices() {
         ...prev,
         items: prev.items.map((it) => (it._uid === u ? {
           ...it, product: saved._id,
+          _fallbackPrice: it.unitPrice || saved.averageCost || saved.purchasePrice || 0,
           inventoryCategory: saved.inventoryCategory?._id || saved.inventoryCategory || '',
           description: it.description || saved.name,
         } : it)),
@@ -1184,7 +1231,7 @@ export default function PurchaseInvoices() {
             <button
               onClick={() => {
                 try { sessionStorage.setItem(BUSQUEDA_HANDOFF, JSON.stringify({ search, numero: numeroFilter })); } catch { /* sin almacenamiento */ }
-                setCompanyScope(true);
+                setAccountingScope('company');
               }}
               className="px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-semibold">
               Ver en «Toda la empresa»
@@ -1353,6 +1400,23 @@ export default function PurchaseInvoices() {
           {/* ── Productos / Inventario (solo si aplica) ── */}
           {visibleSections.INVENTARIO && (
           <SectionCard title="Productos / Inventario" icon={HiOutlineCube} onAdd={() => addItem('INVENTARIO')} addLabel="Agregar producto" count={invItems.length}>
+            <div className="mb-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
+              <div className="grid gap-3 md:grid-cols-2">
+                <Field label="Bodega para todos los productos">
+                  <div className="flex items-center gap-2">
+                    <div className="min-w-0 flex-1"><SearchableSelect options={warehouses.filter((w) => w.active !== false)} value={form._bulkWarehouse || ''} onChange={(v) => setForm((f) => ({ ...f, _bulkWarehouse: v }))} getLabel={(w) => w.name} placeholder="Selecciona bodega" size="sm" /></div>
+                    <button type="button" disabled={!form._bulkWarehouse} onClick={() => applyInventoryDefault('warehouse', form._bulkWarehouse)} className="shrink-0 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-medium text-white disabled:opacity-40">Aplicar a todos</button>
+                  </div>
+                </Field>
+                <Field label="IVA para todos los productos">
+                  <div className="flex items-center gap-2">
+                    <div className="min-w-0 flex-1"><IvaSelect value={form._bulkIva ?? 15} onChange={(v) => setForm((f) => ({ ...f, _bulkIva: v }))} /></div>
+                    <button type="button" onClick={() => applyInventoryDefault('ivaRate', form._bulkIva ?? 15)} className="shrink-0 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-medium text-white">Aplicar a todos</button>
+                  </div>
+                </Field>
+              </div>
+              <p className="mt-2 text-xs text-slate-500">Se aplican a los productos actuales y a los que agregues en esta factura. Puedes cambiar cada fila después. El precio se sugiere según la última factura del proveedor y puedes editarlo.</p>
+            </div>
             {invItems.length === 0 ? (
               <EmptyHint>Sin productos aún. Usa “Agregar producto” para insumos que entran a stock.</EmptyHint>
             ) : (

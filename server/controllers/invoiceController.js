@@ -18,7 +18,7 @@ const {
   runInvoiceRetryQueue,
 } = require('../utils/invoiceRetry');
 const { isPastDocumentDate } = require('../utils/fiscalDocumentDate');
-const { serieDelEmisor, reservarSecuencial, puntoDelUsuario, ambienteDelPunto, configDeEmpresa, assertCajaAbiertaParaFacturar } = require('../services/puntoEmision');
+const { serieDelEmisor, serieDeFactura, reservarSecuencial, puntoDelUsuario, ambienteDelPunto, configDeEmpresa, assertCajaAbiertaParaFacturar } = require('../services/puntoEmision');
 const { scopedDocuments, documentoDeLaEmpresa } = require('../services/scopedDocuments');
 const { invoiceListFilter } = require('../utils/invoiceListFilter');
 
@@ -227,48 +227,23 @@ exports._tipoIdentificacion = tipoIdentificacion;
 exports._fmtFechaEmision = fmtFechaEmision;
 
 /**
- * Emite una factura electrónica a partir de una venta.
- * Roles permitidos: admin, cajero, contabilidad
+ * NÚCLEO DE LA EMISIÓN de una factura a partir de una venta (dic-2026: se separó para
+ * volver a facturar en masa). Firma, guarda, envía al SRI y devuelve la factura con el
+ * estado alcanzado. Si falla después de crear la factura, la deja en ERROR y el error lleva
+ * `error.invoice`.
+ *
+ * - `serieDe(config)`: la serie (caja) con la que se emite.
+ * - `fechaEmision`: por defecto, la de la venta o HOY si la venta es de un día anterior.
+ * - `reemplazaA`: la factura NO_AUTORIZADO que esta reemplaza (refacturación).
  */
-exports.emitFromSale = async (req, res) => {
+async function emitirFacturaDeVenta({ sale, clinicId, userId, serieDe, fechaEmision: fechaPedida = null, reemplazaA = null }) {
   let invoice;
   try {
-    const { saleId } = req.params;
-    const sale = await Sale.findOne({ _id: saleId, clinic: req.clinicId }).populate(
-      'patient',
-      'firstName lastName cedula address phone email'
-    );
-    if (!sale) return res.status(404).json({ message: 'Venta no encontrada' });
-    if (sale.invoice) {
-      /**
-       * Una factura NO AUTORIZADA por el SRI no tiene validez y su número ya no se puede
-       * reenviar (el SRI registró la clave). La venta se vuelve a facturar con un número
-       * nuevo; la rechazada queda en el listado como constancia (oct-2026).
-       */
-      const anterior = await Invoice.findById(sale.invoice).select('estado');
-      if (!anterior || anterior.estado !== 'NO_AUTORIZADO') {
-        return res
-          .status(400)
-          .json({ message: 'La venta ya tiene una factura asociada' });
-      }
-      sale.invoice = null;
-    }
-    if (sale.status === 'anulada') {
-      return res.status(400).json({ message: 'No se puede facturar una venta anulada' });
-    }
-    // Con punto de emisión no se factura con la caja cerrada (409 CAJA_CERRADA).
-    try {
-      await assertCajaAbiertaParaFacturar(req.clinicId, req.user._id);
-    } catch (e) {
-      return res.status(e.status || 409).json({ message: e.message, code: e.code });
-    }
+    const { config, p12Buffer, password } = await loadForSigning(clinicId);
+    const clinic = await Clinic.findById(clinicId);
 
-    const { config, p12Buffer, password } = await loadForSigning(req.clinicId);
-    const clinic = await Clinic.findById(req.clinicId);
-
-    // Serie del que EMITE: su punto de emisión (caja) o, si la sucursal no usa puntos, la de
-    // la configuración. Sin punto asignado se corta aquí, antes de gastar un número.
-    const serie = await serieDelEmisor(req.clinicId, req.user._id, config);
+    // Serie de la caja que emite. Sin punto se corta aquí, antes de gastar un número.
+    const serie = await serieDe(config);
     // Reservar secuencial atómicamente
     const secuencial = await reservarSecuencial(serie, 'factura', config);
 
@@ -279,7 +254,7 @@ exports.emitFromSale = async (req, res) => {
     // una factura electrónica no se emite con fecha pasada (y el SRI la rechazaría).
     // OJO: esto solo aplica al MOMENTO DE CREAR la factura. Un reintento por caída del SRI
     // reusa la fecha ya guardada (utils/invoiceRetry): jamás se regenera.
-    const fechaEmision = isPastDocumentDate(sale.createdAt) ? new Date() : (sale.createdAt || new Date());
+    const fechaEmision = fechaPedida || (isPastDocumentDate(sale.createdAt) ? new Date() : (sale.createdAt || new Date()));
     const claveAcceso = generarClaveAcceso({
       fechaEmision,
       tipoComprobante: 'factura',
@@ -297,8 +272,12 @@ exports.emitFromSale = async (req, res) => {
 
     // Construir Invoice en BD primero, en cola
     invoice = await Invoice.create({
-      clinic: req.clinicId,
+      clinic: clinicId,
       sale: sale._id,
+      // El centro de costo de la venta (dic-2026). Sin él, las facturas de Central no
+      // salían en Facturación con «CC CENTRAL» elegido (middleware/accountingScope).
+      costCenter: sale.costCenter || null,
+      reemplazaA,
       claveAcceso,
       secuencial,
       estab: serie.estab,
@@ -308,6 +287,10 @@ exports.emitFromSale = async (req, res) => {
       ambiente: serie.ambiente,
       fechaEmision: fmtFechaEmision(fechaEmision),
       estado: 'EN_COLA',
+      // El reintento automático no la toma mientras esta petición la envía (dic-2026: los
+      // dos guardaban a la vez y el cajero veía «No matching document found … version 0»).
+      // processInvoice fija el próximo reintento real.
+      proximoReintento: new Date(Date.now() + 5 * 60 * 1000),
       tipoIdentificacionComprador: tipoIdentificacion(compradorIdent),
       identificacionComprador: compradorIdent,
       razonSocialComprador: compradorNombre,
@@ -331,7 +314,7 @@ exports.emitFromSale = async (req, res) => {
       // Saldo/pagado según la venta (cubre crédito total y la parte a crédito de un pago dividido).
       balance: Number(sale.balance || 0),
       paid: !!sale.paid,
-      createdBy: req.user._id,
+      createdBy: userId,
     });
 
     sale.invoice = invoice._id;
@@ -345,28 +328,14 @@ exports.emitFromSale = async (req, res) => {
 
     // Enviar al SRI y consultar autorización. Si el SRI está caído, processInvoice
     // deja la factura EN_COLA (no la pierde) para que el job la reintente solo.
-    await processInvoice(invoice, { authAttempts: 3, authDelayMs: 1500 });
-
-    // Responder según el estado alcanzado.
-    if (invoice.estado === 'AUTORIZADO') {
-      return res.status(201).json(invoice);
+    try {
+      await processInvoice(invoice, { authAttempts: 3, authDelayMs: 1500 });
+    } catch (e) {
+      if (e.name !== 'VersionError') throw e;
+      // Otro proceso guardó esta misma factura a la vez: vale lo que quedó guardado.
+      invoice = await Invoice.findById(invoice._id);
     }
-    if (['RECIBIDA', 'EN_PROCESO', 'EN_COLA'].includes(invoice.estado)) {
-      const message =
-        invoice.estado === 'EN_COLA'
-          ? 'El SRI no está disponible en este momento. La factura quedó emitida localmente y en cola; el sistema la enviará automáticamente cuando el SRI responda.'
-          : 'Factura enviada al SRI; pendiente de autorización. El sistema consultará la autorización automáticamente.';
-      return res.status(202).json({ message, invoice });
-    }
-    if (['DEVUELTA', 'NO_AUTORIZADO'].includes(invoice.estado)) {
-      return res.status(400).json({
-        message: invoice.errorUltimo || 'El SRI rechazó el comprobante',
-        invoice,
-      });
-    }
-    return res
-      .status(500)
-      .json({ message: invoice.errorUltimo || 'Error al emitir la factura', invoice });
+    return invoice;
   } catch (error) {
     if (invoice) {
       invoice.estado = 'ERROR';
@@ -376,15 +345,169 @@ exports.emitFromSale = async (req, res) => {
       ];
       try {
         await invoice.save();
-      } catch (_) {}
+      } catch (_) { /* se informa el error original */ }
+      error.invoice = invoice;
     }
-    // Errores de negocio (p. ej. sin punto de emisión asignado): el motivo tal cual.
-    if (error.status && error.status < 500) {
-      return res.status(error.status).json({ message: error.message, code: error.code });
+    throw error;
+  }
+}
+
+/** Código HTTP y cuerpo según el estado que alcanzó la factura. */
+function respuestaDeEmision(invoice) {
+  if (invoice.estado === 'AUTORIZADO') return { status: 201, body: invoice };
+  if (['RECIBIDA', 'EN_PROCESO', 'EN_COLA'].includes(invoice.estado)) {
+    const message =
+      invoice.estado === 'EN_COLA'
+        ? 'El SRI no está disponible en este momento. La factura quedó emitida localmente y en cola; el sistema la enviará automáticamente cuando el SRI responda.'
+        : 'Factura enviada al SRI; pendiente de autorización. El sistema consultará la autorización automáticamente.';
+    return { status: 202, body: { message, invoice } };
+  }
+  if (['DEVUELTA', 'NO_AUTORIZADO'].includes(invoice.estado)) {
+    return { status: 400, body: { message: invoice.errorUltimo || 'El SRI rechazó el comprobante', invoice } };
+  }
+  return { status: 500, body: { message: invoice.errorUltimo || 'Error al emitir la factura', invoice } };
+}
+
+function responderErrorDeEmision(res, error) {
+  // Errores de negocio (p. ej. sin punto de emisión asignado, certificado vencido): el motivo tal cual.
+  if (error.status && error.status < 500) {
+    return res.status(error.status).json({ message: error.message, code: error.code });
+  }
+  return res.status(500).json({ message: 'Error al emitir factura', error: error.message });
+}
+
+/**
+ * Emite una factura electrónica a partir de una venta.
+ * Roles permitidos: admin, cajero
+ */
+exports.emitFromSale = async (req, res) => {
+  try {
+    const { saleId } = req.params;
+    const sale = await Sale.findOne({ _id: saleId, clinic: req.clinicId }).populate(
+      'patient',
+      'firstName lastName cedula address phone email'
+    );
+    if (!sale) return res.status(404).json({ message: 'Venta no encontrada' });
+    let reemplazaA = null;
+    if (sale.invoice) {
+      /**
+       * Una factura NO AUTORIZADA por el SRI no tiene validez y su número ya no se puede
+       * reenviar (el SRI registró la clave). La venta se vuelve a facturar con un número
+       * nuevo; la rechazada queda en el listado como constancia (oct-2026).
+       */
+      const anterior = await Invoice.findById(sale.invoice).select('estado');
+      if (!anterior || anterior.estado !== 'NO_AUTORIZADO') {
+        return res
+          .status(400)
+          .json({ message: 'La venta ya tiene una factura asociada' });
+      }
+      reemplazaA = anterior._id;
+      sale.invoice = null;
     }
-    res
-      .status(500)
-      .json({ message: 'Error al emitir factura', error: error.message });
+    if (sale.status === 'anulada') {
+      return res.status(400).json({ message: 'No se puede facturar una venta anulada' });
+    }
+    // Con punto de emisión no se factura con la caja cerrada (409 CAJA_CERRADA).
+    try {
+      await assertCajaAbiertaParaFacturar(req.clinicId, req.user._id);
+    } catch (e) {
+      return res.status(e.status || 409).json({ message: e.message, code: e.code });
+    }
+
+    const invoice = await emitirFacturaDeVenta({
+      sale, clinicId: req.clinicId, userId: req.user._id, reemplazaA,
+      // Serie del que EMITE: su punto de emisión (caja) o, si la sucursal no usa puntos, la
+      // de la configuración.
+      serieDe: (config) => serieDelEmisor(req.clinicId, req.user._id, config),
+    });
+    if (reemplazaA) await Invoice.updateOne({ _id: reemplazaA, reemplazadaPor: null }, { $set: { reemplazadaPor: invoice._id } });
+    const { status, body } = respuestaDeEmision(invoice);
+    return res.status(status).json(body);
+  } catch (error) {
+    if (error.invoice && error.invoice.reemplazaA) {
+      await Invoice.updateOne({ _id: error.invoice.reemplazaA, reemplazadaPor: null }, { $set: { reemplazadaPor: error.invoice._id } }).catch(() => {});
+    }
+    return responderErrorDeEmision(res, error);
+  }
+};
+
+/**
+ * VOLVER A FACTURAR una factura NO AUTORIZADA (dic-2026). Pedido del usuario: tras el
+ * certificado vencido quedaron decenas de facturas rechazadas, y el SRI solo acepta la
+ * facturación inmediata. Cambiarles la fecha no sirve (la fecha va en la clave de acceso y
+ * en la firma, y esa clave ya quedó registrada como no autorizada): la venta se factura de
+ * nuevo con fecha de HOY y el siguiente número de la MISMA caja, firmada con el certificado
+ * vigente. La rechazada queda como constancia, enlazada a su reemplazo.
+ *
+ * Solo administración y contabilidad. No exige caja abierta: no mueve dinero (el cobro ya
+ * está en la venta). La pantalla llama a esta ruta una factura a la vez (Facturación →
+ * «Volver a facturar con fecha de hoy»).
+ */
+exports.reissue = async (req, res) => {
+  let reclamada = null;
+  try {
+    const anterior = await documentoDeLaEmpresa(Invoice, req, req.params.id);
+    if (!anterior) return res.status(404).json({ message: 'Factura no encontrada' });
+    if (anterior.estado !== 'NO_AUTORIZADO') {
+      return res.status(400).json({ message: 'Solo se vuelven a facturar las facturas no autorizadas por el SRI.', code: 'NO_ES_NO_AUTORIZADA' });
+    }
+    if (anterior.reemplazadaPor) {
+      const nueva = await Invoice.findById(anterior.reemplazadaPor).select('estab ptoEmi secuencial estado').lean();
+      return res.status(409).json({
+        message: `Esta factura ya se volvió a facturar${nueva ? ` como ${nueva.estab}-${nueva.ptoEmi}-${nueva.secuencial} (${nueva.estado})` : ''}.`,
+        code: 'YA_REFACTURADA',
+      });
+    }
+    const sale = await Sale.findOne({ _id: anterior.sale, clinic: anterior.clinic }).populate(
+      'patient',
+      'firstName lastName cedula address phone email'
+    );
+    if (!sale) return res.status(400).json({ message: 'La venta de esta factura ya no existe.', code: 'SIN_VENTA' });
+    if (sale.status === 'anulada') return res.status(400).json({ message: 'La venta está anulada: no se vuelve a facturar.', code: 'VENTA_ANULADA' });
+    if (sale.invoice && String(sale.invoice) !== String(anterior._id)) {
+      const actual = await Invoice.findById(sale.invoice).select('estab ptoEmi secuencial estado').lean();
+      if (actual && actual.estado !== 'NO_AUTORIZADO') {
+        return res.status(409).json({
+          message: `La venta ya tiene la factura ${actual.estab}-${actual.ptoEmi}-${actual.secuencial} (${actual.estado}).`,
+          code: 'VENTA_YA_FACTURADA',
+        });
+      }
+    }
+
+    // Reclamo atómico: dos clics o dos personas a la vez no sacan dos facturas.
+    const ahora = new Date();
+    reclamada = await Invoice.findOneAndUpdate(
+      { _id: anterior._id, estado: 'NO_AUTORIZADO', reemplazadaPor: null,
+        $or: [{ refacturandoHasta: null }, { refacturandoHasta: { $lt: ahora } }] },
+      { $set: { refacturandoHasta: new Date(ahora.getTime() + 2 * 60 * 1000) } },
+      { new: true }
+    );
+    if (!reclamada) return res.status(409).json({ message: 'Esta factura ya se está volviendo a facturar.', code: 'EN_CURSO' });
+
+    sale.invoice = null;
+    let invoice;
+    try {
+      invoice = await emitirFacturaDeVenta({
+        sale, clinicId: anterior.clinic, userId: req.user._id, reemplazaA: anterior._id,
+        fechaEmision: new Date(),
+        serieDe: (config) => serieDeFactura(anterior.clinic, config, anterior),
+      });
+    } catch (error) {
+      // Si llegó a crear la factura nueva (quedó en ERROR), ya es el reemplazo: se reintenta
+      // con «Reintentar pendientes», no se vuelve a facturar.
+      await Invoice.updateOne({ _id: anterior._id }, {
+        $set: { refacturandoHasta: null, ...(error.invoice ? { reemplazadaPor: error.invoice._id } : {}) },
+      });
+      reclamada = null;
+      throw error;
+    }
+    await Invoice.updateOne({ _id: anterior._id }, { $set: { reemplazadaPor: invoice._id, refacturandoHasta: null } });
+    reclamada = null;
+    const { status, body } = respuestaDeEmision(invoice);
+    return res.status(status).json(body);
+  } catch (error) {
+    if (reclamada) await Invoice.updateOne({ _id: reclamada._id }, { $set: { refacturandoHasta: null } }).catch(() => {});
+    return responderErrorDeEmision(res, error);
   }
 };
 
@@ -415,6 +538,8 @@ exports.list = async (req, res) => {
         },
       })
       .populate('puntoEmision', 'establecimiento codigo nombre')
+      // Refacturación (dic-2026): la rechazada muestra su reemplazo y la nueva a cuál reemplaza.
+      .populate('reemplazadaPor reemplazaA', 'estab ptoEmi secuencial estado')
       .sort({ createdAt: -1, _id: -1 })
       .skip((page - 1) * limit)
       .limit(limit);
@@ -439,6 +564,31 @@ exports.list = async (req, res) => {
     });
   } catch (error) {
     res.status(500).json({ message: 'Error al obtener facturas' });
+  }
+};
+
+/**
+ * Facturas NO AUTORIZADAS que aún no se volvieron a facturar, con los filtros de la lista
+ * (dic-2026). La pantalla las selecciona todas y llama a `reissue` una por una.
+ */
+exports.reissuable = async (req, res) => {
+  try {
+    const query = { ...scopedDocuments(req), ...(await invoiceListFilter(req.query)), estado: 'NO_AUTORIZADO', reemplazadaPor: null };
+    const candidatas = await Invoice.find(query)
+      .select('sale estab ptoEmi secuencial razonSocialComprador importeTotal fechaEmision')
+      .sort({ createdAt: 1, _id: 1 }).limit(1000).lean();
+    // Fuera las de ventas anuladas (p. ej. pruebas de octubre) o que ya tienen otra factura:
+    // `reissue` las rechazaría.
+    const ventas = await Sale.find({ _id: { $in: candidatas.map((i) => i.sale).filter(Boolean) } }).select('status invoice').lean();
+    const ventaPorId = new Map(ventas.map((v) => [String(v._id), v]));
+    const items = candidatas.filter((i) => {
+      const v = ventaPorId.get(String(i.sale));
+      return v && v.status !== 'anulada' && (!v.invoice || String(v.invoice) === String(i._id));
+    });
+    res.json({ items: items.map((i) => ({ _id: i._id, numero: `${i.estab}-${i.ptoEmi}-${i.secuencial}`,
+      cliente: i.razonSocialComprador, total: i.importeTotal, fechaEmision: i.fechaEmision })) });
+  } catch (error) {
+    res.status(500).json({ message: 'Error al obtener las facturas no autorizadas' });
   }
 };
 

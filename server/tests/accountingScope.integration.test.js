@@ -55,9 +55,10 @@ async function seedCompany() {
 }
 
 /** Pasa la petición por el middleware de alcance y luego por el controller. */
-async function scoped(handler, clinicId, { query = {}, company = false, method = 'GET' } = {}) {
+async function scoped(handler, clinicId, { query = {}, company = false, scope = null, method = 'GET' } = {}) {
+  const header = scope || (company ? 'company' : null);
   const req = H.mockReq(String(clinicId), new ObjectId(), {}, {
-    query, headers: company ? { 'x-accounting-scope': 'company' } : {} });
+    query, headers: header ? { 'x-accounting-scope': header } : {} });
   req.method = method;
   req.path = '/';
   await new Promise((resolve, reject) => scopeMiddleware()(req, {}, (error) => (error ? reject(error) : resolve())));
@@ -116,6 +117,43 @@ test('cada sucursal ligada ve las compras, ventas y cartera de su centro; la emp
   const scope = (await scoped(costCenters.scope, lab)).out.payload;
   assert.equal(scope.linked, true);
   assert.equal(scope.costCenter.name, 'CC LABORATORIO');
+});
+
+test('el selector lee el centro de OTRA sucursal sin cambiar de sucursal (solo lecturas)', async () => {
+  const { central, lab, odonto, ccCentral, ccLab } = await seedCompany();
+  await Clinic.collection.updateMany({}, { $set: { company: new ObjectId() } });
+  require('../utils/companies').invalidateCompanyCache();
+  await Sale.collection.insertMany([
+    { clinic: central, status: 'completada', total: 10, costCenter: ccLab, createdAt: new Date() },
+    { clinic: central, status: 'completada', total: 20, costCenter: ccCentral, createdAt: new Date() },
+    { clinic: lab, status: 'completada', total: 30, costCenter: null, createdAt: new Date() },
+  ]);
+  const totals = async (clinicId, options) => (await scoped(sales.getSales, clinicId, options)).out.payload.sales
+    .map((s) => s.total).sort((a, b) => a - b);
+
+  // Desde Central, el centro de Laboratorio: lo mismo que ve Laboratorio.
+  assert.deepEqual(await totals(central, { scope: `clinic:${lab}` }), [10, 30]);
+  // Desde Laboratorio, el centro de Central; y el propio, como antes.
+  assert.deepEqual(await totals(lab, { scope: `clinic:${central}` }), [20]);
+  assert.deepEqual(await totals(lab, { scope: `clinic:${lab}` }), [10, 30]);
+  // Una sucursal sin centro o un id cualquiera no se pueden elegir: se ve la empresa.
+  assert.deepEqual(await totals(central, { scope: `clinic:${odonto}` }), [10, 20, 30]);
+  assert.deepEqual(await totals(central, { scope: 'clinic:basura' }), [10, 20, 30]);
+
+  // Lo que se escribe sigue en la sucursal activa, con su propio centro.
+  const req = H.mockReq(String(central), new ObjectId(), {}, { headers: { 'x-accounting-scope': `clinic:${lab}` } });
+  req.method = 'POST';
+  req.path = '/';
+  await new Promise((resolve, reject) => scopeMiddleware()(req, {}, (error) => (error ? reject(error) : resolve())));
+  assert.equal(String(req.costCenterScope), String(ccCentral));
+  assert.equal(req.userClinicId, String(central));
+
+  // El selector ofrece la empresa y el centro de cada sucursal ligada, y marca el elegido.
+  const scope = (await scoped(costCenters.scope, central, { scope: `clinic:${lab}` })).out.payload;
+  assert.equal(scope.selected, `clinic:${lab}`);
+  assert.equal(scope.costCenter.name, 'CC LABORATORIO');
+  assert.deepEqual(scope.options.map((o) => o.costCenter.name), ['CC CENTRAL', 'CC LABORATORIO']);
+  assert.equal((await scoped(costCenters.scope, central, { company: true })).out.payload.selected, 'company');
 });
 
 test('una sucursal sin centro ligado conserva sus propios datos', async () => {

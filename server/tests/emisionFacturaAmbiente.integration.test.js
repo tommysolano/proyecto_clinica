@@ -42,13 +42,13 @@ const CERTS_DIR = path.join(__dirname, '..', 'storage', 'certs');
 const certificados = [];
 
 // `ruc`: el RUC del titular en la extensión .3.11 de la entidad certificadora (Banco Central).
-function hacerP12(password, ruc = '0999999999001') {
+function hacerP12(password, ruc = '0999999999001', vence = new Date(Date.now() + 365 * 86400000)) {
   const keys = forge.pki.rsa.generateKeyPair(2048);
   const cert = forge.pki.createCertificate();
   cert.publicKey = keys.publicKey;
   cert.serialNumber = '0103';
   cert.validity.notBefore = new Date(Date.now() - 2 * 86400000);
-  cert.validity.notAfter = new Date(Date.now() + 365 * 86400000);
+  cert.validity.notAfter = vence;
   const attrs = [{ name: 'commonName', value: 'CLINICA PRUEBA' }, { name: 'countryName', value: 'EC' }];
   cert.setSubject(attrs);
   cert.setIssuer(attrs);
@@ -68,12 +68,12 @@ test.after(async () => {
 });
 test.beforeEach(async () => { await H.resetDb(); llamadas.length = 0; });
 
-async function preparar(ambienteConfig, rucCertificado) {
+async function preparar(ambienteConfig, rucCertificado, venceCertificado) {
   const { clinicId, userId } = await H.seedClinic();
   fs.mkdirSync(CERTS_DIR, { recursive: true });
   const nombre = `test-emision-${Date.now()}-${Math.random().toString(36).slice(2)}.p12`;
   const ruta = path.join(CERTS_DIR, nombre);
-  fs.writeFileSync(ruta, hacerP12('secreto', rucCertificado));
+  fs.writeFileSync(ruta, hacerP12('secreto', rucCertificado, venceCertificado));
   certificados.push(ruta);
   await InvoicingConfig.create({
     clinic: clinicId, ruc: '0999999999001', razonSocial: 'Clinica Prueba', direccionMatriz: 'Av. Siempre Viva',
@@ -190,4 +190,50 @@ test('una venta con factura NO AUTORIZADA se vuelve a facturar con otro número'
   // Con una factura vigente (no rechazada) sigue sin dejar facturar dos veces.
   const otra = await emitir(userId, venta._id);
   assert.equal(otra.statusCode, 400);
+});
+
+test('certificado VENCIDO: no se emite ni se gasta número, con el motivo claro', async () => {
+  const { clinicId, userId, vender, emitir } = await preparar('1', undefined, new Date(Date.now() - 86400000));
+  const Invoice = require('../models/Invoice');
+  const antes = (await InvoicingConfig.findOne({ clinic: clinicId })).secuencial;
+  const venta = await vender(userId);
+  const r = await emitir(userId, venta._id);
+  assert.equal(r.statusCode, 400, JSON.stringify(r.payload));
+  assert.equal(r.payload.code, 'CERTIFICADO_VENCIDO');
+  assert.match(r.payload.message, /venció/);
+  assert.equal(await Invoice.countDocuments({ clinic: clinicId }), 0, 'no queda factura a medias');
+  assert.equal((await InvoicingConfig.findOne({ clinic: clinicId })).secuencial, antes, 'no se gastó número');
+  assert.equal(llamadas.length, 0, 'no se llamó al SRI');
+});
+
+test('volver a facturar una NO AUTORIZADA: misma caja, número siguiente, fecha de hoy y enlazada', async () => {
+  const { clinicId, userId, vender, emitir } = await preparar('1');
+  const Invoice = require('../models/Invoice');
+  const Sale = require('../models/Sale');
+  const cajero = await User.create({ name: 'Caja', email: `r${Date.now()}@t.local`, password: 'secreto123', clinics: [{ clinic: clinicId, role: 'cajero' }] });
+  await PuntoEmision.create({ clinic: clinicId, establecimiento: '001', codigo: '002', usuario: cajero._id });
+  const venta = await vender(cajero._id);
+  const f1 = (await emitir(cajero._id, venta._id)).payload;
+  await Invoice.updateOne({ _id: f1._id }, { $set: { estado: 'NO_AUTORIZADO', errorUltimo: 'FIRMA INVALIDA', fechaEmision: '19/12/2026' } });
+  const refacturar = (id) => H.runController(invoices.reissue, H.mockReq(clinicId, userId, {}, { params: { id: String(id) } }));
+
+  // La emite el administrador, que no tiene caja: sale por la caja de la factura original.
+  const r = await refacturar(f1._id);
+  assert.equal(r.statusCode, 201, JSON.stringify(r.payload));
+  assert.equal(r.payload.estado, 'AUTORIZADO');
+  assert.equal(r.payload.ptoEmi, '002', 'misma caja');
+  assert.equal(Number(r.payload.secuencial), Number(f1.secuencial) + 1, 'el número siguiente de esa caja');
+  const hoy = new Date();
+  assert.equal(r.payload.fechaEmision, `${String(hoy.getDate()).padStart(2, '0')}/${String(hoy.getMonth() + 1).padStart(2, '0')}/${hoy.getFullYear()}`);
+  assert.equal(String(r.payload.reemplazaA), String(f1._id));
+  assert.equal(String((await Invoice.findById(f1._id)).reemplazadaPor), String(r.payload._id), 'la rechazada queda enlazada');
+  assert.equal(String((await Sale.findById(venta._id)).invoice), String(r.payload._id), 'la venta apunta a la nueva');
+
+  // No se refactura dos veces, ni una factura que no esté rechazada.
+  const otraVez = await refacturar(f1._id);
+  assert.equal(otraVez.statusCode, 409);
+  assert.equal(otraVez.payload.code, 'YA_REFACTURADA');
+  const autorizada = await refacturar(r.payload._id);
+  assert.equal(autorizada.statusCode, 400);
+  assert.equal(await Invoice.countDocuments({ clinic: clinicId }), 2);
 });

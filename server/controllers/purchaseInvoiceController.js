@@ -36,6 +36,33 @@ const { createResolver, auditarDiferencias } = require('../services/costCenterPo
 const { sendError } = require('../utils/apiError');
 const { scopedDocuments } = require('../services/scopedDocuments');
 
+// El historial es la fuente: editar o anular una compra actualiza la sugerencia
+// sin mantener un segundo catálogo de precios que pueda quedar desincronizado.
+exports.lastPrices = async (req, res) => {
+  try {
+    const { supplier, products = '' } = req.query;
+    const { isObjectIdOrHexString } = require('mongoose');
+    const ids = typeof products === 'string' ? [...new Set(products.split(',').filter(Boolean))] : [];
+    if (!isObjectIdOrHexString(supplier) || !ids.length || ids.length > 100 || ids.some((id) => !isObjectIdOrHexString(id))) {
+      return res.status(400).json({ message: 'Indica un proveedor y entre 1 y 100 productos válidos.' });
+    }
+    const prices = await Promise.all(ids.map(async (product) => {
+      const invoice = await PurchaseInvoice.findOne({
+        $and: [scopedDocuments(req, 'items.costCenter')],
+        supplier,
+        status: { $in: ['REGISTRADA', 'PAGADA'] },
+        docType: 'FACTURA',
+        items: { $elemMatch: { product, quantity: { $gt: 0 }, unitPrice: { $gte: 0 } } },
+      }).sort({ fechaEmision: -1, createdAt: -1, _id: -1 }).select('items fechaEmision').lean();
+      if (!invoice) return null;
+      // Si se repite el producto, se propone la última línea de esa factura.
+      const item = [...invoice.items].reverse().find((it) => String(it.product) === product && it.quantity > 0 && it.unitPrice >= 0);
+      return { product, unitPrice: item.unitPrice, fechaEmision: invoice.fechaEmision };
+    }));
+    res.json(prices.filter(Boolean));
+  } catch (e) { res.status(500).json({ message: e.message }); }
+};
+
 /**
  * Memoriza las cuentas de gasto usadas en una compra como "cuentas recurrentes"
  * (a nivel clínica y por proveedor) e incrementa su contador de uso. También deja

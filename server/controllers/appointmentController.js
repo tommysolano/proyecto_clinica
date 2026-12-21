@@ -301,6 +301,7 @@ async function construirQueryAgenda(req, {
   createdBy,
   isFirstVisit,
   service,
+  excludeService,
   fromTime,
   toTime,
   room,
@@ -403,15 +404,18 @@ async function construirQueryAgenda(req, {
      */
     const servicios = String(service).split(',').map((s) => s.trim()).filter(Boolean);
     const nombres = await AppointmentServiceItem.find({ _id: { $in: servicios } }).select('name').lean();
-    const nombreDe = new Map(nombres.map((n) => [String(n._id), n.name]));
-    query.$or = servicios.flatMap((id) => [
-      { serviceItem: id },
-      { 'additionalServices.serviceItem': id },
-      // El nombre guardado como snapshot cubre las citas viejas cuyo catálogo
-      // se renombró o borró después (mismo respaldo que el filtro de uno).
-      ...(nombreDe.has(id) ? [{ serviceName: nombreDe.get(id) }] : []),
-      { 'services.product': id },
-    ]);
+    Object.assign(query, require('../utils/agendaServiceFilter').agendaServiceFilter(servicios, nombres).query);
+  }
+  if (excludeService) {
+    const excluded = [...new Set(String(excludeService).split(',').map((s) => s.trim()).filter(Boolean))];
+    if (excluded.some((id) => !mongoose.isObjectIdOrHexString(id))) {
+      throw Object.assign(new Error('Los servicios excluidos no son válidos.'), { status: 400 });
+    }
+    if (excluded.length) {
+      const catalog = await AppointmentServiceItem.find({ _id: { $in: excluded } }).select('name').lean();
+      const selection = require('../utils/agendaServiceFilter').agendaServiceFilter(excluded, catalog);
+      query.$and = [...(query.$and || []), { $nor: selection.query.$or }];
+    }
   }
   if (room) query.room = room;
   /**
@@ -514,6 +518,8 @@ async function construirQueryAgenda(req, {
   return query;
 }
 
+exports.buildAgendaQuery = construirQueryAgenda;
+
 exports.getAppointments = async (req, res) => {
   try {
     const query = await construirQueryAgenda(req, req.query);
@@ -562,7 +568,7 @@ exports.getAppointments = async (req, res) => {
     res.json(citas);
   } catch (error) {
     console.error('[getAppointments] ERROR:', error);
-    res.status(500).json({ message: 'Error al obtener citas', error: error.message, stack: error.stack });
+    res.status(error.status || 500).json({ message: error.status ? error.message : 'Error al obtener citas', error: error.message, stack: error.stack });
   }
 };
 
@@ -656,7 +662,7 @@ exports.getCalendarSummary = async (req, res) => {
     res.json([...dias.values()].sort((x, y) => x.date.localeCompare(y.date)));
   } catch (error) {
     console.error('[getCalendarSummary] ERROR:', error);
-    res.status(500).json({ message: 'Error al resumir el calendario', error: error.message });
+    res.status(error.status || 500).json({ message: error.status ? error.message : 'Error al resumir el calendario', error: error.message });
   }
 };
 
@@ -1337,7 +1343,7 @@ async function crearCita(req, res) {
     // Normalizar ObjectId opcionales: convertir "" a undefined para evitar CastError
     const cleanBody = { ...req.body };
     delete cleanBody.advancePaymentRef;
-    for (const key of ['advanceReportedAt', 'advanceNeedsReview', 'advanceVerifiedAt', 'advanceVerifiedBy', 'advanceVerifiedConversation', 'conversation', 'createdAt']) delete cleanBody[key];
+    for (const key of ['advanceReportedAt', 'advanceReportedBy', 'advanceReportedByRole', 'advanceFromCrm', 'advanceNeedsReview', 'advanceVerifiedAt', 'advanceVerifiedBy', 'advanceVerifiedConversation', 'conversation', 'createdAt']) delete cleanBody[key];
     /**
      * EL VALOR NO ENTRA POR EL CUERPO A PELO.
      *
@@ -1686,7 +1692,7 @@ exports.updateAppointment = async (req, res) => {
       delete update.status;
     }
     delete update.advancePaymentRef;
-    for (const key of ['advanceReportedAt', 'advanceNeedsReview', 'advanceVerifiedAt', 'advanceVerifiedBy', 'advanceVerifiedConversation', 'conversation', 'createdAt']) delete update[key];
+    for (const key of ['advanceReportedAt', 'advanceReportedBy', 'advanceReportedByRole', 'advanceFromCrm', 'advanceNeedsReview', 'advanceVerifiedAt', 'advanceVerifiedBy', 'advanceVerifiedConversation', 'conversation', 'createdAt']) delete update[key];
     // La API recibe campos de formulario; los operadores los construye el
     // controlador después de validar y nunca pueden modificar el recibo.
     for (const key of Object.keys(update)) if (key.startsWith('$') || key.includes('.')) delete update[key];

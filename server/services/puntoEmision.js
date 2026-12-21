@@ -171,6 +171,21 @@ async function serieParaNotaCredito(clinicId, userId, config, invoice) {
 }
 
 /**
+ * Serie para VOLVER A FACTURAR una factura no autorizada (dic-2026): la misma caja que la
+ * emitió, con su siguiente número. Así la factura nueva sigue en la serie de su sucursal
+ * aunque la emita un administrador o contabilidad (que no tienen esa caja). Sin puntos en la
+ * sucursal, la serie de la configuración.
+ */
+async function serieDeFactura(clinicId, config, invoice) {
+  const punto = invoice.puntoEmision
+    ? await PuntoEmision.findOne({ _id: invoice.puntoEmision, activo: true })
+    : await PuntoEmision.findOne({ clinic: await sucursalSri(clinicId), activo: true, establecimiento: invoice.estab, codigo: invoice.ptoEmi });
+  if (punto) return serieDePunto(punto, config);
+  if (!invoice.puntoEmision && !(await sucursalUsaPuntos(clinicId))) return serieDePunto(null, config);
+  throw httpError(400, `La caja de esta factura (${invoice.estab}-${invoice.ptoEmi}) no está activa. Actívela en Configuración SRI → Puntos de emisión.`, 'PUNTO_INACTIVO');
+}
+
+/**
  * Ambiente con el que se emite desde la serie `estab-ptoEmi` (retenciones, que eligen la
  * serie a mano): el del punto de esa serie; sin punto, el de la configuración.
  */
@@ -267,6 +282,7 @@ module.exports = {
   puntoRequerido,
   serieDelEmisor,
   serieParaNotaCredito,
+  serieDeFactura,
   ambienteDelPunto,
   ambienteDeSerie,
   reservarSecuencial,

@@ -1,8 +1,19 @@
 const CostCenter = require('../models/CostCenter');
-const { describeScope } = require('../services/accountingScope');
+const { describeScope, scopeOptions } = require('../services/accountingScope');
 
-/** Centro de costo con el que la sucursal activa filtra la contabilidad (middleware/accountingScope). */
-exports.scope = (req, res) => res.json(describeScope(req.accountingScope));
+/**
+ * Centro de costo con el que se filtra la contabilidad (middleware/accountingScope) y las
+ * opciones del selector de la cabecera: «Toda la empresa» y el centro de cada sucursal ligada.
+ */
+exports.scope = async (req, res) => {
+  try {
+    const scope = describeScope(req.accountingScope, req.userClinicId);
+    if (scope.linked) scope.options = await scopeOptions(req.activeClinicId || req.clinicId);
+    res.json(scope);
+  } catch (e) {
+    res.status(500).json({ message: e.message });
+  }
+};
 
 exports.list = async (req, res) => {
   const company = String(req.query.scope || '').toLowerCase() === 'company';

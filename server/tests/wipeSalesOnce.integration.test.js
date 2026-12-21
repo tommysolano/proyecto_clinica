@@ -70,6 +70,11 @@ test('borra la venta con todo lo que cuelga, devuelve el stock y deja la compra 
   assert.equal(await JournalEntry.countDocuments({ clinic: clinicId, sourceModel: 'Sale' }), 0);
   assert.equal(await InventoryMovement.countDocuments({ clinic: clinicId, sourceModel: 'Sale' }), 0);
   assert.equal((await Product.findById(prod._id)).stock, 10, 'el stock vuelve al que había antes de vender');
+  const restored = await Product.findById(prod._id);
+  assert.equal(restored.stockByClinic.reduce((n, row) => n + row.stock, 0), 10);
+  const layers = await require('../utils/kardex').currentStock({ clinicId, product: prod._id });
+  assert.equal(layers.qty, restored.stock, 'el producto y las capas FIFO deben coincidir');
+  assert.equal(layers.value, 400);
 
   // La COMPRA no se toca: su factura, su asiento y su capa siguen ahí.
   assert.equal(await PurchaseInvoice.countDocuments({ clinic: clinicId }), 1);

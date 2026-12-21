@@ -69,6 +69,15 @@ const invoiceSchema = new mongoose.Schema(
     secuencial: { type: String, required: true },
     estab: { type: String, required: true },
     ptoEmi: { type: String, required: true },
+    /**
+     * REFACTURACIÓN (dic-2026): una factura NO_AUTORIZADO no se reenvía; su venta se vuelve
+     * a facturar con fecha de hoy y número nuevo de la misma caja. La rechazada queda como
+     * constancia con `reemplazadaPor` y la nueva sabe a cuál reemplaza (`reemplazaA`).
+     */
+    reemplazadaPor: { type: mongoose.Schema.Types.ObjectId, ref: 'Invoice', default: null },
+    reemplazaA: { type: mongoose.Schema.Types.ObjectId, ref: 'Invoice', default: null },
+    // Reclamo mientras se vuelve a facturar: evita dos facturas nuevas por un doble clic.
+    refacturandoHasta: { type: Date, default: null },
     // Punto de emisión (caja) desde el que se emitió; null = serie única de la config.
     puntoEmision: { type: mongoose.Schema.Types.ObjectId, ref: 'PuntoEmision', default: null, index: true },
     // Dirección del establecimiento con la que se firmó (la del punto o la de la config): el RIDE la reimprime.

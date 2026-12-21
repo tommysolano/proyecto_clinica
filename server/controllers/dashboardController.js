@@ -4,7 +4,7 @@ const Patient = require('../models/Patient');
 const Sale = require('../models/Sale');
 const Product = require('../models/Product');
 const PurchaseInvoice = require('../models/PurchaseInvoice');
-const { accountingScope } = require('../services/accountingScope');
+const { accountingScope, requestedScope } = require('../services/accountingScope');
 const { catalogClinics } = require('../services/contificoCatalogScope');
 const { bankBalancesFor } = require('./bankController');
 const { isDoctorRole } = require('../constants/roles');
@@ -151,8 +151,13 @@ function dateGroupExpr(granularity, field) {
  */
 exports.getAccountingDashboard = async (req, res) => {
   try {
-    const company = req.query.scope === 'company' || String(req.get('x-accounting-scope') || '').toLowerCase() === 'company';
-    const scope = await accountingScope(req.clinicId, { company });
+    // Selector de la cabecera: «Toda la empresa» o el centro de cualquier sucursal ligada.
+    // Una sucursal sin centro (no ve el selector) se queda con lo suyo.
+    const requested = await requestedScope(req);
+    const own = await accountingScope(req.clinicId);
+    const company = own.linked && requested.company;
+    const branchClinicId = own.linked ? requested.clinicId : req.clinicId;
+    const scope = await accountingScope(branchClinicId, { company });
     const clinicObjId = scope.dataClinic;
     const companyClinicIds = company ? (await catalogClinics(req.clinicId)).ids : null;
     const ccId = scope.costCenter
@@ -175,9 +180,9 @@ exports.getAccountingDashboard = async (req, res) => {
     const grp = dateGroupExpr(granularity, '$createdAt');
     const sales = (extra = {}) => ({
       ...(companyClinicIds?.length ? { clinic: { $in: companyClinicIds } }
-        : String(req.clinicId) !== String(clinicObjId)
+        : String(branchClinicId) !== String(clinicObjId)
         ? { $or: [{ clinic: clinicObjId, ...(ccId ? { costCenter: ccId } : {}) },
-          { clinic: new mongoose.Types.ObjectId(String(req.clinicId)) }] }
+          { clinic: new mongoose.Types.ObjectId(String(branchClinicId)) }] }
         : { clinic: clinicObjId, ...(ccId ? { costCenter: ccId } : {}) }),
       status: 'completada', ...extra,
     });

@@ -14,7 +14,8 @@ const fail = (message, status = 400) => Object.assign(new Error(message), { stat
 const REVIEW_START = new Date('2026-12-07T00:00:00-05:00');
 const reviewDate = (apt) => apt.advanceReportedAt || apt.createdAt;
 const requiresReview = (apt) => !!reviewDate(apt) && new Date(reviewDate(apt)) >= REVIEW_START;
-const fromCrm = (apt, req) => apt.advanceNeedsReview || apt.conversation
+const fromCrm = (apt, req) => apt.advanceFromCrm || apt.advanceNeedsReview || apt.conversation
+  || ['call_center', 'marketing'].includes(apt.advanceReportedByRole)
   || ['call_center', 'marketing'].includes(apt.createdByRole) || ['call_center', 'marketing'].includes(req.role);
 
 async function sync(apt, req, session, { legacy = false, confirmed = false } = {}) {
@@ -89,6 +90,11 @@ async function saveAppointment(apt, req, { confirmLegacy = false, verification =
   const isNew = apt.isNew;
   if (!confirmLegacy && Number(apt.advanceAmount) > 0 && (isNew || apt.isModified('advanceAmount') || apt.isModified('advancePayment'))) {
     apt.advanceReportedAt = new Date();
+    apt.advanceReportedBy = req.user._id;
+    apt.advanceReportedByRole = req.role || '';
+    apt.advanceFromCrm = !!fromCrm(apt, req);
+    if (!paths.includes('advanceFromCrm')) paths.push('advanceFromCrm');
+    for (const field of ['advanceReportedBy', 'advanceReportedByRole']) if (!paths.includes(field)) paths.push(field);
     if (!paths.includes('advanceReportedAt')) paths.push('advanceReportedAt');
     if (fromCrm(apt, req)) {
       apt.advanceNeedsReview = true;
@@ -129,7 +135,12 @@ async function updateAppointment(filter, update, req) {
   if (!financialChange) return Appointment.findOneAndUpdate(filter, update, { new: true, runValidators: true });
   const saved = await runInTransaction(async (session) => {
     const before = await Appointment.findOne(filter).session(session);
-    if (before && financial.some((p) => ['advanceAmount', 'advancePayment'].includes(p) && Object.prototype.hasOwnProperty.call(update, p) && String(update[p]) !== String(before[p]))) update.advanceReportedAt = new Date();
+    if (before && financial.some((p) => ['advanceAmount', 'advancePayment'].includes(p) && Object.prototype.hasOwnProperty.call(update, p) && String(update[p]) !== String(before[p]))) {
+      update.advanceReportedAt = new Date();
+      update.advanceReportedBy = req.user._id;
+      update.advanceReportedByRole = req.role || '';
+      update.advanceFromCrm = !!fromCrm(before, req);
+    }
     if (before && update.advanceReportedAt && fromCrm(before, req)) update.advanceNeedsReview = true;
     const doc = await Appointment.findOneAndUpdate(filter, update, { new: true, runValidators: true, session });
     if (doc) { await sync(doc, req, session, { legacy: true }); await doc.save({ session }); }

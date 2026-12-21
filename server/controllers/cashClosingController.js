@@ -215,7 +215,10 @@ const resumenSesion = async (closing, end, session = null) => {
   //  chica, retiros y depósitos), sin doble conteo.
   const cashNet = await cajaLedgerNet(clinicId, closing.openedAt, end, session, duenio);
   const expectedCash = +((closing.openingBalance || 0) + cashNet).toFixed(2);
-  return { byMethod, salesCount, totalSales, cashNet, expectedCash };
+  const patientCredits = await require('../services/cashSessionPatientCredits').cashSessionPatientCredits({
+    clinics: clinicId, start: closing.openedAt, end, point: punto, owner: duenio, session,
+  });
+  return { byMethod, salesCount, totalSales, cashNet, expectedCash, patientCredits };
 };
 
 const PUNTO_FIELDS = 'establecimiento codigo nombre';
@@ -414,6 +417,16 @@ exports.detail = async (req, res) => {
     }
     sales.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
 
+    const creditReports = await Promise.all(closings.map(async (c) => {
+      if (c.status === 'CERRADO' && c.patientCredits) return c.patientCredits;
+      const w = ventanaDeCaja(c);
+      return require('../services/cashSessionPatientCredits').cashSessionPatientCredits({
+        clinics: await sucursalesDeLaCaja(c), start: w.start, end: w.end,
+        point: c.puntoEmision?._id || null, owner: c.puntoEmision ? c.openedBy?._id : null,
+      });
+    }));
+    const patientCredits = require('../services/cashSessionPatientCredits').summarizeCredits(creditReports.flatMap((r) => r.rows || []));
+
     const ok = sales.filter((s) => s.status !== 'anulada');
     const anuladas = sales.filter((s) => s.status === 'anulada');
 
@@ -509,6 +522,7 @@ exports.detail = async (req, res) => {
 
     res.json({
       closing,
+      patientCredits,
       closings: closings.map((c) => ({
         _id: c._id,
         date: c.date,
@@ -675,7 +689,7 @@ exports.close = async (req, res) => {
 
         const closedAt = new Date();
         const countedCash = Number(req.body.countedCash) || 0;
-        const { byMethod, salesCount, totalSales, expectedCash } = await resumenSesion(closing, closedAt, session);
+        const { byMethod, salesCount, totalSales, expectedCash, patientCredits } = await resumenSesion(closing, closedAt, session);
         const difference = +(countedCash - expectedCash).toFixed(2);
 
         closing.closedAt = closedAt;
@@ -684,6 +698,7 @@ exports.close = async (req, res) => {
         closing.countedCash = countedCash;
         closing.difference = difference;
         closing.byMethod = byMethod;
+        closing.patientCredits = patientCredits;
         closing.salesCount = salesCount;
         closing.totalSales = totalSales;
         closing.denominations = req.body.denominations || [];

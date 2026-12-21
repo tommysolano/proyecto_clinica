@@ -9,6 +9,7 @@ import {
 import api from '../../api/axios';
 import { useAuth } from '../../context/AuthContext';
 import DateInput from '../../components/DateInput';
+import CashSessionPatientCredits from '../../components/CashSessionPatientCredits';
 import { fmt, fmtDate } from './_utils';
 import { downloadFile } from '../../utils/download';
 import PaymentCorrectionModal from './PaymentCorrectionModal';
@@ -396,6 +397,7 @@ export default function CashClosingDetail() {
       )}
 
       {/* Cuadre */}
+      <CashSessionPatientCredits report={data.patientCredits} />
       <Card title="Cuadre de caja">
         <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-2 text-sm">
           <Kpi label="Efectivo" value={money(pago('efectivo'))} tone="emerald" />

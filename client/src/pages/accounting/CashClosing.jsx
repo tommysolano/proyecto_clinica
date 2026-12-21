@@ -10,6 +10,7 @@ import { HiOutlineCalculator, HiOutlineLockOpen, HiOutlineLockClosed, HiOutlineE
 import { fmt, fmtDate } from './_utils';
 import NumericInput from '../../components/NumericInput';
 import AccountSelect from '../../components/AccountSelect';
+import CashSessionPatientCredits from '../../components/CashSessionPatientCredits';
 import DateInput from '../../components/DateInput';
 
 const MOV_EMPTY = { type: 'GASTO', amount: 0, description: '', counterpartAccount: '' };
@@ -214,6 +215,7 @@ export default function CashClosing() {
             <div className="bg-amber-50 rounded-lg p-2"><p className="text-xs text-amber-700">Total facturado</p><p className="font-bold text-amber-800">${fmt(live?.totalSales)}</p>{live?.salesCount != null && <p className="text-[11px] text-amber-700/80">{live.salesCount} venta{live.salesCount === 1 ? '' : 's'}</p>}</div>
           </div>
 
+          <CashSessionPatientCredits report={live?.patientCredits} />
           {/* Facturas / ventas de ESTA apertura de caja (las que registró quien la abrió). */}
           <div className="mt-4 border-t border-slate-100 pt-3">
             <div className="flex items-center justify-between mb-2">
@@ -364,6 +366,7 @@ export default function CashClosing() {
               <div className="bg-emerald-600 rounded-lg p-2 col-span-2 md:col-span-1"><p className="text-xs text-emerald-50">Total cobrado</p><p className="font-bold text-white text-lg">${fmt((closeLive.byMethod.efectivo || 0) + (closeLive.byMethod.tarjeta || 0) + (closeLive.byMethod.transferencia || 0))}</p></div>
             </div>
           )}
+          {closeLive && <CashSessionPatientCredits report={closeLive.patientCredits} />}
           <label className="text-xs text-slate-500 block">Efectivo físico contado ($)
             <NumericInput step="0.01" value={closeForm.countedCash} onChange={(e) => setCloseForm({ ...closeForm, countedCash: +e.target.value })} className="mt-1 w-full border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-right" autoFocus />
           </label>

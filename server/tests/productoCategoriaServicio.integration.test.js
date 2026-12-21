@@ -12,10 +12,26 @@ const InventoryCategory = require('../models/InventoryCategory');
 const ChartOfAccount = require('../models/ChartOfAccount');
 const Product = require('../models/Product');
 const products = require('../controllers/productController');
+const Clinic = require('../models/Clinic');
+const Company = require('../models/Company');
+const { refreshCompanyCache, invalidateCompanyCache } = require('../utils/companies');
 
 test.before(async () => { await H.startDb(); });
-test.after(async () => { await H.stopDb(); });
-test.beforeEach(async () => { await H.resetDb(); });
+test.after(async () => { await H.stopDb(); invalidateCompanyCache(); });
+test.beforeEach(async () => { await H.resetDb(); invalidateCompanyCache(); });
+
+async function compartirCatalogo(central, otraSede, tercera) {
+  const company = await Company.create({ name: 'Empresa del catálogo' });
+  await Clinic.create([
+    { _id: central, name: 'Central', company: company._id },
+    { _id: otraSede, name: 'Otra sede', company: company._id },
+  ]);
+  if (tercera) {
+    const ajena = await Company.create({ name: 'Otra empresa' });
+    await Clinic.create({ _id: tercera, name: 'Sede ajena', company: ajena._id });
+  }
+  await refreshCompanyCache();
+}
 
 async function categorias(clinicId) {
   const ingreso = await ChartOfAccount.findOne({ clinic: clinicId, code: '4.1.01' });
@@ -58,6 +74,7 @@ test('catálogo compartido: se edita el precio desde otra sucursal sin tocar la 
   // Producto y categoría de Central; el admin lo edita estando en otra sucursal.
   const { clinicId: central, userId } = await H.seedClinic();
   const { clinicId: otraSede } = await H.seedClinic();
+  await compartirCatalogo(central, otraSede);
   const { servicio } = await categorias(central);
   const colpo = await H.makeProduct(central, {
     name: 'Colposcopia', category: 'servicio', unlimited: true, salePrice: 29, inventoryCategory: servicio._id,
@@ -75,6 +92,7 @@ test('catálogo compartido: no se puede poner la categoría de una sucursal ajen
   const { clinicId: central, userId } = await H.seedClinic();
   const { clinicId: otraSede } = await H.seedClinic();
   const { clinicId: tercera } = await H.seedClinic();
+  await compartirCatalogo(central, otraSede, tercera);
   const ajena = (await categorias(tercera)).servicio;
   const colpo = await H.makeProduct(central, { name: 'Colposcopia', category: 'servicio', unlimited: true, salePrice: 29 });
   const r = await actualizar(otraSede, userId, colpo._id, {

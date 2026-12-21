@@ -73,6 +73,7 @@ import CompanyClinicSelect, { ClinicOptionsByCompany } from '../components/Compa
 import ResumenEstadosAgenda from '../components/ResumenEstadosAgenda';
 import SesionesPrepagadasBadge from '../components/SesionesPrepagadasBadge';
 import { estadosVacios } from '../utils/agendaResumen';
+import { matchesAppointmentServices } from '../utils/appointmentServiceFilter';
 
 // 6 estados soportados por el backend.
 const statusColors = {
@@ -112,7 +113,7 @@ function CronometroTurno({ apt }) {
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 }
 
-function filtrarEnCliente(lista, filter) {
+function filtrarEnCliente(lista, filter, catalog = []) {
   return (lista || [])
     .filter((apt) => {
       // VARIOS SERVICIOS A LA VEZ (sep-2026): el filtro era de uno solo y no
@@ -125,11 +126,9 @@ function filtrarEnCliente(lista, filter) {
          * y lo que la tarjeta muestra. El legado `services[].product` queda
          * como respaldo para las citas viejas.
          */
-        const idDe = (v) => String(v?._id || v || '');
-        const tiene = servicios.some((sid) => idDe(apt.serviceItem) === String(sid)
-          || (apt.services || []).some((s) => idDe(s.product) === String(sid)));
-        if (!tiene) return false;
+        if (!matchesAppointmentServices(apt, servicios, catalog)) return false;
       }
+      if (filter.excludedServices?.length && matchesAppointmentServices(apt, filter.excludedServices, catalog)) return false;
       // FILTRO POR DOCTOR (sep-2026): los doctores ya viajan poblados en la
       // cita, así que también se recorta aquí, igual que la sucursal.
       if (filter.doctor) {
@@ -884,6 +883,7 @@ export default function Appointments() {
     clinic: '',
     // VARIOS servicios a la vez (ids del catálogo de la agenda). Vacío = sin filtro.
     services: [],
+    excludedServices: [],
     // FILTRO POR DOCTOR (id). Vacío = todos.
     doctor: '',
     timeFrom: '',
@@ -1028,6 +1028,7 @@ export default function Appointments() {
       // el navegador, pero en el calendario son los que cuentan, así que
       // viajan al servidor (el endpoint los acepta separados por coma).
       if (filter.services?.length) baseParams.service = filter.services.join(',');
+      if (filter.excludedServices?.length) baseParams.excludeService = filter.excludedServices.join(',');
       if (filter.doctor) baseParams.doctor = filter.doctor;
       const firstBlockDay = view === 'calendar'
         ? toYmd(new Date(calMonth.getFullYear(), calMonth.getMonth(), 1)) : listDay;
@@ -1262,7 +1263,7 @@ export default function Appointments() {
   useEffect(() => {
     fetchAppointments();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, filter.status, filter.isFirstVisit, filter.services, filter.doctor, filter.clinic, patientQueryDebounced, calMonth, listDay]);
+  }, [view, filter.status, filter.isFirstVisit, filter.services, filter.excludedServices, filter.doctor, filter.clinic, patientQueryDebounced, calMonth, listDay]);
 
   // La lista carga solo un día y el calendario solo un mes. Esta búsqueda
   // consulta todas las fechas, con el mismo alcance de turnos del doctor.
@@ -1942,11 +1943,12 @@ export default function Appointments() {
     // Los mismos filtros que ve la pantalla: el servidor los acepta, y con
     // esto el rango ya llega recortado (y `filtrarEnCliente` re-aplica igual).
     if (filter.services?.length) params.service = filter.services.join(',');
+    if (filter.excludedServices?.length) params.excludeService = filter.excludedServices.join(',');
     if (filter.doctor) params.doctor = filter.doctor;
     const res = await api.get('/appointments', { params });
     const lista = filtrarEnCliente(
       (res.data || []).map((a) => ({ ...a, status: normalizeStatus(a.status) })),
-      filter
+      filter, services
     );
     // La bandeja también cuenta: si estás mirando «Pendientes», el archivo de un
     // rango tiene que traer pendientes, no todo. La burbuja de estado de
@@ -2335,9 +2337,9 @@ export default function Appointments() {
   // objeto se recrea con cada tecla del buscador de paciente, y con él se
   // recalcularían la lista, las bandejas y sus contadores en cada pulsación.
   const citasFiltradas = useMemo(
-    () => filtrarEnCliente(appointments, filter),
+    () => filtrarEnCliente(appointments, filter, services),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [appointments, filter.services, filter.doctor, filter.clinic, filter.timeFrom, filter.timeTo, filter.serumStatus]
+    [appointments, filter.services, filter.excludedServices, filter.doctor, filter.clinic, filter.timeFrom, filter.timeTo, filter.serumStatus, services]
   );
 
   /**
@@ -2507,7 +2509,7 @@ export default function Appointments() {
    */
   const filtrosActivos = [
     filter.status, filter.isFirstVisit, filter.clinic,
-    filter.services?.length, filter.doctor, filter.timeFrom, filter.timeTo,
+    filter.services?.length, filter.excludedServices?.length, filter.doctor, filter.timeFrom, filter.timeTo,
     filter.serumStatus,
   ].filter(Boolean).length;
 
@@ -2863,7 +2865,7 @@ export default function Appointments() {
                   value=""
                   onSelect={(p) => {
                     if (p && !filter.services.some((sid) => String(sid) === String(p._id))) {
-                      setFilter({ ...filter, services: [...filter.services, p._id] });
+                      setFilter({ ...filter, services: [...filter.services, p._id], excludedServices: filter.excludedServices.filter((id) => String(id) !== String(p._id)) });
                     }
                   }}
                   placeholder="Filtrar por servicio..."
@@ -2900,6 +2902,19 @@ export default function Appointments() {
                 )}
               </div>
             )}
+            <div className="flex flex-col gap-1.5">
+              <ProductAutocomplete products={services} value="" placeholder="Excluir servicios de las citas…" onSelect={(service) => {
+                if (!service || filter.excludedServices.some((id) => String(id) === String(service._id))) return;
+                setFilter({ ...filter, excludedServices: [...filter.excludedServices, service._id], services: filter.services.filter((id) => String(id) !== String(service._id)) });
+              }} />
+              {filter.excludedServices.length > 0 && <>
+                <div className="flex flex-wrap gap-1.5">{filter.excludedServices.map((id) => {
+                  const service = services.find((item) => String(item._id) === String(id));
+                  return <span key={id} className="inline-flex items-center gap-1.5 rounded-full bg-rose-50 py-1 pl-2 pr-1 text-xs text-rose-700"><span className="max-w-[160px] truncate">Excluir: {service?.name || 'Servicio'}</span><button type="button" title="Dejar de excluir este servicio" onClick={() => setFilter({ ...filter, excludedServices: filter.excludedServices.filter((value) => String(value) !== String(id)) })} className="cursor-pointer border-none bg-transparent px-1 text-rose-500 hover:text-rose-800">✕</button></span>;
+                })}</div>
+                <p className="text-[11px] text-slate-500">Se oculta toda cita que contenga cualquiera de estos servicios, como principal o adicional.</p>
+              </>}
+            </div>
             {(!isDoctor || esOdontologia) && (
               /* FILTRO POR DOCTOR (sep-2026). `doctors` es el listado que ya
                  carga la agenda para la asignación de turnos (solo activos).
@@ -2969,9 +2984,9 @@ export default function Appointments() {
               </strong>{' '}
               citas
             </span>
-            {(filter.services?.length || filter.doctor || filter.clinic || filter.timeFrom || filter.timeTo || filter.status || filter.isFirstVisit || filter.patientQuery || filter.serumStatus) && (
+            {(filter.services?.length || filter.excludedServices?.length || filter.doctor || filter.clinic || filter.timeFrom || filter.timeTo || filter.status || filter.isFirstVisit || filter.patientQuery || filter.serumStatus) && (
               <button
-                onClick={() => setFilter({ startDate: '', endDate: '', status: '', isFirstVisit: '', clinic: '', services: [], doctor: '', timeFrom: '', timeTo: '', patientQuery: '', serumStatus: '' })}
+                onClick={() => setFilter({ startDate: '', endDate: '', status: '', isFirstVisit: '', clinic: '', services: [], excludedServices: [], doctor: '', timeFrom: '', timeTo: '', patientQuery: '', serumStatus: '' })}
                 className="text-emerald-600 hover:underline border-none bg-transparent cursor-pointer"
               >Limpiar filtros</button>
             )}

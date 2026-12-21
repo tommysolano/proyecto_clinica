@@ -1,30 +1,40 @@
 /**
- * ALCANCE CONTABLE: la sucursal o toda la empresa.
+ * ALCANCE CONTABLE: toda la empresa o el centro de costo de una sucursal.
  *
- * Central, Extensión y Laboratorio están ligadas a su centro de costo de Contífico: sus
- * pantallas contables muestran los datos de ese centro (server/middleware/accountingScope).
- * «Toda la empresa» quita el filtro. La elección se recuerda en este navegador y viaja en
- * cada petición como `X-Accounting-Scope: company` (ver api/axios.js).
+ * Central, Extensión y Laboratorio están ligadas a su centro de costo de Contífico
+ * (server/middleware/accountingScope). Desde dic-2026 el selector «Contabilidad» de la
+ * cabecera ofrece «Toda la empresa» (lo predeterminado) y el centro de CADA sucursal
+ * ligada, sin tener que cambiar de sucursal. La elección se recuerda en este navegador y
+ * viaja en cada petición como `X-Accounting-Scope` (ver api/axios.js):
+ *   - 'company'      → toda la empresa;
+ *   - 'clinic:<id>'  → el centro de costo de esa sucursal.
  */
 const KEY = 'accountingScope';
+export const COMPANY_SCOPE = 'company';
 const listeners = new Set();
 
-export function isCompanyScope() {
+/** Valor elegido: 'company' (también si no hay nada guardado) o 'clinic:<id>'. */
+export function getAccountingScope() {
   try {
-    return localStorage.getItem(KEY) === 'company';
+    const value = localStorage.getItem(KEY);
+    return value && value.startsWith('clinic:') ? value : COMPANY_SCOPE;
   } catch {
-    return false;
+    return COMPANY_SCOPE;
   }
 }
 
-export function setCompanyScope(company) {
+export function isCompanyScope() {
+  return getAccountingScope() === COMPANY_SCOPE;
+}
+
+export function setAccountingScope(value) {
+  const next = value && String(value).startsWith('clinic:') ? String(value) : COMPANY_SCOPE;
   try {
-    if (company) localStorage.setItem(KEY, 'company');
-    else localStorage.removeItem(KEY);
+    localStorage.setItem(KEY, next);
   } catch {
     /* sin almacenamiento: la elección dura lo que la pestaña */
   }
-  listeners.forEach((fn) => fn(company));
+  listeners.forEach((fn) => fn(next));
 }
 
 export function subscribeAccountingScope(fn) {
