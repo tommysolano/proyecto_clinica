@@ -12,8 +12,6 @@ const { recetasDeVenta, recomendadorDeLinea } = require('../utils/recomendadoPor
 const round = (v) => Math.round((Number(v) || 0) * 100) / 100;
 const day = (v) => new Date(v).toLocaleDateString('en-CA', { timeZone: 'America/Guayaquil' });
 const key = (v) => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
-const recipeItems = (f) => (f?.recetaItems || []).filter((i) => !i.isService && !i.isSerum && !i.fromDerivacion);
-const matches = (recipe, item) => recipeItems(recipe).some((i) => i.product ? id(i.product) === id(item.product) : key(i.name) && key(i.name) === key(item.productName));
 
 module.exports = async function prescribedProductSales(req, { s, allowed, selected }) {
   const productFilter = req.query.product || '';
@@ -67,21 +65,26 @@ module.exports = async function prescribedProductSales(req, { s, allowed, select
     for (let index = 0; index < sale.items.length; index++) {
       const item = sale.items[index];
       const productId = id(item.product);
-      if (['servicio', 'programa'].includes(item.category || catalog.get(productId)?.category)) continue;
       const quantity = Number(item.quantity) || 0;
+      const esServicio = ['servicio', 'programa'].includes(item.category || catalog.get(productId)?.category);
+      // TODO lo que el doctor generó es venta suya (dic-2026): productos, sueros y
+      // servicios. Una línea es de la receta si la receta la tiene, en cualquier forma
+      // (producto, suero o servicio derivado).
+      const mismoItem = (i) => (i.product ? id(i.product) === productId : !!key(i.name) && key(i.name) === key(item.productName));
+      const delPaciente = (r) => !sale.patient || id(r.patient) === id(sale.patient);
+      const enReceta = (r) => !!r && delPaciente(r) && (r.recetaItems || []).some(mismoItem);
+      const esSueroDe = (r) => !!r && (r.recetaItems || []).some((i) => i.isSerum && mismoItem(i));
+      const reciente = (r) => {
+        const age = new Date(`${day(date)}T12:00:00Z`) - new Date(`${day(r.fecha)}T12:00:00Z`);
+        return age >= 0 && age <= 60 * 86400000;
+      };
+      const recomendo = id(recomendadorDeLinea(sale, item));
       let recipe = item.recetaFollowUp
         ? recipeById.get(id(item.recetaFollowUp))
-        : fusVenta.map((f) => recipeById.get(f)).find((f) => f && matches(f, item)) || recipeById.get(fusVenta[0]);
-      // La venta de un suero no es otra dosis: se cuenta desde administrations.
-      const serumMatches = (f) => (f.recetaItems || []).some((i) => i.isSerum && (i.product ? id(i.product) === productId : key(i.name) && key(i.name) === key(item.productName)));
-      if (recipe && (!sale.patient || id(recipe.patient) === id(sale.patient)) && serumMatches(recipe)) continue;
-      if (!fusVenta.length && (byPatient.get(id(sale.patient)) || []).some((f) => {
-        const age = new Date(`${day(date)}T12:00:00Z`) - new Date(`${day(f.fecha)}T12:00:00Z`);
-        return age >= 0 && age <= 60 * 86400000 && serumMatches(f);
-      })) continue;
+        : fusVenta.map((v) => recipeById.get(v)).find(enReceta) || recipeById.get(fusVenta[0]);
+      const esSuero = !esServicio && (esSueroDe(recipe) || (byPatient.get(id(sale.patient)) || []).some((r) => reciente(r) && esSueroDe(r)));
       let source = 'Receta vinculada';
-      const recomendo = id(recomendadorDeLinea(sale, item));
-      if (recipe && (!sale.patient || id(recipe.patient) === id(sale.patient)) && matches(recipe, item)) {
+      if (enReceta(recipe)) {
         // El enlace explícito prevalece, aunque otra persona haya recomendado o cobrado.
       } else if (esMedico.has(recomendo)) {
         // Lo que caja anotó en el cobro va antes que adivinar por coincidencia.
@@ -89,21 +92,19 @@ module.exports = async function prescribedProductSales(req, { s, allowed, select
         source = 'Recomendado por, anotado en el cobro';
       } else if (!fusVenta.length) {
         const boughtDay = new Date(`${day(date)}T23:59:59.999-05:00`);
-        const candidates = (byPatient.get(id(sale.patient)) || []).filter((f) => {
-          const age = new Date(`${day(date)}T12:00:00Z`) - new Date(`${day(f.fecha)}T12:00:00Z`);
-          return f.createdBy && new Date(f.fecha) <= boughtDay && age >= 0 && age <= 60 * 86400000 && matches(f, item);
-        });
-        const doctors = new Set(candidates.map((f) => id(f.createdBy)));
+        const candidates = (byPatient.get(id(sale.patient)) || []).filter((r) => r.createdBy && new Date(r.fecha) <= boughtDay && reciente(r) && enReceta(r));
+        const doctors = new Set(candidates.map((r) => id(r.createdBy)));
         if (doctors.size === 1) {
           recipe = candidates.sort((a, b) => new Date(b.fecha) - new Date(a.fecha))[0];
           source = 'Coincidencia única de paciente, producto y prescriptor (60 días)';
         } else {
           recipe = null;
-          if (doctors.size > 1 && (!productFilter || productFilter === productId)) ambiguousUnits += quantity;
+          if (doctors.size > 1 && !esServicio && !esSuero && (!productFilter || productFilter === productId)) ambiguousUnits += quantity;
         }
       } else recipe = null;
       if (!recipe) {
-        if (!productFilter || productFilter === productId) unattributedUnits += quantity;
+        // Un servicio o un suero sin doctor no es una «compra sin prescriptor»: muchos no salen de recetas.
+        if (!esServicio && !esSuero && (!productFilter || productFilter === productId)) unattributedUnits += quantity;
         continue;
       }
       const doctorId = id(recipe.createdBy);
@@ -117,6 +118,7 @@ module.exports = async function prescribedProductSales(req, { s, allowed, select
         professionalId: doctorId, professional: allowed.get(doctorId)?.name || 'Profesional',
         patientId: id(sale.patient || recipe.patient), patient: patientNames.get(id(sale.patient)) || sale.clientName || 'Paciente',
         clinic: sale.clinic?.nombreComercial || sale.clinic?.name || '', date, recipeDate: recipe.fecha, source, byRecommendation: !!recipe.porRecomendacion,
+        kind: esServicio ? 'Servicio' : esSuero ? 'Suero' : 'Producto',
         payment: sale.paid === false || sale.balance > 0.01 ? 'Saldo pendiente' : 'Pagada',
       });
     }

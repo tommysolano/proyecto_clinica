@@ -86,6 +86,9 @@ async function activity(req, { all = false } = {}) {
   if (s.professional && !allowed.has(id(s.professional))) throw error(403, 'El profesional no pertenece al alcance del reporte');
   const ids = (s.professional ? [s.professional] : [...allowed.keys()]).map((v) => new mongoose.Types.ObjectId(v));
   const selected = new Set(ids.map(String));
+  // La página (dic-2026) solo muestra el ranking por profesional: no calcula recetas,
+  // recomendaciones ni comisiones, que siguen saliendo en el Excel.
+  const ligero = req.query.vista === 'ranking';
   // Cada lectura es un viaje a la base: las que no dependen entre sí van juntas.
   const [productSales, serumApplications, performedServices, clinicDocs, rawRecipes] = await Promise.all([
     require('./prescribedProductSales')(req, { s, allowed, selected }),
@@ -93,7 +96,7 @@ async function activity(req, { all = false } = {}) {
     require('./professionalPerformedServices')({ s, allowed, selected }),
     Clinic.find(s.clinics === null ? {} : { _id: { $in: s.clinics } }).select('name nombreComercial').lean(),
     // No se usa ClinicalRecord.clinic: solo indica dónde se abrió la historia, que es global.
-    ClinicalRecord.aggregate([
+    ligero ? [] : ClinicalRecord.aggregate([
       { $match: { followUps: { $elemMatch: { createdBy: { $in: ids }, fecha: { $gte: s.start, $lte: s.end } } } } },
       // Solo lo que se usa: la historia completa pesa decenas de KB por paciente.
       { $project: { patient: 1, 'followUps._id': 1, 'followUps.fecha': 1, 'followUps.createdBy': 1, 'followUps.createdByRole': 1, 'followUps.receta': 1,
@@ -114,6 +117,40 @@ async function activity(req, { all = false } = {}) {
   productSales.byDoctor = productSales.byDoctor.map((r) => ({ ...r, performedServices: serviceDoctors.get(r.id)?.count || 0 }));
   productSales.products = [...new Map([...productSales.products, ...serumApplications.rows.filter((r) => r.productId).map((r) => ({ _id: r.productId, name: r.product }))].map((r) => [id(r._id), r])).values()].sort((a, b) => a.name.localeCompare(b.name));
   const clinicNames = new Map(clinicDocs.map((c) => [id(c), c.nombreComercial || c.name]));
+
+  // Ranking (dic-2026): todos los profesionales activos del alcance, aunque no tengan
+  // movimiento, y por cada uno lo que vendió, los sueros aplicados y los servicios
+  // realizados, ítem por ítem (cantidades, sin importes).
+  for (const quien of selected) {
+    const u = allowed.get(quien);
+    if (!u || u.active === false || productSales.byDoctor.some((d) => d.id === quien)) continue;
+    productSales.byDoctor.push({ id: quien, name: u.name, quantity: 0, total: 0, invoices: 0, patients: 0, attendedPatients: 0, attendedBuyers: 0, serumApplications: 0, serumPatients: 0, performedServices: 0 });
+  }
+  const contar = (filas, clave, nombre, cantidad, extra = () => ({})) => {
+    const porDoctor = new Map();
+    for (const r of filas) {
+      if (!porDoctor.has(r.professionalId)) porDoctor.set(r.professionalId, new Map());
+      const m = porDoctor.get(r.professionalId);
+      const k = clave(r);
+      if (!m.has(k)) m.set(k, { name: nombre(r), quantity: 0, ...extra(r) });
+      m.get(k).quantity += cantidad(r);
+    }
+    return (doctorId) => [...(porDoctor.get(doctorId)?.values() || [])].sort((a, b) => b.quantity - a.quantity || a.name.localeCompare(b.name));
+  };
+  const vendidos = contar(productSales.rows, (r) => `${r.productId || r.product}|${r.kind}`, (r) => r.product, (r) => r.quantity, (r) => ({ kind: r.kind }));
+  const sueros = contar(serumApplications.rows, (r) => r.productId || r.product, (r) => r.product, (r) => r.quantity || 1);
+  const servicios = contar(performedServices.rows, (r) => r.service, (r) => r.service, () => 1);
+  productSales.byDoctor = productSales.byDoctor
+    .map((r) => ({ ...r, items: vendidos(r.id), serumsDetail: sueros(r.id), servicesDetail: servicios(r.id) }))
+    .sort((a, b) => b.total - a.total || b.quantity - a.quantity || a.name.localeCompare(b.name));
+  if (ligero) {
+    return {
+      productSales: { ...productSales, rows: undefined,
+        serums: { count: serumApplications.count, patients: serumApplications.patients, unscoped: serumApplications.unscoped },
+        services: { count: performedServices.count, patients: performedServices.patients } },
+      canSeeCommissions: !!req.user?.isSuperAdmin || ['admin', 'administrador', 'contabilidad'].includes(req.role),
+    };
+  }
 
   const recipesWithProducts = rawRecipes.filter((r) => (r.followUps.recetaItems || []).some((i) => !i.isService && !i.fromDerivacion && i.name?.trim()) || r.followUps.receta?.trim());
   const followUpIds = recipesWithProducts.map((r) => r.followUps._id);

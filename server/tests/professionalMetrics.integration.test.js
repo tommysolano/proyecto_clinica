@@ -263,7 +263,7 @@ test('orden de compras se aplica antes de paginar; filtros de día y semana', as
   assert.equal(weekly.total, 55);
 });
 
-test('suero recetado, vendido y aplicado cuenta una dosis; no suma venta ni copia de enfermería', async () => {
+test('suero recetado, vendido y aplicado: una dosis aplicada y la venta del doctor aparte; sin copia de enfermería', async () => {
   const s = await seed();
   s.record.followUps.push({ fecha: when('2025-12-20'), createdBy: s.doctor._id, recetaItems: [{
     product: s.extra._id, name: 'Suero', isSerum: true, quantity: 3,
@@ -278,9 +278,12 @@ test('suero recetado, vendido y aplicado cuenta una dosis; no suma venta ni copi
   await s.sale({ receta: { followUp: fu._id }, items: [{ product: s.extra._id, productName: 'Suero', quantity: 3, unitPrice: 60, subtotal: 180, lineTotal: 180 }], total: 180 });
   const p = (await H.runController(ctrl.activity, s.req())).payload.productSales;
   assert.equal(p.serums.count, 1, '3 recetados y vendidos, pero solo uno aplicado');
-  assert.equal(p.summary.quantity, 0, 'la venta del suero no es otra unidad');
-  assert.equal(p.summary.total, 0, 'no inventa un importe de venta para una aplicación');
-  assert.equal(p.summary.unattributedUnits, 0, 'la venta del suero no se presenta como compra sin prescriptor');
+  // dic-2026: lo vendido de su receta es venta del doctor; las dosis se cuentan aparte.
+  assert.equal(p.summary.quantity, 3, 'los 3 sueros vendidos son venta de quien los recetó');
+  assert.equal(p.summary.total, 180);
+  assert.equal(p.items[0].kind, 'Suero');
+  assert.equal(p.items[0].professionalId, String(s.doctor._id));
+  assert.equal(p.summary.unattributedUnits, 0);
   assert.equal(p.serums.items[0].professionalId, String(s.doctor._id));
   assert.equal(p.serums.items[0].appliedBy, 'Enfermera');
   assert.equal(p.byDoctor[0].serumApplications, 1);
@@ -716,4 +719,84 @@ test('«Recomendado por» del cobro identifica al doctor cuando la receta no lo 
   await wb.xlsx.load(state.payload);
   const sheet = wb.getWorksheet('Productos de recetas');
   assert.ok(sheet.getRows(1, sheet.rowCount).some((r) => r.values.includes('Sin receta vinculada')));
+});
+
+test('servicios y sueros vendidos con un doctor en «Recomendado por» entran en Productos, sueros y servicios', async () => {
+  const s = await seed();
+  const servicio = await H.makeProduct(s.clinicId, { name: 'Ecografía', category: 'servicio', salePrice: 40 });
+  const programa = await H.makeProduct(s.clinicId, { name: 'Paquete 5 sesiones', category: 'programa', salePrice: 200 });
+  const suero = await H.makeProduct(s.clinicId, { name: 'Suero vitamínico', category: 'insumo', salePrice: 80 });
+  s.record.followUps.push({ fecha: when('2026-01-14'), createdBy: s.doctor._id, recetaItems: [{ product: suero._id, name: 'Suero vitamínico', isSerum: true, quantity: 1 }] });
+  await s.record.save();
+  const fuSuero = s.record.followUps[s.record.followUps.length - 1];
+  const lineas = [
+    { product: servicio._id, productName: 'Ecografía', category: 'servicio', quantity: 1, unitPrice: 40, subtotal: 40, lineTotal: 40 },
+    { product: programa._id, productName: 'Paquete 5 sesiones', quantity: 1, unitPrice: 200, subtotal: 200, lineTotal: 200 },
+    { product: suero._id, productName: 'Suero vitamínico', quantity: 1, unitPrice: 80, subtotal: 80, lineTotal: 80 },
+  ];
+  await s.sale({ recommendedBy: s.doctor._id, receta: { followUp: fuSuero._id }, items: lineas, subtotal: 320, total: 320 });
+  let p = (await H.runController(ctrl.activity, s.req())).payload.productSales;
+  assert.deepEqual(p.items.map((r) => [r.product, r.kind, r.professional, r.total]).sort(), [
+    ['Ecografía', 'Servicio', 'Doctora', 40], ['Paquete 5 sesiones', 'Servicio', 'Doctora', 200], ['Suero vitamínico', 'Suero', 'Doctora', 80],
+  ]);
+  assert.equal(p.summary.total, 320);
+  assert.equal(p.summary.recommendedUnits, 2, 'el suero ya sale de la receta vinculada');
+
+  // Sin médico en «Recomendado por»: el suero de la receta sigue siendo de quien lo recetó;
+  // los servicios que no están en la receta no tienen doctor.
+  await Sale.deleteMany({});
+  await s.sale({ recommendedBy: s.nurse._id, receta: { followUp: fuSuero._id }, items: lineas, subtotal: 320, total: 320 });
+  p = (await H.runController(ctrl.activity, s.req())).payload.productSales;
+  assert.deepEqual(p.items.map((r) => [r.product, r.kind, r.source]), [['Suero vitamínico', 'Suero', 'Receta vinculada']]);
+  assert.equal(p.summary.unattributedUnits, 0, 'servicios y sueros no se presentan como compras sin prescriptor');
+
+  // Cuadra con la pestaña Recomendaciones: lo mismo, la misma doctora y el mismo importe.
+  await Sale.deleteMany({});
+  await s.sale({ recommendedBy: s.doctor._id, items: lineas, subtotal: 320, total: 320 });
+  const r = (await H.runController(ctrl.activity, s.req())).payload;
+  assert.equal(r.productSales.summary.total, r.summary.recommendedSales);
+});
+
+test('ranking por profesional: todos los doctores activos, detalle ítem por ítem y PDF sin importes', async () => {
+  const s = await seed();
+  const servicio = await H.makeProduct(s.clinicId, { name: 'Ecografía', category: 'servicio', salePrice: 40 });
+  await User.create({ name: 'Doctor Sin Ventas', email: 'sin@t.com', password: 'secreto123', clinics: [{ clinic: s.clinicId, role: 'doctor' }] });
+  await User.create({ name: 'Doctor Inactivo', email: 'ina@t.com', password: 'secreto123', active: false, clinics: [{ clinic: s.clinicId, role: 'doctor' }] });
+  await s.sale({ recommendedBy: s.doctor._id, items: [
+    { product: s.product._id, productName: 'Medicina', quantity: 2, unitPrice: 20, subtotal: 40, lineTotal: 40 },
+    { product: servicio._id, productName: 'Ecografía', category: 'servicio', quantity: 1, unitPrice: 40, subtotal: 40, lineTotal: 40 },
+  ], subtotal: 80, total: 80 });
+  await s.sale({ recommendedBy: s.doctor._id, items: [{ product: s.product._id, productName: 'Medicina', quantity: 3, unitPrice: 20, subtotal: 60, lineTotal: 60 }], subtotal: 60, total: 60 });
+  await Appointment.updateMany({ patient: s.patient._id }, { $set: { serviceItem: servicio._id, serviceName: 'Consulta general' } });
+  const r = (await H.runController(ctrl.activity, s.req({ vista: 'ranking' }))).payload;
+  assert.equal(r.recipes, undefined, 'la vista de la página no calcula recetas ni recomendaciones');
+  const nombres = r.productSales.byDoctor.map((d) => d.name);
+  assert.ok(nombres.includes('Doctor Sin Ventas'), 'aparecen todos los doctores activos');
+  assert.ok(!nombres.includes('Doctor Inactivo'));
+  const doc = r.productSales.byDoctor.find((d) => d.name === 'Doctora');
+  assert.deepEqual(doc.items.map((i) => [i.name, i.kind, i.quantity]), [['Medicina', 'Producto', 5], ['Ecografía', 'Servicio', 1]]);
+  assert.equal(doc.invoices, 2);
+  assert.deepEqual(doc.servicesDetail.map((i) => [i.name, i.quantity]), [['Consulta general', 3]], 'los servicios realizados de sus citas');
+
+  let html = '';
+  const ruta = require.resolve('puppeteer');
+  const original = require.cache[ruta];
+  require.cache[ruta] = { id: ruta, filename: ruta, loaded: true, exports: {
+    launch: async () => ({ newPage: async () => ({ setContent: async (h) => { html = h; }, pdf: async () => Buffer.from('%PDF-falso') }), close: async () => {} }),
+  } };
+  try {
+    const { res, state } = H.mockRes();
+    res.end = (buf) => { state.payload = buf; return res; };
+    await ctrl.doctorPdf(s.req({ doctor: String(s.doctor._id) }), res);
+    assert.equal(state.headers['Content-Type'], 'application/pdf', JSON.stringify(state.payload));
+    const texto = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+    assert.match(texto, /Profesional: Doctora/);
+    assert.match(texto, /Medicina Producto 5/);
+    assert.match(texto, /Ecografía Servicio 1/);
+    assert.doesNotMatch(texto, /\$/, 'el PDF no muestra importes');
+    const sinDoctor = await H.runController(ctrl.doctorPdf, s.req({}));
+    assert.equal(sinDoctor.statusCode, 400);
+  } finally {
+    if (original) require.cache[ruta] = original; else delete require.cache[ruta];
+  }
 });

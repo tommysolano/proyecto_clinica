@@ -39,5 +39,6 @@ router.get('/professionals', requireRole('admin', 'contabilidad', 'marketing'), 
 router.get('/professional-clinics', requireRole('admin', 'contabilidad', 'marketing'), professionals.clinics);
 router.get('/professional-activity', requireRole('admin', 'contabilidad', 'marketing'), professionals.activity);
 router.get('/professional-activity.xlsx', requireRole('admin', 'contabilidad', 'marketing'), professionals.excel);
+router.get('/professional-activity/doctor.pdf', requireRole('admin', 'contabilidad', 'marketing'), professionals.doctorPdf);
 
 module.exports = router;
