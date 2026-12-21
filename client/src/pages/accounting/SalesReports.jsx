@@ -11,7 +11,9 @@ import SalesDetailReport from './_SalesDetailReport';
 import DateInput from '../../components/DateInput';
 
 const COLORS = ['#10b981', '#0ea5e9', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899', '#14b8a6', '#f97316'];
-const METHOD_LABELS = { efectivo: 'Efectivo', tarjeta: 'Tarjeta', transferencia: 'Transferencia' };
+const METHOD_LABELS = { efectivo: 'Efectivo', tarjeta: 'Tarjeta', transferencia: 'Transferencia',
+  tarjeta_debito: 'Tarjeta débito', tarjeta_credito: 'Tarjeta crédito', tarjeta_sin_tipo: 'Tarjeta sin tipo',
+  deposito: 'Depósito', cheque: 'Cheque', otro: 'Otros' };
 
 /** Cabecera compartida por las dos vistas: rango y cambio de pestaña. */
 function Cabecera({ vista, setVista, rango, setRango }) {
@@ -155,6 +157,7 @@ export default function SalesReports() {
           rango={{ startDate: filters.startDate, endDate: filters.endDate }}
           categories={categories}
           products={products}
+          initialSelection={{ categories: filters.categories, products: filters.products }}
         />
       </div>
     );
@@ -234,13 +237,17 @@ export default function SalesReports() {
 
       {/* KPIs */}
       <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3">
-        <KPI label="Total vendido" value={`$${fmt(g.total)}`} color="text-emerald-700" />
-        <KPI label="Subtotal" value={`$${fmt(g.subtotal)}`} />
+        <KPI label="Ventas netas sin IVA" value={`$${fmt(g.subtotal)}`} color="text-emerald-700" />
+        <KPI label="Total con IVA" value={`$${fmt(g.total)}`} />
         <KPI label="IVA" value={`$${fmt(g.tax)}`} />
-        <KPI label="Descuentos" value={`$${fmt(g.discount)}`} color="text-amber-600" />
+        <KPI label="Descuentos sin IVA" value={`$${fmt(g.discount)}`} color="text-amber-600" />
         <KPI label="Documentos" value={data?.documentCount || 0} sub={`${g.count || 0} completados`} />
         <KPI label="Anulados" value={v.count || 0} sub={`$${fmt(v.total)}`} color="text-rose-600" />
       </div>
+
+      <p className="text-xs text-slate-600">
+        Las ventas netas sin IVA ya restan descuentos y anulaciones. Se comparan con los ingresos por ventas del mismo período y sucursal; otros ingresos y ajustes contables se concilian por separado.
+      </p>
 
       <div className="bg-white rounded-2xl shadow-md shadow-slate-200/60 overflow-x-auto">
         <div className="p-4">

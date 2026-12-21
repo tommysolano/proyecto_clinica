@@ -1,7 +1,5 @@
 'use strict';
-const mongoose = require('mongoose');
-const Journal = require('../models/JournalEntry');
-const Account = require('../models/ChartOfAccount');
+const { getStatementBalances, statementBalance, boundary } = require('./financialStatementBalances');
 
 const rounded = (value) => Math.round((Number(value) || 0) * 100);
 const money = (cents) => +(cents / 100).toFixed(2);
@@ -43,8 +41,7 @@ function calculateFromMovements(movements) {
     .reduce((total, row) => total + (nature === 'CREDIT'
       ? row.creditCents - row.debitCents : row.debitCents - row.creditCents), 0);
   const typeTotal = (type) => accounts.filter((row) => row.type === type && row.allowsMovement)
-    .reduce((total, row) => total + (row.nature === 'CREDITO'
-      ? row.creditCents - row.debitCents : row.debitCents - row.creditCents), 0);
+    .reduce((total, row) => total + statementBalance(row, row.debitCents, row.creditCents), 0);
   const resultCents = typeTotal('INGRESO') - typeTotal('COSTO') - typeTotal('GASTO');
   const makeRows = (definitions) => definitions.map(([label, roots, nature, sign]) => {
     const value = aggregate(roots, nature);
@@ -63,23 +60,14 @@ function calculateFromMovements(movements) {
   };
 }
 
-async function indirectCashFlow({ clinicId, startDate, endDate }) {
+async function indirectCashFlow({ clinicId, startDate, endDate, ...scope }) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate || '') || !/^\d{4}-\d{2}-\d{2}$/.test(endDate || ''))
     throw new Error('Se requieren fechas YYYY-MM-DD');
-  const from = new Date(`${startDate}T00:00:00.000Z`);
-  const through = new Date(`${endDate}T00:00:00.000Z`);
+  const from = boundary(startDate);
+  const through = boundary(endDate, true);
   if (!Number.isFinite(from.getTime()) || !Number.isFinite(through.getTime()) || from > through)
-    throw new Error('Rango de fechas inválido');
-  const endExclusive = new Date(through.getTime() + 86400000);
-  const clinic = new mongoose.Types.ObjectId(String(clinicId));
-  const [sums, chart] = await Promise.all([
-    Journal.aggregate([{ $match: { clinic, status: 'CONTABILIZADO', date: { $gte: from, $lt: endExclusive } } },
-      { $unwind: '$lines' }, { $group: { _id: '$lines.account', debit: { $sum: '$lines.debit' }, credit: { $sum: '$lines.credit' } } }]),
-    Account.find({ clinic }).select('code type nature allowsMovement').lean(),
-  ]);
-  const byId = new Map(chart.map((row) => [String(row._id), row]));
-  const movements = sums.map((row) => ({ ...byId.get(String(row._id)), debit: row.debit, credit: row.credit }))
-    .filter((row) => row.code);
+    throw new Error('Rango de fechas invalido');
+  const movements = await getStatementBalances(clinicId, { startDate, endDate, ...scope });
   return { from: startDate, through: endDate, ...calculateFromMovements(movements) };
 }
 

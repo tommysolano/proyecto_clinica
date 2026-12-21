@@ -22,8 +22,7 @@ const REPORT_TABS = [
   ['FLUJO_INDIRECTO', 'Flujo indirecto'],
 ];
 
-// Cómo se abre el reporte en columnas. "Sede" agrega las clínicas a las que el
-// usuario tiene acceso; el resto se queda en la sede activa.
+// Centros y sedes muestran la empresa completa; total y mes respetan el alcance activo.
 const BREAKDOWNS = [
   { key: 'none', label: 'Total del período' },
   { key: 'month', label: 'Por mes' },
@@ -133,7 +132,8 @@ export default function FinancialReports() {
         tab === 'BG'
           ? '/accounting-reports/supercias/balance-sheet.txt'
           : '/accounting-reports/supercias/income-statement.txt';
-      const params = tab === 'BG' ? { date: endDate } : { startDate, endDate };
+      const params = tab === 'BG' ? { date: endDate, breakdown: desgloseEfectivo }
+        : { startDate, endDate, breakdown: desgloseEfectivo };
       const r = await api.get(url, { params, responseType: 'blob' });
       const fname =
         tab === 'BG'
@@ -233,6 +233,11 @@ export default function FinancialReports() {
             </button>
           ))}
         </div>
+        {['costCenter', 'clinic'].includes(desgloseEfectivo) && tab !== 'FLUJO_INDIRECTO' && (
+          <p className="basis-full text-xs text-slate-500">
+            Este desglose muestra la empresa completa. Para comparar una sucursal con Ventas, usa su columna.
+          </p>
+        )}
       </div>
       {data && (
         <div className="bg-white rounded-xl p-4 shadow-sm overflow-hidden">

@@ -14,13 +14,10 @@
  */
 const { XML_DISCLAIMER } = require('../utils/sriForms/definitions');
 
-const JournalEntry = require('../models/JournalEntry');
-const ChartOfAccount = require('../models/ChartOfAccount');
+const { getStatementBalances, scopeForRequest } = require('../services/financialStatementBalances');
 const Invoice = require('../models/Invoice');
 const PurchaseInvoice = require('../models/PurchaseInvoice');
 const Clinic = require('../models/Clinic');
-const { startOfDay, endOfDay } = require('../utils/dates');
-const { asObjectId } = require('../utils/objectId');
 const { resolveReportRange, isMonthlyRange, invoiceFiscalDate, inRange } = require('../utils/reportDateRange');
 const { invoiceTaxBreakdown } = require('../utils/invoiceTaxBreakdown');
 
@@ -47,36 +44,9 @@ function escXml(s) {
   }[c]));
 }
 
-async function getBalances(clinicId, { startDate, endDate } = {}) {
-  const match = { clinic: asObjectId(clinicId), status: 'CONTABILIZADO' };
-  if (startDate || endDate) {
-    match.date = {};
-    if (startDate) match.date.$gte = startOfDay(startDate);
-    if (endDate) match.date.$lte = endOfDay(endDate);
-  }
-  const agg = await JournalEntry.aggregate([
-    { $match: match },
-    { $unwind: '$lines' },
-    {
-      $group: {
-        _id: '$lines.account',
-        debit: { $sum: '$lines.debit' },
-        credit: { $sum: '$lines.credit' },
-      },
-    },
-  ]);
-  const accounts = await ChartOfAccount.find({ clinic: clinicId });
-  const map = new Map(
-    accounts.map((a) => [String(a._id), { ...a.toObject(), debit: 0, credit: 0, balance: 0 }])
-  );
-  for (const r of agg) {
-    const a = map.get(String(r._id));
-    if (!a) continue;
-    a.debit = r.debit;
-    a.credit = r.credit;
-    a.balance = a.nature === 'DEBITO' ? r.debit - r.credit : r.credit - r.debit;
-  }
-  return Array.from(map.values());
+async function getBalances(req, dates) {
+  const consolidate = ['costCenter', 'clinic'].includes(req.query.breakdown);
+  return getStatementBalances(req.clinicId, { ...dates, ...await scopeForRequest(req, { consolidate }) });
 }
 
 /**
@@ -86,7 +56,7 @@ async function getBalances(clinicId, { startDate, endDate } = {}) {
 exports.balanceSheetTxt = async (req, res) => {
   try {
     const { date } = req.query;
-    const balances = await getBalances(req.clinicId, { endDate: date });
+    const balances = await getBalances(req, { endDate: date });
     const rows = balances
       .filter((a) => a.allowsMovement && ['ACTIVO', 'PASIVO', 'PATRIMONIO'].includes(a.type))
       .map((a) => `${a.code}|${(a.balance || 0).toFixed(2)}`);
@@ -108,7 +78,7 @@ exports.balanceSheetTxt = async (req, res) => {
 exports.incomeStatementTxt = async (req, res) => {
   try {
     const { startDate, endDate } = req.query;
-    const balances = await getBalances(req.clinicId, { startDate, endDate });
+    const balances = await getBalances(req, { startDate, endDate });
     const rows = balances
       .filter((a) => a.allowsMovement && ['INGRESO', 'COSTO', 'GASTO'].includes(a.type))
       .map((a) => `${a.code}|${(a.balance || 0).toFixed(2)}`);

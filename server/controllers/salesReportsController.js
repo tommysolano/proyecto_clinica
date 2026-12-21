@@ -84,72 +84,39 @@ const alcanceVentas = (req) => (req.companyClinicIds?.length
 /* ============================== RESUMEN ============================== */
 exports.summary = async (req, res) => {
   try {
-    const range = dateRange(req);
-    const productIds = await resolveProductIds(req);
-    const baseMatch = alcanceVentas(req);
-    if (range) baseMatch.createdAt = range;
-    if (productIds.length) baseMatch['items.product'] = { $in: productIds.map(oid) };
-
-    const completedMatch = { ...baseMatch, status: 'completada' };
-
-    // Resumen general (documentos completados)
-    const [general] = await Sale.aggregate([
-      { $match: completedMatch },
-      { $group: { _id: null, count: { $sum: 1 }, subtotal: { $sum: '$subtotal' }, discount: { $sum: '$discountTotal' }, tax: { $sum: '$taxAmount' }, total: { $sum: '$total' } } },
-    ]);
-
-    // Documentos anulados
-    const [voided] = await Sale.aggregate([
-      { $match: { ...baseMatch, status: 'anulada' } },
-      { $group: { _id: null, count: { $sum: 1 }, total: { $sum: '$total' } } },
-    ]);
-
-    // Resumen de cobros (cómo se cobró) por método de pago
-    const collections = await Sale.aggregate([
-      { $match: completedMatch },
-      { $group: { _id: '$paymentMethod', count: { $sum: 1 }, total: { $sum: '$total' } } },
-      { $sort: { total: -1 } },
-    ]);
-
-    // Ventas por servicio (a nivel de ítem)
-    const byService = await Sale.aggregate([
-      { $match: completedMatch },
-      { $unwind: '$items' },
-      ...(productIds.length ? [{ $match: { 'items.product': { $in: productIds.map(oid) } } }] : []),
-      { $group: { _id: '$items.product', name: { $first: '$items.productName' }, code: { $first: '$items.productCode' }, quantity: { $sum: '$items.quantity' }, total: { $sum: '$items.subtotal' }, discount: { $sum: '$items.discount' } } },
-      { $sort: { total: -1 } },
-    ]);
-
-    // Serie de tiempo por día
-    const timeSeries = await Sale.aggregate([
-      { $match: completedMatch },
-      { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } }, total: { $sum: '$total' }, count: { $sum: 1 } } },
-      { $sort: { _id: 1 } },
-    ]);
-
-    // Las mismas ventas que alimentan los indicadores, incluidas las anuladas.
-    const sales = await Sale.find(baseMatch)
-      .select('createdAt saleNumber clientName total status invoice')
-      .populate('invoice', 'estab ptoEmi secuencial estado')
-      .sort({ createdAt: -1, _id: -1 }).lean();
-    const documents = sales.map((s) => {
-      const invoice = s.invoice;
-      const number = invoice?.estab && invoice?.ptoEmi && invoice?.secuencial
-        ? `${invoice.estab}-${invoice.ptoEmi}-${invoice.secuencial}`
-        : (/^\d{3}-\d{3}-\d{9}$/.test(String(s.saleNumber || '')) ? s.saleNumber : '');
-      return { id: s._id, date: s.createdAt, saleNumber: s.saleNumber, invoiceNumber: number,
-        invoiceStatus: invoice?.estado || '', client: s.clientName, total: s.total, status: s.status };
-    });
-
-    res.json({
-      general: general || { count: 0, subtotal: 0, discount: 0, tax: 0, total: 0 },
-      voided: voided || { count: 0, total: 0 },
-      documentCount: (general?.count || 0) + (voided?.count || 0),
-      collections,
-      byService,
-      timeSeries: timeSeries.map((t) => ({ date: t._id, total: t.total, count: t.count })),
-      documents,
-    });
+    // Pantalla, detalle y Excel comparten documentos, impuestos y descuentos.
+    const report = await salesReport.buildSalesReport(req.clinicId, scopedQuery(req));
+    const r = report.resumen;
+    const general = { count: r.documentos - r.anuladas, subtotal: r.subtotal, discount: r.descuento,
+      tax: r.iva, total: r.total, received: r.cobrado, advanceUsed: r.anticipoUtilizado,
+      advanceCreated: r.anticipoGenerado, settled: r.liquidado, pending: r.pendiente };
+    const voidedDocs = report.documentos.filter((d) => d.anulada);
+    const voided = { count: voidedDocs.length, total: +voidedDocs.reduce((sum, d) => sum + d.total, 0).toFixed(2) };
+    const collections = Object.entries(r.porMetodo).filter(([method, amount]) => amount > 0 && !['credito', 'anticipo'].includes(method))
+      .map(([method, total]) => ({ _id: method, total })).sort((a, b) => b.total - a.total);
+    const services = new Map();
+    for (const line of report.detalle.filter((d) => d.estado === 'completada')) {
+      const row = services.get(line.productId) || { _id: line.productId, name: line.producto,
+        code: line.codigo, quantity: 0, total: 0, discount: 0 };
+      row.quantity += line.cantidad;
+      row.total = +(row.total + line.subtotal).toFixed(2);
+      row.discount = +(row.discount + line.descuento).toFixed(2);
+      services.set(line.productId, row);
+    }
+    const days = new Map();
+    const dateFormat = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Guayaquil', year: 'numeric', month: '2-digit', day: '2-digit' });
+    for (const doc of report.documentos.filter((d) => !d.anulada)) {
+      const date = dateFormat.format(new Date(doc.date));
+      const row = days.get(date) || { date, total: 0, count: 0 };
+      row.total = +(row.total + doc.total).toFixed(2); row.count++;
+      days.set(date, row);
+    }
+    const documents = report.documentos.map((d) => ({ id: d.id, date: d.date, saleNumber: d.numero,
+      invoiceNumber: d.factura, invoiceStatus: d.invoiceStatus, client: d.cliente, total: d.total, status: d.estado }))
+      .sort((a, b) => new Date(b.date) - new Date(a.date) || b.id.localeCompare(a.id));
+    res.json({ general, voided, documentCount: r.documentos, collections,
+      byService: [...services.values()].sort((a, b) => b.total - a.total),
+      timeSeries: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)), documents });
   } catch (e) { res.status(500).json({ message: e.message }); }
 };
 
@@ -389,7 +356,9 @@ exports.exportReportExcel = async (req, res) => {
       { header: 'Subtotal sin impuestos', key: 'sub', width: 16 },
       { header: 'IVA', key: 'iva', width: 12 },
       { header: 'Total', key: 'total', width: 13 },
-      { header: 'Cobrado', key: 'cobrado', width: 13 },
+      { header: 'Dinero recibido', key: 'cobrado', width: 16 },
+      { header: 'Anticipo utilizado', key: 'anticipoUtilizado', width: 18 },
+      { header: 'Anticipo generado', key: 'anticipoGenerado', width: 18 },
       { header: 'Saldo (CxC)', key: 'saldo', width: 13 },
       { header: 'Estado', key: 'estado', width: 12 },
       { header: 'Centro de costo', key: 'cc', width: 18 },
@@ -404,16 +373,17 @@ exports.exportReportExcel = async (req, res) => {
         s0: d.subtotal0, s15: d.subtotal15, s5: d.subtotal5, sOtra: d.subtotalOtraTarifa,
         sEx: d.subtotalExento, sNo: d.subtotalNoObjeto, sub: d.subtotal, desc: d.descuento, iva: d.iva,
         total: d.total, cobrado: d.cobrado, saldo: d.saldo, estado: d.estado,
+        anticipoUtilizado: d.anticipoUtilizado, anticipoGenerado: d.anticipoGenerado,
         // El centro de costo REAL con el que se registró la venta, por su nombre.
         cc: d.costCenterName || (d.costCenter ? String(d.costCenter) : ''),
         legacy: d.legacy ? 'SÍ (sin desglose)' : '',
       });
     }
-    ['s0', 's15', 's5', 'sOtra', 'sEx', 'sNo', 'desc', 'sub', 'iva', 'total', 'cobrado', 'saldo']
+    ['s0', 's15', 's5', 'sOtra', 'sEx', 'sNo', 'desc', 'sub', 'iva', 'total', 'cobrado', 'saldo', 'anticipoUtilizado', 'anticipoGenerado']
       .forEach((k) => { ws.getColumn(k).numFmt = MONEY; });
     // Nov-2026 (contador): fila de totales en todas las hojas; las anuladas no suman.
     const anulada = (row) => /anulad/i.test(String(row.getCell('estado').value || ''));
-    XL.agregarFilaTotales(ws, ['s0', 's15', 's5', 'sOtra', 'sEx', 'sNo', 'desc', 'sub', 'iva', 'total', 'cobrado', 'saldo'],
+    XL.agregarFilaTotales(ws, ['s0', 's15', 's5', 'sOtra', 'sEx', 'sNo', 'desc', 'sub', 'iva', 'total', 'cobrado', 'saldo', 'anticipoUtilizado', 'anticipoGenerado'],
       { label: 'TOTALES (sin anuladas)', excluir: anulada });
 
     // ── Detalle: una fila por línea (el total del documento NO se repite) ────────────────
@@ -502,7 +472,9 @@ exports.exportReportExcel = async (req, res) => {
       'Subtotal sin impuestos': data.resumen.subtotal,
       IVA: data.resumen.iva,
       Total: data.resumen.total,
-      Cobrado: data.resumen.cobrado,
+      'Dinero recibido': data.resumen.cobrado,
+      'Anticipo utilizado': data.resumen.anticipoUtilizado,
+      'Anticipo generado': data.resumen.anticipoGenerado,
       'Pendiente (CxC)': data.resumen.pendiente,
     });
     bloque('POR MÉTODO DE PAGO', data.resumen.porMetodo);
@@ -533,14 +505,14 @@ exports.exportReportExcel = async (req, res) => {
 exports.exportSalesSheetExcel = async (req, res) => {
   try {
     const range = dateRange(req);
-    const productIds = await resolveProductIds(req);
+    const report = await salesReport.buildSalesReport(req.clinicId, scopedQuery(req));
     const sales = await findSalesForSheet(req.clinicId, {
       range,
       costCenter: req.costCenterScope,
       branchClinicId: req.userClinicId,
       companyClinicIds: req.companyClinicIds,
       status: req.query.status,
-      productIds: productIds.map(oid),
+      saleIds: report.documentos.map((document) => oid(document.id)),
     });
     const wb = new ExcelJS.Workbook();
     addSalesSheet(wb, sales);

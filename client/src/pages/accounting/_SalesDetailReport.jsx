@@ -32,6 +32,7 @@ const METODOS = [
   ['tarjeta_sin_tipo', 'Tarjeta (sin tipo)'],
   ['cheque', 'Cheque'],
   ['otro', 'Otros'],
+  ['anticipo', 'Anticipo utilizado'],
 ];
 
 const ORIGEN_PAGO = {
@@ -39,10 +40,11 @@ const ORIGEN_PAGO = {
   COBRO_CXC: 'Cobro posterior (CxC)',
 };
 
-export default function SalesDetailReport({ rango, categories, products }) {
+export default function SalesDetailReport({ rango, categories, products, initialSelection }) {
   const [presets, setPresets] = useState([]);
   const [filters, setFilters] = useState({
-    preset: '', method: '', client: '', status: '', costCenter: '', categories: [], products: [],
+    preset: '', method: '', client: '', status: '', costCenter: '',
+    categories: initialSelection?.categories || [], products: initialSelection?.products || [],
   });
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -226,8 +228,11 @@ export default function SalesDetailReport({ rango, categories, products }) {
             <Stat title="Subtotal gravado" value={fmt(data.resumen.subtotalGravado)} />
             <Stat title="Descuento" value={fmt(data.resumen.descuento)} />
             <Stat title="IVA" value={fmt(data.resumen.iva)} />
-            <Stat title="Total" value={fmt(data.resumen.total)} color="text-slate-900" />
-            <Stat title="Cobrado" value={fmt(data.resumen.cobrado)} color="text-emerald-700" />
+            <Stat title="Ventas netas sin IVA" value={fmt(data.resumen.subtotal)} color="text-emerald-700" />
+            <Stat title="Total con IVA" value={fmt(data.resumen.total)} color="text-slate-900" />
+            <Stat title="Dinero recibido" value={fmt(data.resumen.cobrado)} color="text-emerald-700" />
+            <Stat title="Anticipo utilizado" value={fmt(data.resumen.anticipoUtilizado)} />
+            <Stat title="Anticipo generado" value={fmt(data.resumen.anticipoGenerado)} />
             <Stat title="Pendiente (CxC)" value={fmt(data.resumen.pendiente)} color="text-amber-700" />
           </div>
           <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-2">
@@ -262,7 +267,7 @@ export default function SalesDetailReport({ rango, categories, products }) {
                     <th className="px-2 py-2 text-right">Desc.</th>
                     <th className="px-2 py-2 text-right">IVA</th>
                     <th className="px-2 py-2 text-right">Total</th>
-                    <th className="px-2 py-2 text-right">Cobrado</th>
+                    <th className="px-2 py-2 text-right">Dinero recibido</th>
                     <th className="px-2 py-2 text-right">Saldo</th>
                     <th className="px-2 py-2 text-left">Estado</th>
                     <th className="px-2 py-2 text-right">Acciones</th>
@@ -307,7 +312,7 @@ export default function SalesDetailReport({ rango, categories, products }) {
                             )}
                             {malo && (
                               <span className="ml-1 text-[10px] font-bold text-rose-700 bg-rose-100 px-1.5 py-0.5 rounded"
-                                title="Total ≠ cobrado + saldo, o las líneas no suman el total">
+                                title="La liquidación o las líneas no coinciden con el total">
                                 NO CONCILIA
                               </span>
                             )}
@@ -419,9 +424,9 @@ export default function SalesDetailReport({ rango, categories, products }) {
                                   </tbody>
                                   <tfoot>
                                     <tr className="border-t border-slate-300 font-semibold">
-                                      <td className="px-2 py-1" colSpan={5}>Cobrado + saldo CxC</td>
+                                      <td className="px-2 py-1" colSpan={5}>Recibido + anticipo utilizado − generado + saldo CxC</td>
                                       <td className={`px-2 py-1 text-right font-mono ${!d.cuadra ? 'text-rose-700' : ''}`}>
-                                        {fmt(d.cobrado)} + {fmt(d.saldo)} = {fmt(d.cobrado + d.saldo)}
+                                        {fmt(d.cobrado)} + {fmt(d.anticipoUtilizado)} − {fmt(d.anticipoGenerado)} + {fmt(d.saldo)} = {fmt(d.liquidado + d.saldo)}
                                         {!d.cuadra && ` ≠ ${fmt(d.total)}`}
                                       </td>
                                     </tr>

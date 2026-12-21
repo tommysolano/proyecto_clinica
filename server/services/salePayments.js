@@ -12,7 +12,8 @@
  * parte es CxC, no ingreso cobrado. El saldo se toma de `Sale.balance` (la CxC), nunca de la
  * fila. Así se cumple siempre:
  *
- *     total = cobrado + saldo        (cobrado = pagos reales de la venta + cobros posteriores)
+ *     total = cobrado + anticipo utilizado - anticipo generado + saldo
+ *     cobrado = dinero recibido en la venta y cobros posteriores; el saldo previo va aparte.
  *
  * ── Cobros posteriores ──────────────────────────────────────────────────────────────────
  * Un cobro de la CxC vive en su propio `Payment` (type COBRO) y entra al reporte como una fila
@@ -30,7 +31,7 @@ const r2 = (n) => +Number(n || 0).toFixed(2);
 const TOL = 0.01;
 
 /** Métodos que el reporte muestra en columnas separadas. */
-const METHODS = ['efectivo', 'transferencia', 'deposito', 'tarjeta_debito', 'tarjeta_credito', 'cheque', 'otro'];
+const METHODS = ['efectivo', 'transferencia', 'deposito', 'tarjeta_debito', 'tarjeta_credito', 'cheque', 'otro', 'anticipo'];
 const CREDITO = 'credito';
 
 /** Método de reporte de una fila de pago de la venta (usa el SNAPSHOT de la tarjeta). */
@@ -43,6 +44,7 @@ function reportMethod(p) {
   if (p.method === 'efectivo') return 'efectivo';
   if (p.method === 'transferencia') return 'transferencia';
   if (p.method === CREDITO) return CREDITO;
+  if (p.method === 'anticipo') return 'anticipo';
   return 'otro';
 }
 
@@ -138,8 +140,11 @@ function normalizeSalePayments(sale, cobrosPosteriores = []) {
   }
 
   const saldo = r2(sale.balance || 0);
-  // Cobrado: TODO lo que no es la fila de crédito. Y el saldo viene de la CxC, no de la fila.
-  const cobrado = r2(rows.filter((x) => !x.esCredito).reduce((s, x) => s + x.amount, 0));
+  // Usar saldo previo liquida la venta, pero no es dinero nuevo recibido.
+  const anticipoUtilizado = r2(rows.filter((x) => x.method === 'anticipo').reduce((s, x) => s + x.amount, 0));
+  const anticipoGenerado = r2(sale.advanceCreated || 0);
+  const cobrado = r2(rows.filter((x) => !x.esCredito && x.method !== 'anticipo').reduce((s, x) => s + x.amount, 0));
+  const liquidado = r2(cobrado + anticipoUtilizado - anticipoGenerado);
   const credito = r2(rows.filter((x) => x.esCredito).reduce((s, x) => s + x.amount, 0));
 
   const porMetodo = {};
@@ -149,17 +154,20 @@ function normalizeSalePayments(sale, cobrosPosteriores = []) {
   }
   if (saldo > 0.005) porMetodo[CREDITO] = saldo;   // lo pendiente se informa como CxC
 
-  const esperado = r2(cobrado + saldo);
+  const esperado = r2(liquidado + saldo);
   const anulada = sale.status === 'anulada';
   return {
     rows,
     total,
     cobrado,
+    liquidado,
+    anticipoUtilizado,
+    anticipoGenerado,
     credito,
     saldo,
     porMetodo,
     legacy,
-    // Conciliación por venta: total = cobrado + saldo (una venta anulada no concilia por diseño).
+    // Total = recibido + anticipo usado - anticipo generado + saldo.
     cuadra: anulada || Math.abs(esperado - total) <= TOL,
     descuadre: anulada ? 0 : r2(total - esperado),
   };

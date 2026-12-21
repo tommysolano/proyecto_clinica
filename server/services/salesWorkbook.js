@@ -43,6 +43,8 @@ const SALES_COLUMNS = [
   { header: 'Tarjeta (sin tipo)', key: 'tarjetaSinTipo', width: 16 },
   { header: 'Crédito (CxC)', key: 'credito', width: 13 },
   { header: 'Otros', key: 'otros', width: 10 },
+  { header: 'Anticipo utilizado', key: 'anticipoUtilizado', width: 18 },
+  { header: 'Anticipo generado', key: 'anticipoGenerado', width: 18 },
   { header: 'Días crédito', key: 'creditDays', width: 12 },
   { header: 'Vence', key: 'dueDate', width: 12 },
   { header: 'Saldo pendiente', key: 'balance', width: 15 },
@@ -55,6 +57,7 @@ const SALES_COLUMNS = [
 const MONEY_KEYS = [
   ...CLAVES_DESGLOSE, 'efectivo', 'transferencia',
   'tarjetaCredito', 'tarjetaDebito', 'tarjetaSinTipo', 'credito', 'otros', 'balance',
+  'anticipoUtilizado', 'anticipoGenerado',
 ];
 
 /**
@@ -69,6 +72,7 @@ const COLUMNA = {
   tarjeta_debito: 'tarjetaDebito',
   tarjeta_sin_tipo: 'tarjetaSinTipo',
   credito: 'credito',
+  anticipo: 'anticipoUtilizado',
 };
 
 const DIFERIDO_LABEL = {
@@ -109,6 +113,8 @@ function salesSheetRow(s) {
     tarjetaSinTipo: porColumna.tarjetaSinTipo || 0,
     credito: porColumna.credito || 0,
     otros: porColumna.otros || 0,
+    anticipoUtilizado: porColumna.anticipoUtilizado || 0,
+    anticipoGenerado: Number(s.advanceCreated || 0),
     creditDays: dias === null ? '' : dias,
     dueDate: s.dueDate ? new Date(s.dueDate).toLocaleDateString('es-EC') : '',
     balance: Number(s.balance || 0),
@@ -148,12 +154,13 @@ function addSalesSheet(wb, sales, { title = 'Ventas' } = {}) {
  * @param {string[]} [opts.productIds] solo ventas que contengan alguno de estos productos
  */
 function findSalesForSheet(clinicId, { range, status, productIds, costCenter, branchClinicId,
-  companyClinicIds } = {}) {
+  companyClinicIds, saleIds } = {}) {
   const query = companyClinicIds?.length ? { clinic: { $in: companyClinicIds } }
     : branchClinicId && String(branchClinicId) !== String(clinicId)
       ? { $or: [{ clinic: clinicId, ...(costCenter ? { costCenter } : {}) }, { clinic: branchClinicId }] }
       : { clinic: clinicId, ...(costCenter ? { costCenter } : {}) };
   if (range) query.createdAt = range;
+  if (Array.isArray(saleIds)) query._id = { $in: saleIds };
   if (status) query.status = status;
   if (productIds && productIds.length) query['items.product'] = { $in: productIds };
   return Sale.find(query)

@@ -1,4 +1,5 @@
 const JournalEntry = require('../models/JournalEntry');
+const { getStatementBalances, scopeForRequest } = require('../services/financialStatementBalances');
 const ChartOfAccount = require('../models/ChartOfAccount');
 const Sale = require('../models/Sale');
 const PurchaseInvoice = require('../models/PurchaseInvoice');
@@ -245,80 +246,11 @@ async function resolveBreakdownColumns(mode, { clinicIds, startDate, endDate, us
 }
 
 /**
- * Sedes que puede leer el usuario. Solo se usa en el desglose "por sede": el resto de
- * los reportes siguen siendo de la sede activa.
- */
-async function readableClinicIds(req) {
-  const Clinic = require('../models/Clinic');
-  // Las sedes de la EMPRESA activa: la contabilidad de cada empresa es independiente.
-  const { sisterClinicsSync } = require('../utils/companies');
-  const empresa = new Set(sisterClinicsSync(req.userClinicId || req.clinicId).map(String));
-  const deEmpresa = (ids) => (empresa.size ? ids.filter((id) => empresa.has(String(id))) : ids);
-  if (req.user?.isSuperAdmin) return deEmpresa((await Clinic.find({ active: true }).select('_id').lean()).map((c) => c._id));
-  const ids = deEmpresa((req.user?.clinics || []).map((c) => c.clinic).filter(Boolean));
-  return ids.length ? ids : [asObjectId(req.clinicId)];
-}
-
-/**
  * Saldos por cuenta en el período. Con `mode` distinto de `none` devuelve además
  * `byColumn` (importe por mes / centro de costo / sede) para el reporte en columnas.
  */
-async function getAccountBalances(clinicId, { startDate, endDate, mode = 'none', clinicIds,
-  costCenter = null, branchClinicId = null } = {}) {
-  const ids = clinicIds?.length ? clinicIds.map(asObjectId) : [asObjectId(clinicId)];
-  const branch = branchClinicId && String(branchClinicId) !== String(clinicId) ? asObjectId(branchClinicId) : null;
-  if (branch && !ids.some((id) => String(id) === String(branch))) ids.push(branch);
-  const match = { clinic: { $in: ids }, status: 'CONTABILIZADO' };
-  if (startDate || endDate) {
-    match.date = {};
-    if (startDate) match.date.$gte = startOfDay(startDate);
-    if (endDate) match.date.$lte = endOfDay(endDate);
-  }
-  const bucket = breakdownExpr(mode);
-  const centerMatch = costCenter ? asObjectId(costCenter) : null;
-  const lineScope = centerMatch ? (branch
-    ? { $or: [{ clinic: asObjectId(clinicId), 'lines.costCenter': centerMatch }, { clinic: branch }] }
-    : { 'lines.costCenter': centerMatch }) : null;
-  const agg = await JournalEntry.aggregate([
-    { $match: match },
-    { $unwind: '$lines' },
-    // En el archivo importado manda el centro original; los asientos nuevos ya
-    // pertenecen a la sucursal que los registró.
-    ...(lineScope ? [{ $match: lineScope }] : []),
-    {
-      $group: {
-        _id: bucket ? { account: '$lines.account', bucket } : '$lines.account',
-        debit: { $sum: '$lines.debit' },
-        credit: { $sum: '$lines.credit' },
-      },
-    },
-  ]);
-  // El plan de cuentas es el de la sede activa (el resto de sedes comparten códigos).
-  const accounts = await ChartOfAccount.find({ clinic: { $in: ids } }).lean();
-  const byCode = new Map();
-  const accountToCode = new Map();
-  for (const account of accounts) {
-    accountToCode.set(String(account._id), String(account.code));
-    if (!byCode.has(String(account.code)) || String(account.clinic) === String(clinicId)) {
-      byCode.set(String(account.code), { ...account, debit: 0, credit: 0, balance: 0, byColumn: {} });
-    }
-  }
-  const usados = new Set();
-  for (const r of agg) {
-    const accountId = bucket ? r._id?.account : r._id;
-    const a = byCode.get(accountToCode.get(String(accountId)));
-    if (!a) continue;
-    a.debit += r.debit; a.credit += r.credit;
-    a.balance = accountBalanceFromNature(a, a.debit, a.credit);
-    if (bucket) {
-      const key = String(r._id?.bucket ?? SIN_CENTRO);
-      usados.add(key);
-      a.byColumn[key] = round2((a.byColumn[key] || 0) + accountBalanceFromNature(a, r.debit, r.credit));
-    }
-  }
-  const list = Array.from(byCode.values());
-  list.usados = usados;   // qué columnas tienen movimiento (para no pintar columnas vacías)
-  return list;
+async function getAccountBalances(clinicId, { mode = 'none', ...options } = {}) {
+  return getStatementBalances(clinicId, { ...options, bucket: breakdownExpr(mode) });
 }
 
 /**
@@ -394,12 +326,12 @@ function buildTypeTree(balances, type) {
     .map((r) => ({ ...r, type }));
 }
 
-const round2 = (n) => +(Number(n) || 0).toFixed(2);
+const round2 = (n) => +(Number(n) || 0).toFixed(2) || 0;
 
 exports.indirectCashFlow = async (req, res) => {
   try {
     const report = await indirectCashFlow({ clinicId: req.clinicId,
-      startDate: req.query.startDate, endDate: req.query.endDate });
+      startDate: req.query.startDate, endDate: req.query.endDate, ...await scopeForRequest(req) });
     res.json(report);
   } catch (error) {
     res.status(/fecha|rango/i.test(error.message) ? 400 : 500).json({ message: error.message });
@@ -420,14 +352,15 @@ exports.incomeStatement = async (req, res) => {
      * por centro de costo (más "Sin centro de costos"); `clinic`, una por sede.
      */
     const mode = ['month', 'costCenter', 'clinic'].includes(req.query.breakdown) ? req.query.breakdown : 'none';
-    // Solo el desglose por sede sale de la sede activa: el resto se queda en ella.
-    const clinicIds = req.companyClinicIds || (mode === 'clinic' ? await readableClinicIds(req) : null);
+    // Centros y sedes consolidan la empresa; mes y total respetan el alcance activo.
+    const scope = await scopeForRequest(req, { consolidate: ['costCenter', 'clinic'].includes(mode) });
+    const clinicIds = scope.clinicIds;
 
     // Sucursal ligada a un centro (middleware/accountingScope): el resultado de su centro.
     // Los desgloses por centro o por sede ya separan, así que muestran la empresa.
-    const costCenter = ['none', 'month'].includes(mode) ? req.costCenterScope : null;
+    const costCenter = scope.costCenter;
     const balances = await getAccountBalances(req.clinicId, { startDate, endDate, mode, clinicIds,
-      costCenter, branchClinicId: req.userClinicId });
+      costCenter, branchClinicId: scope.branchClinicId });
     const columns = mode === 'none'
       ? []
       : await resolveBreakdownColumns(mode, { clinicIds: clinicIds || [asObjectId(req.clinicId)], startDate, endDate, usados: balances.usados });
@@ -501,9 +434,10 @@ exports.balanceSheet = async (req, res) => {
      * una cifra que no significa nada.
      */
     const mode = ['costCenter', 'clinic'].includes(req.query.breakdown) ? req.query.breakdown : 'none';
-    const clinicIds = req.companyClinicIds || (mode === 'clinic' ? await readableClinicIds(req) : null);
+    const scope = await scopeForRequest(req, { consolidate: ['costCenter', 'clinic'].includes(mode) });
+    const clinicIds = scope.clinicIds;
     const balances = await getAccountBalances(req.clinicId, { endDate: date, mode, clinicIds,
-      costCenter: mode === 'none' ? req.costCenterScope : null, branchClinicId: req.userClinicId });
+      ...scope });
     const columns = mode === 'none'
       ? []
       : await resolveBreakdownColumns(mode, { clinicIds: clinicIds || [asObjectId(req.clinicId)], endDate: date, usados: balances.usados });
@@ -1804,8 +1738,9 @@ exports.financialIndicators = async (req, res) => {
   try {
     const { startDate, endDate } = req.query;
     // Balance (acumulado a la fecha de corte = endDate o ahora)
-    const cutoff = endDate ? new Date(endDate + 'T23:59:59.999') : new Date();
-    const balAccounts = await getAccountBalances(req.clinicId, { endDate: cutoff });
+    const cutoff = endDate || new Date();
+    const scope = await scopeForRequest(req);
+    const balAccounts = await getAccountBalances(req.clinicId, { endDate: cutoff, ...scope });
     const sumBy = (pred) => balAccounts.filter(pred).reduce((s, a) => s + (a.balance || 0), 0);
     const activoTotal = sumBy((a) => a.type === 'ACTIVO');
     const activoCorriente = sumBy((a) => a.code?.startsWith('1.1'));
@@ -1815,7 +1750,7 @@ exports.financialIndicators = async (req, res) => {
     const patrimonio = sumBy((a) => a.type === 'PATRIMONIO');
 
     // Estado de resultados (en el período)
-    const periodAccounts = await getAccountBalances(req.clinicId, { startDate: startDate ? new Date(startDate) : undefined, endDate: cutoff });
+    const periodAccounts = await getAccountBalances(req.clinicId, { startDate, endDate: cutoff, ...scope });
     const ingresos = periodAccounts.filter((a) => a.type === 'INGRESO').reduce((s, a) => s + (a.balance || 0), 0);
     const costos = periodAccounts.filter((a) => a.type === 'COSTO').reduce((s, a) => s + (a.balance || 0), 0);
     const gastos = periodAccounts.filter((a) => a.type === 'GASTO').reduce((s, a) => s + (a.balance || 0), 0);

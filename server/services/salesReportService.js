@@ -12,7 +12,7 @@
  *
  * Conciliación por venta, verificada en pruebas:
  *     Σ líneas = total del documento
- *     cobrado + saldo = total
+ *     recibido + anticipos utilizados - anticipos generados + saldo = total
  */
 const mongoose = require('mongoose');
 const Sale = require('../models/Sale');
@@ -118,8 +118,13 @@ async function buildSalesReport(clinicId, query = {}) {
   if (filters.user) match.createdBy = oid(filters.user);
   // Centro de costo de la VENTA (el que se resolvió contra su bodega al registrarla). El filtro
   // se recibía y no se aplicaba: el reporte "por centro" devolvía todo.
-  if (filters.costCenter) match.costCenter = filters.costCenter?.$in
-    ? { $in: filters.costCenter.$in.map(oid) } : oid(filters.costCenter);
+  if (filters.costCenter) {
+    const center = filters.costCenter?.$in
+      ? { $in: filters.costCenter.$in.map(oid) } : oid(filters.costCenter);
+    if (branchClinicId && !query.companyClinicIds?.length) {
+      match.$or = [{ clinic: oid(clinicId), costCenter: center }, { clinic: oid(branchClinicId) }];
+    } else match.costCenter = center;
+  }
   if (filters.warehouse) match.warehouse = oid(filters.warehouse);
 
   const seleccion = await resolveSelection(clinicId, {
@@ -179,6 +184,7 @@ async function buildSalesReport(clinicId, query = {}) {
       numero: s.saleNumber,
       factura: f ? numeroFactura(f) : (/^\d{3}-\d{3}-\d{9}$/.test(String(s.saleNumber || '')) ? s.saleNumber : ''),
       facturaId: f ? String(f._id) : null,
+      invoiceStatus: f?.estado || '',
       autorizacion: f?.autorizacion || '',
       cliente: s.clientName || '',
       identificacion: s.clientCedula || '',
@@ -194,6 +200,9 @@ async function buildSalesReport(clinicId, query = {}) {
       iva: dv.iva,
       total: dv.total,
       cobrado: anulada ? 0 : pay.cobrado,
+      liquidado: anulada ? 0 : pay.liquidado,
+      anticipoUtilizado: anulada ? 0 : pay.anticipoUtilizado,
+      anticipoGenerado: anulada ? 0 : pay.anticipoGenerado,
       saldo: anulada ? 0 : pay.saldo,
       estado: s.status,
       anulada,
@@ -209,8 +218,8 @@ async function buildSalesReport(clinicId, query = {}) {
     if (!pay.cuadra) {
       alertas.push({
         tipo: 'VENTA_DESCUADRADA', venta: s.saleNumber, valor: pay.descuadre,
-        mensaje: `La venta ${s.saleNumber} no concilia: total ${doc.total.toFixed(2)} ≠ cobrado `
-          + `${pay.cobrado.toFixed(2)} + saldo ${pay.saldo.toFixed(2)}.`,
+        mensaje: `La venta ${s.saleNumber} no concilia: total ${doc.total.toFixed(2)} ≠ aplicado `
+          + `${pay.liquidado.toFixed(2)} + saldo ${pay.saldo.toFixed(2)}.`,
       });
     }
 
@@ -234,7 +243,7 @@ async function buildSalesReport(clinicId, query = {}) {
         producto: it.productName || p?.name || '',
         cantidad: it.quantity,
         precio: r2(it.unitPrice),
-        descuento: r2(it.discount || 0),
+        descuento: r2(it.discountTaxBase ?? it.discount ?? 0),
         // Base de la línea (sin IVA, ya con el descuento) y su tarifa.
         subtotal: r2(it.taxBase ?? it.subtotal),
         tarifa: it.taxCategory === 'EXENTO' ? 'Exento'
@@ -287,6 +296,9 @@ async function buildSalesReport(clinicId, query = {}) {
     iva: r2(vivas.reduce((s, d) => s + d.iva, 0)),
     total: r2(vivas.reduce((s, d) => s + d.total, 0)),
     cobrado: r2(vivas.reduce((s, d) => s + d.cobrado, 0)),
+    liquidado: r2(vivas.reduce((s, d) => s + d.liquidado, 0)),
+    anticipoUtilizado: r2(vivas.reduce((s, d) => s + d.anticipoUtilizado, 0)),
+    anticipoGenerado: r2(vivas.reduce((s, d) => s + d.anticipoGenerado, 0)),
     pendiente: r2(vivas.reduce((s, d) => s + d.saldo, 0)),
     porMetodo: {},
     porCategoria: {},
@@ -314,12 +326,12 @@ async function buildSalesReport(clinicId, query = {}) {
     resumen.porCentroCosto[cc] = r2((resumen.porCentroCosto[cc] || 0) + d.total);
   }
 
-  // Conciliación global: cobrado + pendiente = total.
-  resumen.cuadra = Math.abs(r2(resumen.cobrado + resumen.pendiente) - resumen.total) <= 0.02;
+  // Conciliación global: lo liquidado a las ventas + pendiente = total.
+  resumen.cuadra = Math.abs(r2(resumen.liquidado + resumen.pendiente) - resumen.total) <= 0.02;
   if (!resumen.cuadra) {
     alertas.push({
-      tipo: 'RESUMEN_DESCUADRADO', valor: r2(resumen.total - resumen.cobrado - resumen.pendiente),
-      mensaje: 'El total no coincide con cobrado + pendiente.',
+      tipo: 'RESUMEN_DESCUADRADO', valor: r2(resumen.total - resumen.liquidado - resumen.pendiente),
+      mensaje: 'El total no coincide con recibido + anticipos utilizados - anticipos generados + pendiente.',
     });
   }
   if (resumen.legacy) {
@@ -344,7 +356,8 @@ function vacio(preset, filters, seleccion) {
     resumen: {
       documentos: 0, anuladas: 0, subtotal0: 0, subtotal15: 0, subtotal5: 0, subtotalOtraTarifa: 0,
       subtotalExento: 0, subtotalNoObjeto: 0, subtotalGravado: 0, subtotal: 0, descuento: 0, iva: 0,
-      total: 0, cobrado: 0, pendiente: 0, porMetodo: {}, porCategoria: {}, porProducto: {},
+      total: 0, cobrado: 0, liquidado: 0, anticipoUtilizado: 0, anticipoGenerado: 0,
+      pendiente: 0, porMetodo: {}, porCategoria: {}, porProducto: {},
       porCentroCosto: {}, legacy: 0, cuadra: true,
     },
     alertas: [],
