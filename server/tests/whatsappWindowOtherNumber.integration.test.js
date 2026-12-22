@@ -38,6 +38,64 @@ test.beforeEach(async () => { await H.resetDb(); });
 
 const TEL = '593989429136';
 
+test('baja de promociones permite respuesta individual dentro de 24h sin reactivar marketing', async () => {
+  const { clinicId } = await H.seedClinic();
+  const { api } = await numeros();
+  const conv = await entrante(clinicId, api, 1);
+  const Patient = require('../models/Patient');
+  const patient = await Patient.create({ clinic: clinicId, phone: TEL,
+    marketing: { whatsappOptIn: false, optOutAt: new Date(), optOutReason: 'keyword' } });
+  conv.patient = patient._id;
+  await conv.save();
+  const gw = fakeGateway();
+  try {
+    const send = (extra = {}) => messaging.send({ clinicId, channel: 'whatsapp', conversation: conv,
+      to: TEL, patient: patient._id, body: 'Te ayudamos con tu cita', manualReply: true, ...extra });
+    assert.equal((await send()).ok, true);
+    for (const extra of [{ manualReply: false }, { broadcast: true }, { isAutoReply: true }]) {
+      assert.equal((await send(extra)).reason, 'opt_out');
+    }
+    conv.blocked = true;
+    assert.equal((await send()).reason, 'blocked');
+    conv.blocked = false;
+    const qr = await WhatsappAccount.create({ label: 'Otra cuenta', connectionType: 'qr',
+      connectedPhone: '593991234567', enabled: true, status: 'connected' });
+    assert.equal((await send({ whatsappAccount: qr._id })).reason, 'opt_out');
+    conv.lastInboundAt = new Date(Date.now() - 25 * 3600000);
+    conv.window24hExpiresAt = messaging.computeWhatsappWindowExpiresAt(conv.lastInboundAt);
+    assert.equal((await send()).reason, 'opt_out');
+    assert.equal(gw.sent.length, 1);
+    const saved = await Patient.findById(patient._id);
+    assert.equal(saved.marketing.whatsappOptIn, false);
+    assert.ok(saved.marketing.optOutAt);
+  } finally { gw.restore(); }
+
+});
+
+test('call center puede responder desde el endpoint del chat a un paciente dado de baja', async () => {
+  const { clinicId, userId } = await H.seedClinic();
+  const { api } = await numeros();
+  const conv = await entrante(clinicId, api, 1);
+  const Patient = require('../models/Patient');
+  const patient = await Patient.create({ clinic: clinicId, phone: TEL,
+    marketing: { whatsappOptIn: false, optOutAt: new Date() } });
+  conv.patient = patient._id;
+  await conv.save();
+  const gw = fakeGateway();
+  const originalSend = messaging.send;
+  // Entrega síncrona en esta prueba para comprobar también el resultado del proveedor.
+  messaging.send = (args) => originalSend({ ...args, background: false });
+  try {
+    const req = H.mockReq(clinicId, userId, { body: 'Podemos agendarte mañana' },
+      { role: 'call_center', params: { id: String(conv._id) } });
+    req.user.name = 'Asesora';
+    const response = await H.runController(chatController.sendMessage, req);
+    assert.ok(response.statusCode < 400, JSON.stringify(response.payload));
+    assert.equal(gw.sent.length, 1);
+    assert.equal(gw.sent[0].body, req.body.body);
+  } finally { messaging.send = originalSend; gw.restore(); }
+});
+
 /** Los dos números de la clínica: el de la API es el principal, el QR es el de recepción. */
 async function numeros() {
   const api = await WhatsappAccount.create({

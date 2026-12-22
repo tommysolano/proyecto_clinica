@@ -2460,6 +2460,7 @@ exports.sendGalleryImage = async (req, res) => {
       mediaUrl: publicMediaUrl(req, img._id),
       mediaType: kind,
       mediaName: img.name,
+      manualReply: true,
       sentBy: req.user._id,
       sentByName: req.user.name,
       clientId: String(req.body.clientId || '').slice(0, 60),
@@ -3647,6 +3648,7 @@ exports.sendMessage = async (req, res) => {
             vars: req.body.templateVars || req.body.vars || [],
           }
         : null,
+      manualReply: true,
       sentBy: req.user._id,
       sentByName: req.user.name,
       // El mismo envío pedido dos veces (doble clic, reintento del navegador) se
@@ -6487,6 +6489,7 @@ exports.createQuotationFromChat = async (req, res) => {
       to: conv.phone,
       patient: conv.patient,
       body,
+      manualReply: true,
       sentBy: req.user._id,
       sentByName: req.user.name,
     });

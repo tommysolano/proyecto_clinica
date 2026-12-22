@@ -88,3 +88,43 @@ test('no acepta conteos negativos o no numéricos', async () => {
     assert.equal(r.statusCode, 400);
   }
 });
+
+test('corregir un item por Excel permite guardar y confirmar sin validar saldos negativos sin contar', async () => {
+  const s = await setup();
+  ok(await s.buy(10, s.A._id));
+  const first = ok(await s.run(inventory.startCount, { warehouse: s.A._id }));
+  ok(await s.run(inventory.updateCount, { items: [{ product: s.product._id, countedQty: 8 }] }, { id: first._id }));
+  ok(await s.run(inventory.confirmCount, {}, { id: first._id }));
+
+  const negative = await H.makeProduct(s.clinicId, { code: 'NEG', name: 'Saldo negativo' });
+  await InventoryLayer.create({ clinic: s.clinicId, product: negative._id, warehouse: s.A._id,
+    qtyInitial: -2, qtyRemaining: -2, unitCost: 5, date: H.docDate() });
+  const unchanged = await H.makeProduct(s.clinicId, { code: 'UNCHANGED', name: 'Sin contar' });
+  await kardex.receiveStock({ clinicId: s.clinicId, product: unchanged._id, warehouse: s.A._id,
+    quantity: 7, unitCost: 5, date: H.docDate(), userId: s.userId });
+  const count = ok(await s.run(inventory.startCount, { warehouse: s.A._id }));
+
+  const ExcelJS = require('exceljs');
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('Toma fisica');
+  ws.addRow(['Código', 'Toma física']);
+  ws.addRow([s.product.code, 0]);
+  ws.addRow([negative.code, null]);
+  ws.addRow([unchanged.code, null]);
+  const req = H.mockReq(s.clinicId, s.userId, {}, { params: { id: count._id } });
+  req.file = { buffer: Buffer.from(await wb.xlsx.writeBuffer()) };
+  const uploaded = ok(await H.runController(inventory.uploadCountSheet, req));
+  assert.equal(uploaded.resumen.actualizados, 1);
+  assert.equal(uploaded.resumen.sinContar, 2);
+  // La pantalla guarda todas las filas de nuevo al confirmar, incluidas las no contadas.
+  const saved = ok(await s.run(inventory.updateCount, { items: uploaded.count.items.map((it) => ({
+    product: it.product, countedQty: it.countedQty, counted: it.counted,
+  })) }, { id: count._id }));
+  assert.equal(saved.items.find((it) => String(it.product) === String(negative._id)).counted, false);
+  ok(await s.run(inventory.confirmCount, {}, { id: count._id }));
+  assert.equal((await s.stock(s.A)).qty, 0, 'cero explícito ajusta a cero');
+  for (const [product, qty] of [[negative, -2], [unchanged, 7]]) {
+    assert.equal((await kardex.currentStock({ clinicId: s.clinicId, product: product._id, warehouse: s.A._id })).qty, qty);
+  }
+  assert.equal(await InventoryMovement.countDocuments({ sourceModel: 'PhysicalCount', sourceRef: count._id }), 1);
+});

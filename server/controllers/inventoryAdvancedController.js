@@ -1558,7 +1558,19 @@ exports.updateCount = async (req, res) => {
         if (Array.isArray(pc.managedProducts) && (it.countedQty === '' || it.countedQty === null || it.countedQty === undefined)) {
           return res.status(400).json({ message: 'Completa la cantidad de cada producto habilitado; escribe 0 cuando no haya existencias.' });
         }
-        const contado = Number(it.countedQty ?? base.systemQty);
+        // «Sin contar» conserva el saldo, incluso si es negativo: no es una
+        // cantidad física ingresada y no se debe validar como tal.
+        const blank = it.countedQty === null || it.countedQty === undefined ||
+          (typeof it.countedQty === 'string' && it.countedQty.trim() === '');
+        if (it.counted === false || blank) {
+          base.counted = false;
+          base.countedQty = base.systemQty;
+          base.difference = 0;
+          base.adjustmentValue = 0;
+          if (it.notes !== undefined) base.notes = it.notes;
+          continue;
+        }
+        const contado = Number(it.countedQty);
         if (!Number.isFinite(contado) || contado < 0) return res.status(400).json({ message: 'La cantidad contada debe ser un número mayor o igual a cero.' });
         base.countedQty = contado;
         base.counted = it.counted !== undefined ? !!it.counted : true;

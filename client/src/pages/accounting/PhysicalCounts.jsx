@@ -109,10 +109,10 @@ export default function PhysicalCounts() {
     const items = selected.items.map((it) => {
       if (String(it.product) !== String(productId)) return it;
       if (it.automaticZero) return it;
-      if (Array.isArray(selected.managedProducts) && qty === '') {
+      if (qty === '') {
         return { ...it, countedQty: null, counted: false, difference: 0, adjustmentValue: 0 };
       }
-      const contado = qty === '' ? 0 : Number(qty);
+      const contado = Number(qty);
       const difference = +(contado - (it.systemQty || 0)).toFixed(4);
       return {
         ...it,
@@ -318,7 +318,7 @@ export default function PhysicalCounts() {
                         <td className="px-2 py-1 text-right font-mono">{it.systemQty}</td>
                         <td className="px-2 py-1 text-right">
                           <NumericInput disabled={!esBorrador || it.automaticZero}
-                            value={Array.isArray(selected.managedProducts) && !it.counted ? '' : it.countedQty}
+                            value={!it.counted ? '' : it.countedQty}
                             onChange={(e) => setCounted(it.product, e.target.value)}
                             className="w-20 border border-slate-200 rounded px-1 py-0.5 text-right" />
                         </td>

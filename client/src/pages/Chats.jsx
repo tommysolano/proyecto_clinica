@@ -340,6 +340,13 @@ function formatDateTimeEc(date) {
   });
 }
 
+function optOutBlocksReply(conv) {
+  if (!isOptedOut(conv)) return false;
+  const inbound = lastInboundDate(conv);
+  return conv?.channel !== 'whatsapp' || isWhatsappWindowClosed(conv) ||
+    !inbound || inbound.getTime() + 24 * 60 * 60 * 1000 <= Date.now();
+}
+
 function isOptedOut(conv) {
   const marketing = conv?.patient?.marketing;
   return Boolean(marketing?.optOutAt || marketing?.whatsappOptIn === false);
@@ -1380,13 +1387,14 @@ export default function Chats() {
   const sortedConversations = conversations;
   const activeWindowClosed = isWhatsappWindowClosed(activeConv);
   const activeOptedOut = isOptedOut(activeConv);
+  const activeOptOutBlocksReply = optOutBlocksReply(activeConv);
   const activeSendsMedia = channelSendsMedia(activeConv);
   const activeSendsTemplates = channelSendsTemplates(activeConv);
   // El compositor de texto está inhabilitado cuando no se puede escribir libre:
   // contacto bloqueado, ventana de 24h cerrada, opt-out, plantilla seleccionada
   // o una nota de voz preparada (que se envía sola).
   const composerDisabled =
-    !!activeConv?.blocked || activeWindowClosed || activeOptedOut ||
+    !!activeConv?.blocked || activeWindowClosed || activeOptOutBlocksReply ||
     !!templateDraft.name || attachmentDraft?.type === 'audio';
   // Mientras hay texto y foco, manda un latido cada 2,5 s. Al borrar, enviar,
   // cambiar de chat o desenfocar se apaga inmediatamente.
@@ -1451,7 +1459,7 @@ export default function Chats() {
     // salte por recarga o por dos pestañas abiertas).
     if (sending) return;
     const windowClosed = isWhatsappWindowClosed(activeConv);
-    const optedOut = isOptedOut(activeConv);
+    const optedOut = optOutBlocksReply(activeConv);
     if (optedOut) {
       toast.error('Contacto en opt-out');
       return;
@@ -2405,7 +2413,7 @@ export default function Chats() {
                   {activeOptedOut && (
                     <div className="mb-2 text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded px-2 py-1 flex items-center gap-1">
                       <HiOutlineExclamationTriangle className="w-4 h-4" />
-                      Contacto en opt-out. No se enviaran mensajes de marketing.
+                      Contacto dado de baja de promociones. Puedes responder manualmente dentro de la ventana de 24 horas.
                     </div>
                   )}
                   {activeWindowClosed && !activeOptedOut && !templateDraft.name && (() => {
@@ -2435,7 +2443,7 @@ export default function Chats() {
                     );
                   })()}
                   {(() => {
-                    if (activeWindowClosed || activeOptedOut || templateDraft.name) return null;
+                    if (activeWindowClosed || activeOptOutBlocksReply || templateDraft.name) return null;
                     const ms = windowMsRemaining(activeConv);
                     if (!ms || ms <= 0) return null; // null = no aplica (QR); <=0 = cerrada
                     return (
@@ -2927,7 +2935,7 @@ export default function Chats() {
                               // Se pueden sumar archivos a los ya preparados (hasta
                               // MAX_ADJUNTOS); no a una nota de voz, que viaja sola.
                               disabled={
-                                !!activeConv?.blocked || activeWindowClosed || activeOptedOut ||
+                                !!activeConv?.blocked || activeWindowClosed || activeOptOutBlocksReply ||
                                 !!templateDraft.name || attachingMedia || voiceNoteAttached ||
                                 (attachmentDraft ? 1 : 0) + extraAttachments.length >= MAX_ADJUNTOS
                               }
@@ -2954,7 +2962,7 @@ export default function Chats() {
                               type="button"
                               onClick={startRecording}
                               disabled={
-                                !!activeConv?.blocked || activeWindowClosed || activeOptedOut ||
+                                !!activeConv?.blocked || activeWindowClosed || activeOptOutBlocksReply ||
                                 !!templateDraft.name || attachingMedia || !!attachmentDraft
                               }
                               title="Grabar una nota de voz"
@@ -2979,7 +2987,7 @@ export default function Chats() {
                             disabled={
                               sending ||
                               !!activeConv?.blocked ||
-                              activeOptedOut ||
+                              activeOptOutBlocksReply ||
                               attachingMedia ||
                               (templateDraft.name.trim()
                                 ? false

@@ -995,6 +995,8 @@ async function send({
   broadcast = false,
   isAutoReply = false,
   ignoreOptOut = false,
+  // Solo las rutas de respuesta individual del chat activan esta excepción.
+  manualReply = false,
   source,
   // Cita de contexto (workflows de recordatorio/confirmación): permite rellenar
   // las variables {{servicio}}/{{fecha}}/{{hora}}/{{doctor}}/{{sede}} con datos reales.
@@ -1075,9 +1077,10 @@ async function send({
 
   const patientDoc = await resolvePatient({ clinicId, patient, conv, to: conv.phone || to });
   if (conv.blocked) return { ok: false, skipped: true, reason: 'blocked' };
-  if (!ignoreOptOut) {
-    const consentReason = optOutReasonFor(patientDoc, normalizedChannel);
-    if (consentReason) return { ok: false, skipped: true, reason: consentReason };
+  const consentReason = ignoreOptOut ? null : optOutReasonFor(patientDoc, normalizedChannel);
+  const individualReply = manualReply && !broadcast && !isAutoReply && normalizedChannel === 'whatsapp';
+  if (consentReason && !individualReply) {
+    return { ok: false, skipped: true, reason: consentReason };
   }
 
   // Resuelve el número (global) por el que se enviará. Determina además si aplica
@@ -1100,6 +1103,13 @@ async function send({
     }
     if (!account) account = await gateway.resolveAccountForConversation(conv);
     if (!account) return { ok: false, skipped: true, reason: 'provider_unavailable' };
+  }
+
+  // La baja de promociones permite atención individual durante las 24h,
+  // por el número al que escribió el paciente. No habilita campañas.
+  const serviceReply = individualReply && isWhatsappWindowOpen(conv, new Date(), account);
+  if (consentReason && !serviceReply) {
+    return { ok: false, skipped: true, reason: consentReason };
   }
 
   let templateInfo = normalizeTemplate(template, vars);
