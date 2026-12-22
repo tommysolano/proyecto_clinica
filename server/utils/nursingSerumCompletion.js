@@ -38,6 +38,11 @@ async function pendingNursingSerums(appointment) {
       continue;
     }
     for (const item of serums) {
+      // Corregir una receta después de aplicar alguna dosis la divide: la
+      // línea original queda completa con las aplicaciones históricas y otra
+      // conserva las dosis pendientes. La primera no exige una dosis nueva.
+      const prescribed = Math.max(0, Number(item.quantity) || 0);
+      if (prescribed > 0 && (item.administrations || []).length >= prescribed) continue;
       const resolved = (item.administrations || []).some((a) => new Date(a.at).getTime() >= since)
         || (item.noAplicaciones || []).some((a) => a.reason?.trim() && new Date(a.at).getTime() >= since);
       if (!resolved) pending.push({ followUpId: ref, itemId: String(item._id), name: item.name || 'Suero' });

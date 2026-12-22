@@ -93,6 +93,44 @@ test('una acción de otra visita no permite cerrar; una dosis actual basta para 
   ok(await H.runController(appt.nurseComplete, s.request()));
 });
 
+for (const applied of [true, false]) {
+  test(`receta corregida: ignora la línea histórica completa y exige resolver los dos sueros actuales (${applied ? 'aplicados' : 'no aplicados'})`, async () => {
+    const s = await seed({ extras: true });
+    const rec = await ClinicalRecord.findOne({ patient: s.patient._id });
+    const original = rec.followUps.id(s.recipes[0].followUpId).recetaItems.id(s.recipes[0].itemId);
+    original.quantity = 4;
+    original.administrations.push({ at: H.docDate(-7), by: s.nurse._id });
+    await rec.save();
+    // Corregir una receta de cuatro dosis tras la primera conserva esa dosis
+    // en una línea cerrada y crea otra línea para las tres restantes.
+    const { reescribirSueroDelSeguimiento } = require('../utils/sueroDeCita');
+    assert.equal(await reescribirSueroDelSeguimiento({ patientId: s.patient._id,
+      followUpId: s.recipes[0].followUpId, linea: { serumBase: { name: 'Cloruro', volumeMl: 250 },
+        serumComponents: [{ name: 'APIMEL 2ML AMP', quantity: 2 }] } }), 'reescrito');
+    const split = await ClinicalRecord.findOne({ patient: s.patient._id });
+    const items = split.followUps.id(s.recipes[0].followUpId).recetaItems;
+    assert.equal(items[0].quantity, 1);
+    assert.equal(items[1].quantity, 3);
+    s.recipes[0].itemId = String(items[1]._id);
+
+    let blocked = await H.runController(appt.nurseComplete, s.request());
+    assert.equal(blocked.statusCode, 409);
+    assert.equal(blocked.payload.pendingSerums.length, 2, 'solo los dos sueros actuales, no la línea histórica');
+    await s.action(1, true);
+    blocked = await H.runController(appt.nurseComplete, s.request());
+    assert.equal(blocked.statusCode, 409);
+    assert.equal(blocked.payload.pendingSerums.length, 1);
+    assert.equal(blocked.payload.pendingSerums[0].itemId, s.recipes[0].itemId);
+    await s.action(0, applied);
+    ok(await H.runController(appt.nurseComplete, s.request()));
+    assert.equal((await Appointment.findById(s.appointment._id)).status, 'completada');
+    const final = await ClinicalRecord.findOne({ patient: s.patient._id });
+    const historical = final.followUps.id(s.recipes[0].followUpId).recetaItems[0];
+    assert.equal(historical.administrations.length, 1, 'no se vuelve a aplicar la dosis antigua');
+    assert.equal(historical.administrations[0].at.getTime(), H.docDate(-7).getTime());
+  });
+}
+
 test('guardar un seguimiento de enfermería no evita el bloqueo ni cierra la cita', async () => {
   const s = await seed();
   ok(await H.runController(clinical.addFollowUp, H.mockReq(s.clinicId, s.nurse._id,
