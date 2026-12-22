@@ -44,7 +44,7 @@ test('cobros por cajero suma pagos mixtos y el abono posterior, sin sumar crédi
   assert.equal(after.payload.summary[0].byMethod.EFECTIVO, 100);
 });
 
-test('clasifica por punto asignado, incluye administradores sin cobros y separa el anticipo de call center', async () => {
+test('incluye administradores con punto y excluye completamente cobros de personal sin punto', async () => {
   const { clinicId, userId } = await H.seedClinic();
   const andres = new mongoose.Types.ObjectId();
   const andreina = new mongoose.Types.ObjectId();
@@ -73,15 +73,16 @@ test('clasifica por punto asignado, incluye administradores sin cobros y separa 
   const r = await H.runController(reports.collectionsByCashier, H.mockReq(clinicId, userId, {}, { query: { startDate: '2026-12-01', endDate: '2026-12-22' } }));
   assert.equal(r.statusCode, 200, JSON.stringify(r.payload));
   const d = r.payload;
-  assert.equal(d.total, 65);
+  assert.equal(d.total, 60);
   assert.equal(d.cashierTotal, 60);
-  assert.equal(d.otherTotal, 5);
+  assert.equal(d.otherTotal, undefined);
   assert.deepEqual(d.summary.map((x) => x.name), ['Carla', 'Andres']);
   assert.equal(d.summary[1].count, 0);
   assert.equal(d.summary[1].invoicedTotal, 100);
   assert.equal(d.summary[1].invoiceCount, 1);
-  assert.equal(d.otherSummary[0].name, 'Andreina');
-  assert.equal(d.events.find((e) => e.number === 'AC-2026-000004').origin, 'ANTICIPO_CITA');
+  assert.equal(d.otherSummary, undefined);
+  assert.equal(d.events.find((e) => e.number === 'AC-2026-000004'), undefined);
+  assert.equal(JSON.stringify(d).includes('Andreina'), false);
   assert.equal(d.products.length, 1);
   assert.equal(d.products[0].total, 100); // not repeated once per payment
   assert.equal(d.products[0].cashierName, 'Carla');
@@ -89,6 +90,7 @@ test('clasifica por punto asignado, incluye administradores sin cobros y separa 
 
 test('respeta sucursales, centros y límites del día de Ecuador independientemente del servidor', async () => {
   const { clinicId, userId } = await H.seedClinic();
+  await PuntoEmision.create({ clinic: clinicId, usuario: userId, establecimiento: '001', codigo: '001' });
   const branch = new mongoose.Types.ObjectId();
   const center = new mongoose.Types.ObjectId();
   const otherCenter = new mongoose.Types.ObjectId();
@@ -116,4 +118,42 @@ test('respeta sucursales, centros y límites del día de Ecuador independienteme
   assert.equal(company.payload.total, 40);
   request.query = { startDate: '2026-12-11', endDate: '2026-12-10' };
   assert.equal((await H.runController(reports.collectionsByCashier, request)).statusCode, 400);
+});
+
+test('incluye antiguos titulares aunque la asignación y sus documentos sean anteriores al período', async () => {
+  const { clinicId, userId } = await H.seedClinic();
+  const former = new mongoose.Types.ObjectId();
+  const formerOpener = new mongoose.Types.ObjectId();
+  const neverAssigned = new mongoose.Types.ObjectId();
+  await User.collection.insertMany([
+    { _id: userId, name: 'Titular actual', email: 'actual@test.local' },
+    { _id: former, name: 'Carla antigua titular', email: 'anterior@test.local' },
+    { _id: formerOpener, name: 'Antigua apertura de caja', email: 'caja@test.local' },
+    { _id: neverAssigned, name: 'Andreina', email: 'call@test.local' },
+  ]);
+  const point = await PuntoEmision.create({ clinic: clinicId, usuario: userId, establecimiento: '001', codigo: '002' });
+  await Invoice.collection.insertOne({ clinic: clinicId, createdBy: former, puntoEmision: point._id,
+    createdAt: new Date('2026-01-10T15:00:00Z'), estado: 'AUTORIZADO', importeTotal: 40 });
+  await require('../models/CashClosing').collection.insertOne({ clinic: clinicId, openedBy: formerOpener,
+    puntoEmision: point._id, date: new Date('2026-01-10T15:00:00Z') });
+  // A selected cashier is not evidence of assignment: only the actual operator is.
+  await Sale.collection.insertOne({ clinic: clinicId, createdBy: userId, cashier: neverAssigned,
+    puntoEmision: point._id, createdAt: new Date('2026-01-10T15:00:00Z'), status: 'completada', total: 1 });
+  await Payment.create([
+    { clinic: clinicId, number: 'COBRO-ANTIGUA', type: 'COBRO', date: new Date('2026-12-10T15:00:00Z'),
+      method: 'TRANSFERENCIA', total: 25, partyModel: 'Patient', createdBy: former },
+    { clinic: clinicId, number: 'COBRO-CALL', type: 'COBRO', date: new Date('2026-12-10T15:00:00Z'),
+      method: 'TRANSFERENCIA', total: 5, partyModel: 'Patient', createdBy: neverAssigned },
+  ]);
+  const request = H.mockReq(clinicId, userId, {}, { query: { startDate: '2026-12-01', endDate: '2026-12-22' } });
+  const r = await H.runController(reports.collectionsByCashier, request);
+  assert.equal(r.statusCode, 200, JSON.stringify(r.payload));
+  assert.equal(r.payload.summary.length, 3);
+  assert.equal(r.payload.total, 25);
+  assert.equal(r.payload.events.length, 1);
+  const row = r.payload.summary.find((s) => s.cashier === String(former));
+  assert.equal(row.points[0].series, '001-002');
+  assert.equal(row.points[0].historical, true);
+  assert.equal(row.invoiceCount, 0); // past invoices prove assignment, not period revenue
+  assert.equal(JSON.stringify(r.payload).includes('Andreina'), false);
 });

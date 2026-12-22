@@ -5,6 +5,8 @@ const BankTransaction = require('../models/BankTransaction');
 const PuntoEmision = require('../models/PuntoEmision');
 const User = require('../models/User');
 const Invoice = require('../models/Invoice');
+const CashClosing = require('../models/CashClosing');
+const CreditDebitNote = require('../models/CreditDebitNote');
 const { sucursalSri } = require('./puntoEmision');
 const { ecuadorBoundary } = require('./salesReportService');
 
@@ -42,15 +44,24 @@ async function buildCashierCollectionsReport(req) {
     JournalEntry.find({ ...reportScope(req, 'lines.costCenter'), source: 'COBRO', sourceModel: 'Sale',
       sourceAction: /^COLLECT:/, status: 'CONTABILIZADO', isReversed: false, date })
       .select('clinic date sourceRef createdBy lines totalDebit').lean(),
-    // Include assigned inactive points too: disabling a point must not erase its history.
-    PuntoEmision.find({ clinic: { $in: pointClinics }, usuario: { $ne: null } })
+    // Unassigned and inactive points can still have former holders in their documents.
+    PuntoEmision.find({ clinic: { $in: pointClinics } })
       .select('clinic usuario establecimiento codigo activo').lean(),
     Invoice.find({ ...scope, estado: 'AUTORIZADO', createdAt: date, reemplazadaPor: null })
       .select('createdBy importeTotal total').lean(),
   ]);
-  const [bankEntries, collectedSales] = await Promise.all([
+  const pointIds = points.map((p) => p._id);
+  const history = (model, owner) => model.aggregate([
+    { $match: { puntoEmision: { $in: pointIds }, [owner]: { $type: 'objectId' } } },
+    { $group: { _id: { point: '$puntoEmision', user: `$${owner}` } } },
+  ]);
+  const [bankEntries, collectedSales, ...historicalUsers] = await Promise.all([
     BankTransaction.find({ journalEntry: { $in: directEntries.map((j) => j._id) }, direction: 1 }).select('journalEntry').lean(),
     Sale.find({ ...scope, _id: { $in: directEntries.map((j) => j.sourceRef) }, status: 'completada' }).select('saleNumber').lean(),
+    // Assignment evidence is independent of the selected reporting dates. Use the
+    // actual operator, never the optional cashier selected on somebody else's sale.
+    history(Invoice, 'createdBy'), history(CashClosing, 'openedBy'),
+    history(Sale, 'createdBy'), history(CreditDebitNote, 'createdBy'),
   ]);
   const bankIds = new Set(bankEntries.map((b) => String(b.journalEntry)));
   const saleNumbers = new Map(collectedSales.map((s) => [String(s._id), s.saleNumber]));
@@ -76,16 +87,22 @@ async function buildCashierCollectionsReport(req) {
       j.totalDebit || j.lines?.reduce((n, l) => n + Number(l.debit || 0), 0),
       saleNumbers.get(String(j.sourceRef)), 'COBRO_VENTA', j.clinic, 'REGISTRADO_POR');
   }
-  const ids = [...new Set([...events.map((e) => e.cashier), ...points.map((p) => String(p.usuario)),
-    ...sales.map((s) => String(s.cashier || s.createdBy || '')), ...invoices.map((i) => String(i.createdBy || ''))].filter(Boolean))];
-  const users = await User.find({ _id: { $in: ids } }).select('name').lean();
-  const names = new Map(users.map((u) => [String(u._id), u.name]));
   const pointsByUser = new Map();
-  for (const p of points) {
-    const id = String(p.usuario);
+  const addHolder = (user, p) => {
+    if (!user) return;
+    const id = String(user);
     if (!pointsByUser.has(id)) pointsByUser.set(id, []);
-    pointsByUser.get(id).push({ clinic: String(p.clinic), series: `${p.establecimiento}-${p.codigo}`, active: p.activo });
+    const holderPoints = pointsByUser.get(id);
+    if (!holderPoints.some((entry) => entry.id === String(p._id))) holderPoints.push({ id: String(p._id), clinic: String(p.clinic),
+      series: `${p.establecimiento}-${p.codigo}`, active: p.activo, historical: String(p.usuario || '') !== id });
+  };
+  for (const p of points) addHolder(p.usuario, p);
+  const pointMap = new Map(points.map((p) => [String(p._id), p]));
+  for (const group of historicalUsers) {
+    for (const entry of group) addHolder(entry._id.user, pointMap.get(String(entry._id.point)));
   }
+  const users = await User.find({ _id: { $in: [...pointsByUser.keys()] } }).select('name').lean();
+  const names = new Map(users.map((u) => [String(u._id), u.name]));
   const totals = new Map();
   const rowFor = (id) => {
     const key = id || 'SIN_ASIGNAR';
@@ -95,6 +112,7 @@ async function buildCashierCollectionsReport(req) {
   };
   for (const id of pointsByUser.keys()) rowFor(id);
   for (const e of events) {
+    if (!pointsByUser.has(e.cashier)) continue;
     const row = rowFor(e.cashier);
     row.count++;
     row.total = round(row.total + e.amount);
@@ -103,6 +121,7 @@ async function buildCashierCollectionsReport(req) {
     e.isCashier = row.isCashier;
   }
   for (const invoice of invoices) {
+    if (!pointsByUser.has(String(invoice.createdBy || ''))) continue;
     const row = rowFor(invoice.createdBy ? String(invoice.createdBy) : null);
     row.invoiceCount++;
     row.invoicedTotal = round(row.invoicedTotal + Number(invoice.importeTotal || invoice.total || 0));
@@ -112,6 +131,7 @@ async function buildCashierCollectionsReport(req) {
   for (const s of sales) {
     if (s.createdAt < start || s.createdAt > end) continue;
     const cashier = String(s.cashier || s.createdBy || '');
+    if (!pointsByUser.has(cashier)) continue;
     const owner = rowFor(cashier);
     for (const item of s.items || []) {
       const key = `${cashier}|${item.product || item.productCode || item.productName}`;
@@ -124,11 +144,9 @@ async function buildCashierCollectionsReport(req) {
   }
   const rows = [...totals.values()].sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
   const summary = rows.filter((r) => r.isCashier);
-  const otherSummary = rows.filter((r) => !r.isCashier && (r.count || r.invoiceCount || [...products.values()].some((p) => p.cashier === r.cashier)));
   const cashierTotal = round(summary.reduce((n, r) => n + r.total, 0));
-  const otherTotal = round(otherSummary.reduce((n, r) => n + r.total, 0));
-  return { startDate: start, endDate: end, total: round(cashierTotal + otherTotal), cashierTotal, otherTotal,
-    summary, otherSummary, products: [...products.values()], events: events.sort((a, b) => b.date - a.date) };
+  return { startDate: start, endDate: end, total: cashierTotal, cashierTotal,
+    summary, products: [...products.values()], events: events.filter((e) => pointsByUser.has(e.cashier)).sort((a, b) => b.date - a.date) };
 }
 
 module.exports = { buildCashierCollectionsReport };

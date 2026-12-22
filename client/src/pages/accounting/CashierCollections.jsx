@@ -23,12 +23,12 @@ function ChartCard({ title, empty, children, note }) {
   </section>;
 }
 
-function SummaryTable({ rows, loading, other = false }) {
+function SummaryTable({ rows, loading }) {
   return <div className="overflow-x-auto"><table className="tbl w-full text-sm"><thead className="bg-slate-50"><tr>
-    <th className="px-3 py-2 text-left">{other ? 'Registrado por' : 'Cajero / punto de emisión'}</th>
+    <th className="px-3 py-2 text-left">Cajero / punto de emisión</th>
     {['Movimientos', 'Efectivo', 'Tarjeta', 'Transferencia', 'Otros', 'Total'].map((h) => <th key={h} className="px-3 py-2 text-right">{h}</th>)}
   </tr></thead><tbody>{rows.map((r) => <tr key={r.cashier || 'sin-asignar'} className="border-t border-slate-100">
-    <td className="px-3 py-2">{r.name}{!other && <span className="block text-xs text-slate-500">{r.points.map((p) => `${p.series}${p.active ? '' : ' (inactivo)'}`).join(', ') || 'Sin punto de emisión'}</span>}</td>
+    <td className="px-3 py-2">{r.name}<span className="block text-xs text-slate-500">{r.points.map((p) => `${p.series}${p.historical ? ' (asignación anterior)' : ''}${p.active ? '' : ' (inactivo)'}`).join(', ')}</span></td>
     <td className="px-3 py-2 text-right">{r.count}</td>
     {['EFECTIVO', 'TARJETA', 'TRANSFERENCIA'].map((m) => <td key={m} className="px-3 py-2 text-right">{fmt(r.byMethod[m])}</td>)}
     <td className="px-3 py-2 text-right">{fmt((r.byMethod.CHEQUE || 0) + (r.byMethod.DEPOSITO || 0) + (r.byMethod.OTRO || 0))}</td>
@@ -38,7 +38,7 @@ function SummaryTable({ rows, loading, other = false }) {
 
 export default function CashierCollections() {
   const [range, setRange] = useState({ startDate: startOfMonth(), endDate: today() });
-  const [data, setData] = useState({ total: 0, cashierTotal: 0, otherTotal: 0, summary: [], otherSummary: [], products: [], events: [] });
+  const [data, setData] = useState({ total: 0, summary: [], products: [], events: [] });
   const [loading, setLoading] = useState(true);
   const [selection, setSelection] = useState('cashiers');
   const [visible, setVisible] = useState(50);
@@ -61,8 +61,8 @@ export default function CashierCollections() {
     return () => controller.abort();
   }, []);
 
-  const matches = (r) => selection === 'all' || (selection === 'cashiers' ? r.isCashier : selection === 'others' ? !r.isCashier : r.cashier === selection);
-  const rows = [...data.summary, ...data.otherSummary].filter(matches).sort((a, b) => b.total - a.total);
+  const matches = (r) => r.isCashier && (selection === 'cashiers' || r.cashier === selection);
+  const rows = data.summary.filter(matches).sort((a, b) => b.total - a.total);
   const events = data.events.filter(matches);
   const total = rows.reduce((n, r) => n + r.total, 0);
   const byMethod = Object.keys(methods).map((method, i) => ({ method, name: methods[method], color: colors[i], total: events.filter((e) => e.method === method).reduce((n, e) => n + e.amount, 0) })).filter((r) => r.total > 0);
@@ -82,18 +82,18 @@ export default function CashierCollections() {
   const products = [...productMap.values()].sort((a, b) => b.total - a.total).slice(0, 12);
   const ranking = rows.filter((r) => r.total > 0);
   const billingRanking = rows.filter((r) => r.invoiceCount > 0).sort((a, b) => b.invoicedTotal - a.invoicedTotal);
-  const title = selection === 'cashiers' ? 'Cajeros con punto de emisión' : selection === 'others' ? 'Personal sin punto de emisión' : selection === 'all' ? 'Todo el personal' : rows[0]?.name || 'Persona seleccionada';
+  const title = selection === 'cashiers' ? 'Todos los cajeros' : rows[0]?.name || 'Cajero seleccionado';
 
   return <div className="space-y-4" aria-busy={loading}>
     <div><h1 className="text-2xl font-bold text-slate-800">Cobros por cajero</h1>
-      <p className="text-sm text-slate-500">Cajeros: todo el personal con punto de emisión asignado, incluidos administradores. Crédito y saldo a favor utilizado no suman como dinero nuevo.</p></div>
+      <p className="text-sm text-slate-500">Solo personal que tiene o tuvo un punto de emisión asignado, incluidos administradores. Crédito y saldo a favor utilizado no suman como dinero nuevo.</p></div>
     <form onSubmit={(e) => { e.preventDefault(); fetchData({ ...range }); }} className={`${card} flex flex-wrap items-end gap-3`}>
       <label className="text-sm text-slate-700">Desde<DateInput value={range.startDate} onChange={(e) => setRange({ ...range, startDate: e.target.value })} className={inputClass} /></label>
       <label className="text-sm text-slate-700">Hasta<DateInput value={range.endDate} onChange={(e) => setRange({ ...range, endDate: e.target.value })} className={inputClass} /></label>
       <button disabled={loading} className="px-4 py-2 bg-emerald-600 text-white rounded-lg disabled:opacity-50">{loading ? 'Cargando…' : 'Consultar'}</button>
       <label className="text-sm text-slate-700 min-w-0 w-full sm:w-auto">Ver análisis de<select value={selection} disabled={loading} onChange={(e) => { setSelection(e.target.value); setVisible(50); }} className={`${inputClass} w-full max-w-full`}>
-        <option value="cashiers">Todos los cajeros con punto de emisión</option><option value="all">Todo el personal</option><option value="others">Personal sin punto de emisión</option>
-        {[...data.summary, ...data.otherSummary].filter((r) => r.cashier).map((r) => <option key={r.cashier} value={r.cashier}>{r.name}</option>)}
+        <option value="cashiers">Todos los cajeros (actuales y anteriores)</option>
+        {data.summary.filter((r) => r.isCashier && r.cashier).map((r) => <option key={r.cashier} value={r.cashier}>{r.name}</option>)}
       </select></label>
     </form>
     {appliedRange && <p className="text-sm text-slate-500">Período consultado: {appliedRange.startDate} al {appliedRange.endDate} · {title}</p>}
@@ -122,17 +122,16 @@ export default function CashierCollections() {
         <p className="text-sm text-slate-500 mt-2">{rows.reduce((n, r) => n + r.invoiceCount, 0)} facturas · {money(rows.reduce((n, r) => n + r.invoicedTotal, 0))}</p>
       </ChartCard>
     </div>
-    <section className="bg-white rounded-xl border border-slate-200 overflow-hidden"><h2 className="p-3 font-semibold text-slate-800">Resumen · {title}</h2><SummaryTable rows={rows} loading={loading} other={selection === 'others'} /></section>
+    <section className="bg-white rounded-xl border border-slate-200 overflow-hidden"><h2 className="p-3 font-semibold text-slate-800">Resumen · {title}</h2><SummaryTable rows={rows} loading={loading} /></section>
     <section className={`${card} text-sm text-slate-600`}>
-      <h2 className="font-semibold text-slate-800 mb-2">Conciliación del período completo</h2>
-      <p>Con punto de emisión: <strong>{money(data.cashierTotal)}</strong> + sin punto de emisión: <strong>{money(data.otherTotal)}</strong> = total recibido: <strong>{money(data.total)}</strong>.</p>
-      <p className="mt-2">La clasificación usa la asignación actual de puntos, incluidos los inactivos. Cada movimiento conserva la persona que lo registró; en ventas se usa el cajero indicado o, si falta, su creador. Un pago dividido cuenta como varios movimientos.</p>
-      {data.otherSummary.length > 0 && <details className="mt-3"><summary className="cursor-pointer font-medium">Ver cobros sin punto de emisión ({data.otherSummary.length} personas)</summary><SummaryTable rows={data.otherSummary} other /></details>}
+      <h2 className="font-semibold text-slate-800 mb-2">Total de los cajeros del período</h2>
+      <p>Total cobrado por personal con asignación actual o anterior de un punto de emisión: <strong>{money(data.total)}</strong>.</p>
+      <p className="mt-2">Las asignaciones anteriores se identifican por sus registros de facturación, ventas y apertura de caja con punto de emisión. Cada cobro se atribuye a quien lo registró; en ventas se usa el cajero indicado o, si falta, su creador. Un pago dividido cuenta como varios movimientos.</p>
     </section>
     <section className="bg-white rounded-xl border border-slate-200 overflow-x-auto"><h2 className="p-3 font-semibold text-slate-800">Detalle de cobros · {title}</h2><table className="tbl w-full text-sm"><thead className="bg-slate-50"><tr>
       {['Fecha', 'Cajero / registrado por', 'Documento', 'Origen', 'Medio', 'Importe'].map((h) => <th key={h} className={`px-3 py-2 ${h === 'Importe' ? 'text-right' : 'text-left'}`}>{h}</th>)}
     </tr></thead><tbody>{events.slice(0, visible).map((e, i) => <tr key={`${e.origin}-${e.number}-${i}`} className="border-t border-slate-100">
-      <td className="px-3 py-2">{ecDate(e.date)}</td><td className="px-3 py-2" title={attributions[e.attribution]}>{e.cashierName}<span className="block text-xs text-slate-500">{e.isCashier ? 'Con punto de emisión' : 'Sin punto de emisión'}</span></td><td className="px-3 py-2 font-mono">{e.number || '—'}</td><td className="px-3 py-2">{origins[e.origin] || e.origin}</td><td className="px-3 py-2">{methods[e.method] || e.method}</td><td className="px-3 py-2 text-right">{fmt(e.amount)}</td>
+      <td className="px-3 py-2">{ecDate(e.date)}</td><td className="px-3 py-2" title={attributions[e.attribution]}>{e.cashierName}</td><td className="px-3 py-2 font-mono">{e.number || '—'}</td><td className="px-3 py-2">{origins[e.origin] || e.origin}</td><td className="px-3 py-2">{methods[e.method] || e.method}</td><td className="px-3 py-2 text-right">{fmt(e.amount)}</td>
     </tr>)}{!loading && !events.length && <tr><td colSpan={6} className="p-6 text-center text-slate-500">Sin cobros en el período</td></tr>}</tbody></table>
       {events.length > visible && <button className="p-4 text-sm text-emerald-700" onClick={() => setVisible((n) => n + 50)}>Mostrar más ({events.length - visible} restantes)</button>}
     </section>
