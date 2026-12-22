@@ -4,6 +4,11 @@ const H = require('./_integrationHelpers');
 const sale = require('../controllers/saleController');
 const reports = require('../controllers/accountingReportsController');
 const Sale = require('../models/Sale');
+const Payment = require('../models/Payment');
+const User = require('../models/User');
+const PuntoEmision = require('../models/PuntoEmision');
+const Invoice = require('../models/Invoice');
+const mongoose = require('mongoose');
 
 test.before(async () => { await H.startDb(); });
 test.after(async () => { await H.stopDb(); });
@@ -17,7 +22,9 @@ test('cobros por cajero suma pagos mixtos y el abono posterior, sin sumar crédi
     payments: [{ method: 'efectivo', amount: 60 }, { method: 'credito', amount: 40 }],
   }));
   assert.equal(created.statusCode, 201, JSON.stringify(created.payload));
-  const query = { startDate: new Date().toISOString().slice(0, 10), endDate: new Date().toISOString().slice(0, 10) };
+  await PuntoEmision.create({ clinic: clinicId, usuario: userId, establecimiento: '001', codigo: '001' });
+  const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Guayaquil', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  const query = { startDate: day, endDate: day };
   const before = await H.runController(reports.collectionsByCashier, H.mockReq(clinicId, userId, {}, { query }));
   assert.equal(before.statusCode, 200, JSON.stringify(before.payload));
   assert.equal(before.payload.total, 60);
@@ -35,4 +42,78 @@ test('cobros por cajero suma pagos mixtos y el abono posterior, sin sumar crédi
   assert.equal(after.payload.total, 100);
   assert.equal(after.payload.events.length, 2);
   assert.equal(after.payload.summary[0].byMethod.EFECTIVO, 100);
+});
+
+test('clasifica por punto asignado, incluye administradores sin cobros y separa el anticipo de call center', async () => {
+  const { clinicId, userId } = await H.seedClinic();
+  const andres = new mongoose.Types.ObjectId();
+  const andreina = new mongoose.Types.ObjectId();
+  await User.collection.insertMany([
+    { _id: userId, name: 'Carla', email: 'carla@test.local', clinics: [{ clinic: clinicId, role: 'administrador' }] },
+    { _id: andres, name: 'Andres', email: 'andres@test.local', clinics: [{ clinic: clinicId, role: 'administrador' }] },
+    { _id: andreina, name: 'Andreina', email: 'andreina@test.local', clinics: [{ clinic: clinicId, role: 'call_center' }] },
+  ]);
+  await PuntoEmision.create([
+    { clinic: clinicId, usuario: userId, establecimiento: '001', codigo: '001' },
+    { clinic: clinicId, usuario: andres, establecimiento: '002', codigo: '001', activo: false },
+  ]);
+  const date = new Date('2026-12-10T12:00:00-05:00');
+  await Payment.create({ clinic: clinicId, number: 'AC-2026-000004', type: 'COBRO', date,
+    method: 'TRANSFERENCIA', total: 5, partyModel: 'Patient', appointment: new mongoose.Types.ObjectId(), createdBy: andreina });
+  await Sale.collection.insertMany([
+    { clinic: clinicId, saleNumber: 'MIXTA', createdBy: andreina, cashier: userId, createdAt: date, status: 'completada', total: 100,
+      payments: [{ method: 'efectivo', amount: 30 }, { method: 'tarjeta', amount: 30 }, { method: 'credito', amount: 20 }, { method: 'anticipo', amount: 20 }],
+      items: [{ product: new mongoose.Types.ObjectId(), productName: 'Consulta', quantity: 1, lineTotal: 100 }] },
+    { clinic: clinicId, saleNumber: 'ANULADA', cashier: userId, createdAt: date, status: 'anulada', total: 500, paymentMethod: 'efectivo' },
+  ]);
+  await Invoice.collection.insertMany([
+    { clinic: clinicId, createdBy: andres, createdAt: date, estado: 'AUTORIZADO', importeTotal: 100 },
+    { clinic: clinicId, createdBy: andres, createdAt: date, estado: 'ANULADA', importeTotal: 900 },
+  ]);
+  const r = await H.runController(reports.collectionsByCashier, H.mockReq(clinicId, userId, {}, { query: { startDate: '2026-12-01', endDate: '2026-12-22' } }));
+  assert.equal(r.statusCode, 200, JSON.stringify(r.payload));
+  const d = r.payload;
+  assert.equal(d.total, 65);
+  assert.equal(d.cashierTotal, 60);
+  assert.equal(d.otherTotal, 5);
+  assert.deepEqual(d.summary.map((x) => x.name), ['Carla', 'Andres']);
+  assert.equal(d.summary[1].count, 0);
+  assert.equal(d.summary[1].invoicedTotal, 100);
+  assert.equal(d.summary[1].invoiceCount, 1);
+  assert.equal(d.otherSummary[0].name, 'Andreina');
+  assert.equal(d.events.find((e) => e.number === 'AC-2026-000004').origin, 'ANTICIPO_CITA');
+  assert.equal(d.products.length, 1);
+  assert.equal(d.products[0].total, 100); // not repeated once per payment
+  assert.equal(d.products[0].cashierName, 'Carla');
+});
+
+test('respeta sucursales, centros y límites del día de Ecuador independientemente del servidor', async () => {
+  const { clinicId, userId } = await H.seedClinic();
+  const branch = new mongoose.Types.ObjectId();
+  const center = new mongoose.Types.ObjectId();
+  const otherCenter = new mongoose.Types.ObjectId();
+  const foreign = new mongoose.Types.ObjectId();
+  const insert = (clinic, number, date, costCenter, total = 10) => ({ clinic, number, date: new Date(date), costCenter,
+    type: 'COBRO', status: 'REGISTRADO', partyModel: 'Patient', method: 'EFECTIVO', total, createdBy: userId });
+  await Payment.create([
+    insert(clinicId, 'FIRST', '2026-12-10T05:00:00.000Z', center),
+    insert(clinicId, 'LAST', '2026-12-11T04:59:59.999Z', center),
+    insert(clinicId, 'BEFORE', '2026-12-10T04:59:59.999Z', center, 500),
+    insert(clinicId, 'AFTER', '2026-12-11T05:00:00.000Z', center, 500),
+    insert(clinicId, 'OTHER-CENTER', '2026-12-10T15:00:00Z', otherCenter),
+    insert(branch, 'NEW-BRANCH', '2026-12-10T15:00:00Z', null),
+    insert(foreign, 'FOREIGN', '2026-12-10T15:00:00Z', center, 1000),
+  ]);
+  const query = { startDate: '2026-12-10', endDate: '2026-12-10' };
+  const request = H.mockReq(clinicId, userId, {}, { query });
+  request.userClinicId = branch;
+  request.costCenterScope = { $in: [center] };
+  const scoped = await H.runController(reports.collectionsByCashier, request);
+  assert.equal(scoped.statusCode, 200, JSON.stringify(scoped.payload));
+  assert.equal(scoped.payload.total, 30);
+  request.companyClinicIds = [clinicId, branch];
+  const company = await H.runController(reports.collectionsByCashier, request);
+  assert.equal(company.payload.total, 40);
+  request.query = { startDate: '2026-12-11', endDate: '2026-12-10' };
+  assert.equal((await H.runController(reports.collectionsByCashier, request)).statusCode, 400);
 });
