@@ -175,6 +175,7 @@ export default function PurchaseInvoices() {
   const [sort, setSort] = useState('fecha_desc');
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
+  const [resumen, setResumen] = useState({ totalComprado: 0, documentos: 0 });
   // Compras que coinciden con la búsqueda pero son de OTRO centro de costo (el listado de la
   // sucursal solo muestra el suyo; el ATS las incluye todas).
   const [otrosCentros, setOtrosCentros] = useState(0);
@@ -220,6 +221,7 @@ export default function PurchaseInvoices() {
       if (reqId !== reqRef.current) return;
       setList(r.data?.items || r.data || []);
       setTotal(r.data?.total ?? (r.data?.items?.length || 0));
+      setResumen(r.data?.resumen || { totalComprado: 0, documentos: 0 });
       setOtrosCentros(Number(r.data?.otrosCentros) || 0);
       loadPendingCount();
     } catch (e) { if (reqId === reqRef.current) toast.error(e.response?.data?.message || 'Error'); }
@@ -1222,6 +1224,13 @@ export default function PurchaseInvoices() {
           </tbody>
         </table>
        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-t border-emerald-200 bg-emerald-50" role="status" aria-live="polite">
+          <div>
+            <p className="text-sm font-semibold text-emerald-900">Total comprado</p>
+            <p className="text-xs text-emerald-800">{resumen.documentos} comprobante(s) · Todas las páginas de los filtros actuales · Excluye anuladas</p>
+          </div>
+          <span className="text-xl font-bold font-mono tabular-nums text-emerald-900">${fmt(resumen.totalComprado)}</span>
+        </div>
         {otrosCentros > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 border-t border-amber-200 bg-amber-50 text-sm text-amber-900">
             <span>

@@ -775,6 +775,16 @@ exports.list = async (req, res) => {
     total_asc: { total: 1 },
   };
   const sortBy = sortMap[sort] || sortMap.fecha_desc;
+  // Aggregate no convierte los ids de texto como find: reutilizar el filtro
+  // casteado mantiene proveedor, fechas y alcance iguales al listado.
+  const summaryQuery = PurchaseInvoice.find(filter);
+  summaryQuery.cast(PurchaseInvoice);
+  const [summary] = await PurchaseInvoice.aggregate([
+    { $match: { $and: [summaryQuery.getFilter(), { status: { $ne: 'ANULADA' } }] } },
+    { $group: { _id: null, totalComprado: { $sum: '$total' }, documentos: { $sum: 1 } } },
+    { $project: { _id: 0, totalComprado: { $round: ['$totalComprado', 2] }, documentos: 1 } },
+  ]);
+  const resumen = summary || { totalComprado: 0, documentos: 0 };
   const total = await PurchaseInvoice.countDocuments(filter);
   const items = await PurchaseInvoice.find(filter)
     .populate('supplier', 'ruc razonSocial')
@@ -792,7 +802,7 @@ exports.list = async (req, res) => {
     const sinCentro = { ...filter, $and: [{ clinic: req.clinicId }, ...filter.$and.slice(1)] };
     otrosCentros = Math.max(0, (await PurchaseInvoice.countDocuments(sinCentro)) - total);
   }
-  res.json({ items, total, pages: Math.ceil(total / limit), currentPage: parseInt(page), otrosCentros });
+  res.json({ items, total, pages: Math.ceil(total / limit), currentPage: parseInt(page), otrosCentros, resumen });
 };
 
 exports.get = async (req, res) => {
