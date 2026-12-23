@@ -14,6 +14,51 @@ const COLORS = ['#10b981', '#0ea5e9', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899'
 const METHOD_LABELS = { efectivo: 'Efectivo', tarjeta: 'Tarjeta', transferencia: 'Transferencia',
   tarjeta_debito: 'Tarjeta débito', tarjeta_credito: 'Tarjeta crédito', tarjeta_sin_tipo: 'Tarjeta sin tipo',
   deposito: 'Depósito', cheque: 'Cheque', otro: 'Otros' };
+const fmtUnits = (n) => Number(n || 0).toLocaleString('es-EC', { maximumFractionDigits: 6 });
+
+function UnidadesPorSucursal({ data }) {
+  const { centers, items, totalUnits } = data;
+  if (!items.length) return <p className="text-xs text-slate-400 text-center py-4">Sin unidades vendidas con los filtros seleccionados.</p>;
+  return (
+    <>
+      <ResponsiveContainer width="100%" height={260}>
+        <BarChart data={centers}>
+          <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
+          <XAxis dataKey="name" tick={{ fontSize: 10 }} />
+          <YAxis tick={{ fontSize: 11 }} />
+          <Tooltip formatter={(value) => [fmtUnits(value), 'Unidades']} />
+          <Bar dataKey="quantity" name="Unidades vendidas" radius={[4, 4, 0, 0]}>
+            {centers.map((c, i) => <Cell key={c.id} fill={COLORS[i % COLORS.length]} />)}
+          </Bar>
+        </BarChart>
+      </ResponsiveContainer>
+      <div className="overflow-auto max-h-80 mt-2">
+        <table className="w-full text-xs">
+          <caption className="sr-only">Unidades vendidas de cada ítem por centro de costo</caption>
+          <thead className="sticky top-0 bg-white text-slate-500"><tr>
+            <th className="px-2 py-1.5 text-left">Ítem</th>
+            {centers.map((c) => <th key={c.id} className="px-2 py-1.5 text-right">{c.name}</th>)}
+            <th className="px-2 py-1.5 text-right">Total unidades</th>
+          </tr></thead>
+          <tbody>{items.map((item) => (
+            <tr key={item.productId} className="border-t border-slate-100">
+              <td className="px-2 py-1.5 text-slate-700 min-w-40">{item.name}
+                {item.code && <span className="block text-[10px] text-slate-400">{item.code}</span>}
+              </td>
+              {centers.map((c) => <td key={c.id} className="px-2 py-1.5 text-right font-mono tabular-nums">{fmtUnits(item.byCostCenter[c.id])}</td>)}
+              <td className="px-2 py-1.5 text-right font-mono font-semibold tabular-nums">{fmtUnits(item.quantity)}</td>
+            </tr>
+          ))}</tbody>
+          <tfoot className="sticky bottom-0 bg-emerald-50 font-semibold text-emerald-900"><tr>
+            <td className="px-2 py-2">Total unidades</td>
+            {centers.map((c) => <td key={c.id} className="px-2 py-2 text-right font-mono tabular-nums">{fmtUnits(c.quantity)}</td>)}
+            <td className="px-2 py-2 text-right font-mono tabular-nums">{fmtUnits(totalUnits)}</td>
+          </tr></tfoot>
+        </table>
+      </div>
+    </>
+  );
+}
 
 /** Cabecera compartida por las dos vistas: rango y cambio de pestaña. */
 function Cabecera({ vista, setVista, rango, setRango }) {
@@ -172,8 +217,7 @@ export default function SalesReports() {
   const v = data?.voided || {};
   const collectionsData = (data?.collections || []).map((c) => ({ name: METHOD_LABELS[c._id] || c._id || 'Otro', value: c.total, count: c.count }));
   const topServices = (data?.byService || []).slice(0, 12).map((s) => ({ name: s.name || s.code || '—', total: s.total, quantity: s.quantity }));
-  const costCenterData = data?.byCostCenter || [];
-  const showCostCenters = Boolean(data?.scope?.company) && costCenterData.length > 0;
+  const unitsByCostCenter = data?.unitsByCostCenter || { centers: [], items: [], totalUnits: 0 };
   const emissionPointData = (data?.byEmissionPoint || []).map((p) => ({
     ...p, label: p.serie || 'Sin factura', name: p.serie ? `${p.serie}${p.name ? ` · ${p.name}` : ''}` : 'Sin factura',
   }));
@@ -273,24 +317,13 @@ export default function SalesReports() {
         </details>
       </div>
 
-      {/* Dic-2026: lo vendido por centro de costo (solo con «Toda la empresa») y por punto de
-          emisión (con un centro elegido, solo los puntos que vendieron en ese centro). */}
-      <div className={`grid grid-cols-1 ${showCostCenters ? 'lg:grid-cols-2' : ''} gap-4`}>
-        {showCostCenters && (
-          <div className="bg-white rounded-2xl shadow-md shadow-slate-200/60 p-4">
-            <h3 className="text-sm font-semibold text-slate-700 mb-2">Ventas por centro de costo (sucursal)</h3>
-            <ResponsiveContainer width="100%" height={260}>
-              <PieChart>
-                <Pie data={costCenterData} dataKey="total" nameKey="name" cx="50%" cy="50%" outerRadius={90} label={(e) => `$${fmt(e.value)}`}>
-                  {costCenterData.map((_, i) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
-                </Pie>
-                <Tooltip formatter={(val) => `$${fmt(val)}`} />
-                <Legend />
-              </PieChart>
-            </ResponsiveContainer>
-            <ResumenTabla primera="Centro de costo" filas={costCenterData} />
-          </div>
-        )}
+      {/* Unidades por ítem/sucursal y valores por punto de emisión, con los filtros actuales. */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="bg-white rounded-2xl shadow-md shadow-slate-200/60 p-4">
+          <h3 className="text-sm font-semibold text-slate-700 mb-1">Unidades vendidas por ítem y sucursal</h3>
+          <p className="text-xs text-slate-500 mb-2">Productos y servicios de los filtros seleccionados. Excluye ventas anuladas.</p>
+          <UnidadesPorSucursal data={unitsByCostCenter} />
+        </div>
         <div className="bg-white rounded-2xl shadow-md shadow-slate-200/60 p-4">
           <h3 className="text-sm font-semibold text-slate-700 mb-2">Ventas por punto de emisión</h3>
           <ResponsiveContainer width="100%" height={260}>

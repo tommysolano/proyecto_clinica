@@ -8,6 +8,8 @@ import { HiOutlineTrash } from 'react-icons/hi2';
 import { PRODUCT_TYPES } from '../constants/productCategories';
 import { nameMatches } from '../utils/nameSearch';
 import ApplicationConfigEditor from './ApplicationConfigEditor';
+import { useAuth } from '../context/AuthContext';
+import { canViewProductCosts } from '../utils/roles';
 
 const types = PRODUCT_TYPES;
 
@@ -120,6 +122,8 @@ export default function ProductFormModal({
   initialValues = null,
   products = [],
 }) {
+  const { role, user } = useAuth();
+  const showCosts = canViewProductCosts(role, user);
   const editingId = editingProduct?._id || null;
   const [productForm, setProductForm] = useState(emptyProduct);
   const [saving, setSaving] = useState(false);
@@ -237,7 +241,7 @@ export default function ProductFormModal({
         // Código vacío → el backend lo genera automáticamente.
         code: autoCode ? '' : (productForm.code || '').trim(),
         // El costo NO se digita: lo fija la compra (kardex). Se conserva el valor previo.
-        purchasePrice: isService ? 0 : (parseFloat(productForm.purchasePrice) || 0),
+        purchasePrice: showCosts ? (isService ? 0 : (parseFloat(productForm.purchasePrice) || 0)) : undefined,
         salePrices,
         salePrice: activo.price,
         stock: isService ? 0 : parseInt(productForm.stock) || 0,
@@ -472,7 +476,7 @@ export default function ProductFormModal({
               </div>
             </div>
           </div>
-          {editingId && productForm.category !== 'servicio' && (
+          {showCosts && editingId && productForm.category !== 'servicio' && (
             <div className="sm:col-span-2 text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5">
               Costo promedio actual (calculado por el kardex desde las compras):{' '}
               <b className="font-mono text-slate-700">${Number(editingProduct?.averageCost || 0).toFixed(2)}</b>. El costo no se digita: lo fija la factura de compra.

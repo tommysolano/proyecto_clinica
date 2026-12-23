@@ -8,6 +8,7 @@ import Modal from '../components/Modal';
 import PageHeader, { EmptyState } from '../components/PageHeader';
 import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
+import { canViewProductCosts } from '../utils/roles';
 import NumericInput from '../components/NumericInput';
 import SearchableSelect from '../components/SearchableSelect';
 import ProductSelect from '../components/ProductSelect';
@@ -29,7 +30,8 @@ const types = PRODUCT_TYPES;
 const emptyMovement = { product: '', type: 'entrada', quantity: '', reason: '', warehouse: '' };
 
 export default function Inventory() {
-  const { hasRole, restrictedAdmin } = useAuth();
+  const { hasRole, restrictedAdmin, role, user } = useAuth();
+  const showPurchasePrice = canViewProductCosts(role, user);
   const canWrite = !restrictedAdmin && hasRole('admin', 'contabilidad');
   const [catalogProducts, setCatalogProducts] = useState([]);
   const [transfers, setTransfers] = useState([]);
@@ -95,7 +97,7 @@ export default function Inventory() {
 
   const { items: products, setItems: setProducts, loading, reload: fetchProducts, pagination, loadMore } = useProgressiveList('/products', {
     search: debouncedSearch, category: categoryFilter, inventoryCategory: categoriaFilter || undefined,
-    lowStock: showLowStock || undefined, includeDisabled: 'true', includeLastPurchasePrice: 'true',
+    lowStock: showLowStock || undefined, includeDisabled: 'true', includeLastPurchasePrice: showPurchasePrice ? 'true' : undefined,
   }, { enabled: tab === 'products' });
   // Los formularios conservan acceso al catálogo completo, pero solo lo piden
   // al abrirse. Paginar la tabla no debe recortar las opciones de un traslado.
@@ -324,7 +326,7 @@ export default function Inventory() {
                     <th className="text-left px-6 py-3.5 text-xs font-semibold text-emerald-700 uppercase tracking-wider">Producto</th>
                     <th className="text-left px-6 py-3.5 text-xs font-semibold text-emerald-700 uppercase tracking-wider hidden md:table-cell">Tipo</th>
                     <th className="text-left px-6 py-3.5 text-xs font-semibold text-emerald-700 uppercase tracking-wider hidden lg:table-cell">Categoría</th>
-                    <th className="text-right px-6 py-3.5 text-xs font-semibold text-emerald-700 uppercase tracking-wider" title="Precio unitario de la última factura de compra registrada. Solo lectura.">Precio de compra</th>
+                    {showPurchasePrice && <th className="text-right px-6 py-3.5 text-xs font-semibold text-emerald-700 uppercase tracking-wider" title="Precio unitario de la última factura de compra registrada. Solo lectura.">Precio de compra</th>}
                     <th className="text-right px-6 py-3.5 text-xs font-semibold text-emerald-700 uppercase tracking-wider">Precio de venta</th>
                     <th className="text-right px-6 py-3.5 text-xs font-semibold text-emerald-700 uppercase tracking-wider">Stock</th>
                     <th className="text-right px-6 py-3.5 text-xs font-semibold text-emerald-700 uppercase tracking-wider">Acciones</th>
@@ -332,9 +334,9 @@ export default function Inventory() {
                 </thead>
                 <tbody>
                   {loading ? (
-                    <tr><td colSpan="8" className="text-center py-10 text-slate-500">Cargando...</td></tr>
+                    <tr><td colSpan={showPurchasePrice ? 8 : 7} className="text-center py-10 text-slate-500">Cargando...</td></tr>
                   ) : products.length === 0 ? (
-                    <tr><td colSpan="8"><EmptyState icon={HiOutlineCube} title="No se encontraron productos" hint="Ajusta la búsqueda o crea un nuevo producto." /></td></tr>
+                    <tr><td colSpan={showPurchasePrice ? 8 : 7}><EmptyState icon={HiOutlineCube} title="No se encontraron productos" hint="Ajusta la búsqueda o crea un nuevo producto." /></td></tr>
                   ) : (
                     products.map((p) => (
                       <tr key={p._id} className={`border-b border-emerald-50 hover:bg-emerald-50/30 transition-colors ${p.disabled ? 'opacity-60' : ''}`}>
@@ -349,9 +351,9 @@ export default function Inventory() {
                         </td>
                         <td className="px-6 py-3.5 text-sm text-slate-600 hidden md:table-cell capitalize">{types[p.category] || p.category}</td>
                         <td className="px-6 py-3.5 text-sm text-slate-600 hidden lg:table-cell">{p.inventoryCategory?.name || p.categoria || '—'}</td>
-                        <td className="px-6 py-3.5 text-sm text-slate-600 text-right whitespace-nowrap" title="Solo lectura. Se actualiza desde las facturas de compra.">
+                        {showPurchasePrice && <td className="px-6 py-3.5 text-sm text-slate-600 text-right whitespace-nowrap" title="Solo lectura. Se actualiza desde las facturas de compra.">
                           {p.lastPurchasePrice == null ? '—' : `$${Number(p.lastPurchasePrice).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`}
-                        </td>
+                        </td>}
                         <td className="px-6 py-3.5 text-sm text-slate-800 text-right">${p.salePrice.toFixed(2)}</td>
                         <td className="px-6 py-3.5 text-right">
                           {p.unlimited ? (

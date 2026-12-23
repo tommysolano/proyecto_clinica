@@ -6024,6 +6024,7 @@ async function crearCitasDesdeChat(req, res) {
           startTime: req.body.startTime,
           reason: req.body.reason,
           serviceItem: req.body.serviceItem,
+          derivationOf: req.body.derivationOf,
           services: req.body.services || [],
           clinic: req.body.clinic,
         }];
@@ -6175,6 +6176,8 @@ async function crearCitasDesdeChat(req, res) {
      * entera, y así salían citas repetidas. Ahora o se crean todas, o ninguna.
      */
     const preparadas = [];
+    const pendientesPorPaciente = new Map();
+    const derivacionesElegidas = new Set();
     for (const a of filas) {
       const patientId = a.patient;
       // ¿ESTA cita es de otra persona? De ahí cuelga el motivo por defecto: quien
@@ -6245,6 +6248,37 @@ async function crearCitasDesdeChat(req, res) {
       if (!destino.ok) return res.status(destino.status).json({ message: destino.message });
       const targetClinic = destino.clinicId;
 
+      // El CRM debe acreditar a quien escribió la indicación, no al último
+      // profesional de una consulta con varios turnos. Nunca confiar en un
+      // doctor enviado por el navegador ni aceptar una derivación de otro paciente.
+      let derivacion = null;
+      if (a.derivationOf) {
+        if (!mongoose.isValidObjectId(a.derivationOf)) {
+          return res.status(400).json({ message: 'La derivación seleccionada no es válida.' });
+        }
+        const pid = String(patientId);
+        if (!pendientesPorPaciente.has(pid)) {
+          pendientesPorPaciente.set(pid, await require('../services/pendientesDelPaciente').derivacionesPendientes(patientId));
+        }
+        derivacion = pendientesPorPaciente.get(pid).find((d) =>
+          String(d.derivationOf) === String(a.derivationOf)
+          && String(d.serviceItem) === String(servicioAgenda._id));
+        if (!derivacion || !derivacion.doctor) {
+          return res.status(400).json({ message: 'La derivación ya fue agendada o no corresponde al paciente y servicio seleccionados. Actualiza las derivaciones.' });
+        }
+        if (derivacionesElegidas.has(derivacion.key)) {
+          return res.status(400).json({ message: 'La misma derivación no puede agendarse dos veces en la tanda.' });
+        }
+        const origen = await Appointment.findById(derivacion.derivationOf).select('clinic').lean();
+        const companies = require('../utils/companies');
+        await companies.ensureCompanyCache();
+        const sedes = companies.sisterClinicsSync(targetClinic, { includeInactive: true });
+        if (!origen || !(sedes.length ? sedes : [String(targetClinic)]).map(String).includes(String(origen.clinic))) {
+          return res.status(400).json({ message: 'La derivación no pertenece a la empresa de la sucursal seleccionada.' });
+        }
+        derivacionesElegidas.add(derivacion.key);
+      }
+
       /**
        * LOS BLOQUEOS DE HORARIO TAMBIÉN CORTAN AQUÍ.
        *
@@ -6284,13 +6318,13 @@ async function crearCitasDesdeChat(req, res) {
       }
 
       preparadas.push({
-        a, patientId, esParaOtro, localDate, serviceItems, servicioAgenda, extrasDeCita, targetClinic,
+        a, patientId, esParaOtro, localDate, serviceItems, servicioAgenda, extrasDeCita, targetClinic, derivacion,
       });
     }
 
     // Toda la tanda pasó: ahora sí se escribe.
     for (const {
-      a, patientId, esParaOtro, localDate, serviceItems, servicioAgenda, extrasDeCita, targetClinic,
+      a, patientId, esParaOtro, localDate, serviceItems, servicioAgenda, extrasDeCita, targetClinic, derivacion,
     } of preparadas) {
       await require('../models/AppointmentServiceItem')
         .updateOne({ _id: servicioAgenda._id }, { $inc: { usageCount: 1 } })
@@ -6314,7 +6348,7 @@ async function crearCitasDesdeChat(req, res) {
         a.serviceItem,
         ...(Array.isArray(a.additionalServices) ? a.additionalServices : []),
       ]);
-      const appointment = await require('../services/appointmentAdvances').createAppointment({
+      const appointmentData = {
         clinic: targetClinic,
         patient: patientId,
         date: localDate,
@@ -6345,7 +6379,26 @@ async function crearCitasDesdeChat(req, res) {
         // Deja rastro del chat de origen: el panel de Supervisión cuenta por aquí
         // las citas que produjo el call center.
         conversation: conv._id,
-      }, req);
+      };
+      const advances = require('../services/appointmentAdvances');
+      const appointment = derivacion
+        ? await require('../utils/accounting').runInTransaction(async (session) => {
+          const Referral = require('../models/Referral');
+          const referral = new Referral({
+            clinic: targetClinic, patient: patientId, fromDoctor: derivacion.doctor,
+            specialty: servicioAgenda.name || '',
+            reason: `Derivación del doctor: ${servicioAgenda.name || 'servicio de agenda'}`,
+            status: 'agendada',
+          });
+          const cita = await advances.createAppointment({ ...appointmentData,
+            origin: 'referral', referral: referral._id, derivationSource: derivacion.derivationOf,
+          }, req, { session });
+          referral.appointment = cita._id;
+          await referral.save({ session });
+          cita.$session(null);
+          return cita;
+        })
+        : await advances.createAppointment(appointmentData, req);
       // Solo la primera de cada persona puede ser "primera visita".
       primerasVisitas.set(String(patientId), false);
       created.push(appointment);

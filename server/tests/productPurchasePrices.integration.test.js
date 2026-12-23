@@ -38,6 +38,65 @@ test('productos y servicios muestran el último precio ingresado, incluso de una
   assert.equal(Object.hasOwn(plain.payload[0], 'lastPurchasePrice'), false, 'otros selectores no consultan el historial');
 });
 
+test('solo director general, contabilidad, asistente contable y super admin reciben costos', async () => {
+  const clinic = id(), p = await product(clinic, 'Privado', { averageCost: 12.34 });
+  await purchase(clinic, '2026-01-01', [item(p, 7.25)]);
+  const { VALID_ROLES } = require('../constants/roles');
+  for (const role of VALID_ROLES) {
+    const allowed = ['admin', 'contabilidad', 'asistente_contable'].includes(role);
+    for (const query of [
+      { includeLastPurchasePrice: 'true' },
+      { includeLastPurchasePrice: 'true', paged: '1', limit: '1' },
+      { ligero: '1', includeLastPurchasePrice: 'true' },
+    ]) {
+      const req = H.mockReq(clinic, id(), {}, { role, query });
+      // Un rol administrativo en otra sede no habilita los costos en la sesión actual.
+      req.user.clinics = [{ clinic, role: 'admin' }];
+      const result = await H.runController(products.getProducts, req);
+      assert.equal(result.statusCode, 200, `${role}: ${JSON.stringify(result.payload)}`);
+      const row = result.payload.items?.[0] || result.payload[0];
+      assert.equal(row.salePrice, 10, role);
+      for (const field of ['purchasePrice', 'averageCost', 'lastPurchasePrice']) {
+        assert.equal(Object.hasOwn(row, field), allowed, `${role}: ${field}`);
+      }
+      if (allowed) assert.equal(row.lastPurchasePrice, 7.25);
+    }
+    const detail = await H.runController(products.getProduct,
+      H.mockReq(clinic, id(), {}, { role, params: { id: String(p._id) } }));
+    assert.equal(detail.statusCode, 200);
+    const row = JSON.parse(JSON.stringify(detail.payload));
+    assert.equal(row.salePrice, 10);
+    assert.equal(Object.hasOwn(row, 'purchasePrice'), allowed, role);
+    assert.equal(Object.hasOwn(row, 'averageCost'), allowed, role);
+  }
+  const req = H.mockReq(clinic, id(), {}, { role: 'cajero', query: { includeLastPurchasePrice: 'true' } });
+  req.user.isSuperAdmin = true;
+  const result = await H.runController(products.getProducts, req);
+  assert.equal(result.payload[0].purchasePrice, 999);
+  assert.equal(result.payload[0].averageCost, 12.34);
+  assert.equal(result.payload[0].lastPurchasePrice, 7.25);
+});
+
+test('editar sin acceso a costos conserva los importes guardados y censura la respuesta', async () => {
+  const clinic = id(), p = await product(clinic, 'Privado', { averageCost: 12.34 });
+  const req = H.mockReq(clinic, id(), {
+    name: 'Nombre corregido', purchasePrice: 0, averageCost: 0,
+  }, { role: 'administrador', params: { id: String(p._id) } });
+  const result = await H.runController(products.updateProduct, req);
+  assert.equal(result.statusCode, 200, JSON.stringify(result.payload));
+  assert.equal(result.payload.name, 'Nombre corregido');
+  assert.equal(Object.hasOwn(result.payload, 'purchasePrice'), false);
+  const stored = await Product.findById(p._id);
+  assert.equal(stored.purchasePrice, 999);
+  assert.equal(stored.averageCost, 12.34);
+  assert.equal(stored.salePrice, 10);
+  const disabled = await H.runController(products.setProductDisabled,
+    H.mockReq(clinic, id(), { disabled: true }, { role: 'administrador', params: { id: String(p._id) } }));
+  assert.equal(disabled.statusCode, 200, JSON.stringify(disabled.payload));
+  assert.equal(Object.hasOwn(disabled.payload, 'purchasePrice'), false);
+  assert.equal(Object.hasOwn(disabled.payload, 'averageCost'), false);
+});
+
 test('refleja correcciones y anulaciones y excluye documentos pendientes, notas de crédito y líneas sin compra', async () => {
   const clinic = id(), p = await product(clinic, 'Producto');
   const earlier = await purchase(clinic, '2026-01-01', [item(p, 5)]);

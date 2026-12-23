@@ -118,11 +118,43 @@ exports.summary = async (req, res) => {
     res.json({ general, voided, documentCount: r.documentos, collections,
       byService: [...services.values()].sort((a, b) => b.total - a.total),
       timeSeries: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)), documents,
-      // La pantalla muestra el gráfico por centro solo con «Toda la empresa».
+      // Alcance contable aplicado al resumen.
       scope: { company: Boolean(req.companyClinicIds?.length) },
-      byCostCenter, byEmissionPoint });
+      byCostCenter, byEmissionPoint, unitsByCostCenter: unidadesPorItemYCentro(report) });
   } catch (e) { res.status(500).json({ message: e.message }); }
 };
+
+// Usar el detalle del mismo reporte: ya contiene solo los ítems seleccionados,
+// mientras que los documentos conservan el importe completo de cada venta.
+function unidadesPorItemYCentro(report) {
+  const documentos = new Map(report.documentos.filter((d) => !d.anulada).map((d) => [d.id, d]));
+  const centros = new Map();
+  const items = new Map();
+  for (const line of report.detalle) {
+    const doc = documentos.get(line.ventaId);
+    if (!doc || line.estado !== 'completada') continue;
+    const quantity = Number(line.cantidad) || 0;
+    if (!quantity) continue;
+    const centerId = doc.costCenter ? String(doc.costCenter) : 'sin-centro';
+    const center = centros.get(centerId) || { id: centerId,
+      name: doc.costCenterName || (doc.costCenter ? `Centro ${centerId}` : 'Sin centro de costo'), quantity: 0 };
+    center.quantity += quantity;
+    centros.set(centerId, center);
+    const key = line.productId || `${line.codigo}|${line.producto}`;
+    const item = items.get(key) || { productId: key, code: line.codigo, name: line.producto,
+      quantity: 0, byCostCenter: {} };
+    item.quantity += quantity;
+    item.byCostCenter[centerId] = (item.byCostCenter[centerId] || 0) + quantity;
+    items.set(key, item);
+  }
+  const round = (n) => +n.toFixed(6);
+  const centers = [...centros.values()].map((c) => ({ ...c, quantity: round(c.quantity) }))
+    .sort((a, b) => b.quantity - a.quantity || a.name.localeCompare(b.name));
+  return { centers, totalUnits: round(centers.reduce((sum, c) => sum + c.quantity, 0)),
+    items: [...items.values()].map((item) => ({ ...item, quantity: round(item.quantity),
+      byCostCenter: Object.fromEntries(Object.entries(item.byCostCenter).map(([id, qty]) => [id, round(qty)])) }))
+      .sort((a, b) => b.quantity - a.quantity || a.name.localeCompare(b.name)) };
+}
 
 /**
  * VENTAS POR CENTRO DE COSTO Y POR PUNTO DE EMISIÓN (dic-2026), de las ventas no anuladas.

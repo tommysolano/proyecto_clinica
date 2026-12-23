@@ -9,6 +9,7 @@ const { normName, isPhysicalProduct } = require('../utils/productCategoryResolve
 // que la agenda se vuelva a sincronizar en la siguiente lectura.
 const { marcarServiciosPendientes } = require('../utils/serviciosInventario');
 const { sisterClinicsSync } = require('../utils/companies');
+const { canViewProductCosts, visibleProduct, protectHiddenCosts } = require('../utils/productCostVisibility');
 
 /**
  * Sucursales cuyo catálogo es el de esta (oct-2026): las de su empresa, como ObjectId.
@@ -252,10 +253,11 @@ exports.getProducts = async (req, res) => {
       .lean(), paging ? Product.countDocuments(query) : null]);
     // Compuestos con composición: cuánto alcanzan sus componentes (`compositeAvailable`).
     await require('../utils/composicion').anotarDisponibles(products);
-    if (req.query.includeLastPurchasePrice === 'true') {
+    if (canViewProductCosts(req) && req.query.includeLastPurchasePrice === 'true') {
       await require('../services/productPurchasePrices').annotateLastPurchasePrices(products, catalogClinics(req.clinicId));
     }
-    res.json(paging ? pageResult(products, total, paging) : products);
+    const visible = products.map((product) => visibleProduct(req, product));
+    res.json(paging ? pageResult(visible, total, paging) : visible);
   } catch (error) {
     res.status(500).json({ message: 'Error al obtener productos' });
   }
@@ -338,7 +340,7 @@ exports.getProduct = async (req, res) => {
     // Catálogo compartido: el producto se puede consultar desde cualquier sucursal.
     const product = await Product.findOne({ _id: req.params.id }).populate(INVENTORY_CATEGORY_POPULATE);
     if (!product) return res.status(404).json({ message: 'Producto no encontrado' });
-    res.json(product);
+    res.json(visibleProduct(req, product));
   } catch (error) {
     res.status(500).json({ message: 'Error al obtener producto' });
   }
@@ -466,6 +468,7 @@ const alineaIva = (body, existing = null) => {
 };
 
 exports.createProduct = async (req, res) => {
+  protectHiddenCosts(req);
   try {
     delete req.body.commissionPriceHistory;
     let code = String(req.body.code || '').trim();
@@ -498,7 +501,7 @@ exports.createProduct = async (req, res) => {
     await applyInventoryCategory(req.clinicId, req.body, { enforce: true });
     const product = await Product.create({ ...req.body, clinic: req.clinicId, code });
     if (product.category === 'servicio') marcarServiciosPendientes();
-    res.status(201).json(product);
+    res.status(201).json(visibleProduct(req, product));
   } catch (error) {
     res.status(error.status || 500).json({ message: error.message || 'Error al crear producto', error: error.message });
   }
@@ -515,6 +518,7 @@ exports.previewNextCode = async (req, res) => {
 };
 
 exports.updateProduct = async (req, res) => {
+  protectHiddenCosts(req);
   try {
     delete req.body.commissionPriceHistory;
     // Catálogo compartido: editable desde cualquier sucursal.
@@ -546,7 +550,7 @@ exports.updateProduct = async (req, res) => {
       { new: true, runValidators: true }
     ).populate(INVENTORY_CATEGORY_POPULATE);
     if (existing.category === 'servicio' || product?.category === 'servicio') marcarServiciosPendientes();
-    res.json(product);
+    res.json(visibleProduct(req, product));
   } catch (error) {
     res.status(error.status || 500).json({ message: error.message || 'Error al actualizar producto' });
   }
@@ -583,7 +587,7 @@ exports.setProductDisabled = async (req, res) => {
     if (!product) return res.status(404).json({ message: 'Producto no encontrado' });
     // El estado puede cambiar su disponibilidad en la agenda.
     if (product.category === 'servicio') marcarServiciosPendientes();
-    res.json(product);
+    res.json(visibleProduct(req, product));
   } catch (error) {
     res.status(500).json({ message: 'Error al cambiar el estado del producto' });
   }

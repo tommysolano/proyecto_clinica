@@ -70,6 +70,7 @@ import { useSocketEvent, useSocket } from '../context/SocketContext';
 import SameSlotPanel from '../components/SameSlotPanel';
 import TimeSlotInput from '../components/TimeSlotInput';
 import ServiceItemPicker from '../components/ServiceItemPicker';
+import DerivacionesPendientes from '../components/DerivacionesPendientes';
 import CompanyClinicSelect from '../components/CompanyClinicSelect';
 import { sameCompany } from '../utils/companies';
 import TagEditor from '../components/TagEditor';
@@ -8003,6 +8004,7 @@ function AgregarYAgendarModal({ conv, onClose, onDone }) {
     clinicId: '',
     // Servicio del catálogo propio de la agenda: { _id, name } o null.
     serviceItem: null,
+    derivacionElegida: null,
     // OTROS SERVICIOS de ESTA cita (sep-2026): agendar con varios a la vez.
     additionalServices: [],
     /**
@@ -8095,8 +8097,19 @@ function AgregarYAgendarModal({ conv, onClose, onDone }) {
   };
 
   const updateItem = (idx, patch) => {
-    setItems((prev) => prev.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
+    setItems((prev) => prev.map((it, i) => {
+      if (i !== idx) return it;
+      const next = { ...it, ...patch };
+      if (next.derivacionElegida && (
+        pacienteDeCita(next) !== pacienteDeCita(it)
+        || !sameCompany(sedes, it.clinicId, next.clinicId)
+        || String(next.serviceItem?._id || '') !== String(next.derivacionElegida.serviceItem)
+      )) next.derivacionElegida = null;
+      return next;
+    }));
   };
+  const pacienteDeCita = (it) => String(it.paraOtro
+    ? (it.otroPaciente?._id || '') : (conv.patient?._id || conv.patient || ''));
 
   /**
    * Da de alta al contacto (si hace falta) y agenda las citas de la tanda, cada
@@ -8205,6 +8218,7 @@ function AgregarYAgendarModal({ conv, onClose, onDone }) {
           reason: it.reason,
           clinic: it.clinicId || undefined,
           serviceItem: it.serviceItem?._id || null,
+          derivationOf: it.derivacionElegida?.derivationOf || undefined,
           // OTROS SERVICIOS (sep-2026): ids del catálogo de la agenda.
           additionalServices: (it.additionalServices || []).map((s) => s._id || s),
           // El servidor decide si este rol puede fijarlos (aplicarValorDeCita).
@@ -8441,6 +8455,16 @@ function AgregarYAgendarModal({ conv, onClose, onDone }) {
                   </div>
                   <div>
                     <label className="text-xs font-medium text-slate-600">Servicio *</label>
+                    {pacienteDeCita(it) && (
+                      <DerivacionesPendientes
+                        patientId={pacienteDeCita(it)}
+                        seleccion={it.derivacionElegida?.key || null}
+                        onSeleccionar={(d) => updateItem(idx, {
+                          derivacionElegida: d,
+                          ...(d ? { serviceItem: { _id: d.serviceItem, name: d.name || '' } } : {}),
+                        })}
+                      />
+                    )}
                     <ServiceItemPicker
                       clinic={it.clinicId}
                       value={it.serviceItem || null}

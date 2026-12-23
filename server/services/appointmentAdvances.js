@@ -85,7 +85,7 @@ async function sync(apt, req, session, { legacy = false, confirmed = false } = {
   apt.advancePaymentRef = payment._id;
 }
 
-async function saveAppointment(apt, req, { confirmLegacy = false, verification = null } = {}) {
+async function saveAppointment(apt, req, { confirmLegacy = false, verification = null, session: outerSession = null } = {}) {
   const paths = [...new Set(apt.modifiedPaths().map((p) => p.split('.')[0]))].filter((p) => p !== 'advancePaymentRef');
   const isNew = apt.isNew;
   if (!confirmLegacy && Number(apt.advanceAmount) > 0 && (isNew || apt.isModified('advanceAmount') || apt.isModified('advancePayment'))) {
@@ -101,8 +101,8 @@ async function saveAppointment(apt, req, { confirmLegacy = false, verification =
       if (!paths.includes('advanceNeedsReview')) paths.push('advanceNeedsReview');
     }
   }
-  if (isNew && (!(Number(apt.advanceAmount) > 0) || !methodOf(apt.advanceMethod))) return apt.save();
-  if (!isNew && !confirmLegacy && !paths.some((p) => financial.includes(p) || (apt.advancePaymentRef && ['patient', 'clinic'].includes(p)))) return apt.save();
+  if (isNew && (!(Number(apt.advanceAmount) > 0) || !methodOf(apt.advanceMethod))) return apt.save(outerSession ? { session: outerSession } : {});
+  if (!isNew && !confirmLegacy && !paths.some((p) => financial.includes(p) || (apt.advancePaymentRef && ['patient', 'clinic'].includes(p)))) return apt.save(outerSession ? { session: outerSession } : {});
   const snapshot = apt.toObject({ depopulate: true });
   const saved = await runInTransaction(async (session) => {
     const fresh = isNew ? new Appointment(snapshot) : await Appointment.findById(apt._id).session(session);
@@ -120,14 +120,14 @@ async function saveAppointment(apt, req, { confirmLegacy = false, verification =
     }
     await fresh.save({ session });
     return fresh;
-  });
+  }, { session: outerSession });
   saved.$session(null);
   apt.advancePaymentRef = saved.advancePaymentRef;
   return saved;
 }
 
-async function createAppointment(data, req) {
-  return saveAppointment(new Appointment(data), req);
+async function createAppointment(data, req, options) {
+  return saveAppointment(new Appointment(data), req, options);
 }
 
 async function updateAppointment(filter, update, req) {

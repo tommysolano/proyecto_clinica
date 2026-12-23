@@ -34,6 +34,8 @@ export function roleSatisfies(userRole, allowedRoles) {
 }
 
 export const restrictedAdministrator = (role, user) => role === 'administrador' && !user?.isSuperAdmin;
+export const canViewProductCosts = (role, user) => !!user?.isSuperAdmin
+  || ['admin', 'contabilidad', 'asistente_contable'].includes(role);
 export const canAssignRole = (assignedRole, role, user) => !restrictedAdministrator(role, user)
   || !['admin', 'contabilidad', 'asistente_contable'].includes(assignedRole);
 export const canManageStaff = (target, role, user) => !restrictedAdministrator(role, user)
