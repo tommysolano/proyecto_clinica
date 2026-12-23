@@ -37,6 +37,9 @@ const saleItemSchema = new mongoose.Schema({
   },
   productCode: String,
   productName: String,
+  // Beneficiary and appointment, independent of the fiscal recipient.
+  patient: { type: mongoose.Schema.Types.ObjectId, ref: 'Patient' },
+  appointment: { type: mongoose.Schema.Types.ObjectId, ref: 'Appointment' },
   category: String,
   quantity: { type: Number, required: true, min: 0.000001 },
   unitPrice: { type: Number, required: true },
@@ -315,6 +318,8 @@ saleSchema.index(
 // Mismo motivo que en Appointment: 'firstVisit' pregunta si el paciente ya compró
 // aquí alguna vez, sin filtrar por sucursal, en cada agendamiento.
 saleSchema.index({ patient: 1 });
+saleSchema.index({ 'items.appointment': 1, status: 1 });
+saleSchema.index({ 'items.patient': 1 });
 // «¿Esta receta ya se cobró?» con varias recetas por venta (dic-2026).
 saleSchema.index({ 'recetas.followUp': 1 }, { sparse: true });
 // Cobros de las citas visibles en la agenda.

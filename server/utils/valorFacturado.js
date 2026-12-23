@@ -30,10 +30,10 @@ async function facturadoPorCita(appointmentIds, { extraSales = [] } = {}) {
   const ids = [...new Set((appointmentIds || []).filter(Boolean).map(String))];
   const out = new Map();
   if (!ids.length) return out;
-  const ventas = await Sale.find({ appointment: { $in: ids }, status: 'completada' })
-    .select('appointment items.product items.category items.lineTotal items.unitPrice items.quantity items.discount items.taxAmount total')
+  const ventas = await Sale.find({ ...require('../services/saleAppointmentLinks').appointmentQuery(ids), status: 'completada' })
+    .select('appointment items.product items.category items.lineTotal items.unitPrice items.quantity items.discount items.taxAmount items.appointment items.patient total')
     .lean();
-  for (const v of [...ventas, ...extraSales]) {
+  for (const v of require('../services/saleAppointmentLinks').salesByAppointment([...ventas, ...extraSales], ids)) {
     const k = String(v.appointment);
     const fila = out.get(k) || { servicios: 0, serviciosSinIva: 0, productos: 0, total: 0, ventas: 0, porProducto: {} };
     let servicios = 0;

@@ -768,11 +768,19 @@ exports.getPatientInvoices = async (req, res) => {
   try {
     const Sale = require('../models/Sale');
     const sucursales = await sucursalesDeEmpresaVisibles(req);
+    const coverage = require('../services/prepaidReceiptCoverage');
+    const prepaid = await coverage.packagesForPatient(req.params.id, sucursales);
+    const bySale = new Map();
+    for (const p of prepaid) {
+      const key = String(p.sale);
+      if (!bySale.has(key)) bySale.set(key, []);
+      bySale.get(key).push(coverage.sessionReference(p));
+    }
     const ventas = await Sale.find({
-      patient: req.params.id,
+      $or: [{ patient: req.params.id }, { 'items.patient': req.params.id }, { _id: { $in: [...bySale.keys()] } }],
       ...(sucursales ? { clinic: { $in: sucursales } } : {}),
     })
-      .select('saleNumber createdAt total discountTotal status clinic items.productName items.quantity items.discount items.prepaid invoice clientName clientCedula payments advanceCreated')
+      .select('saleNumber createdAt total discountTotal status clinic items.productName items.quantity items.discount items.prepaid items.patient items.lineTotal items.unitPrice patient invoice clientName clientCedula payments advanceCreated balance paid paymentEvidenceStatus')
       .populate('clinic', 'name')
       .populate('invoice', 'estab ptoEmi secuencial estado importeTotal fechaEmision claveAcceso')
       .sort({ createdAt: -1 })
@@ -788,7 +796,15 @@ exports.getPatientInvoices = async (req, res) => {
       clinic: v.clinic?.name || '',
       clientName: v.clientName,
       clientCedula: v.clientCedula,
-      items: (v.items || []).map((i) => ({ name: i.productName, quantity: i.quantity, discount: i.discount || 0, prepaid: !!i.prepaid })),
+      sessionCoverage: bySale.get(String(v._id)) || [],
+      coverageOnly: String(v.patient) !== String(req.params.id) && !(v.items || []).some((i) => String(i.patient) === String(req.params.id)),
+      shared: (bySale.get(String(v._id)) || []).some((p) => p.cedidoPor) || (v.items || []).some((i) => i.patient && String(i.patient) !== String(v.patient)),
+      beneficiaryOnly: String(v.patient) !== String(req.params.id),
+      attributedTotal: +(v.items || []).filter((i) => String(i.patient || v.patient) === String(req.params.id))
+        .reduce((n, i) => n + Number(i.lineTotal || 0), 0).toFixed(2),
+      balance: Number(v.balance || 0),
+      paymentStatus: coverage.receipt(v).paymentStatus,
+      items: (v.items || []).filter((i) => String(v.patient) === String(req.params.id) || String(i.patient) === String(req.params.id)).map((i) => ({ name: i.productName, quantity: i.quantity, discount: i.discount || 0, prepaid: !!i.prepaid })),
       // Saldo a favor (nov-2026): lo que pagó de más (queda a su favor) y lo que pagó con su saldo.
       aFavor: Number(v.advanceCreated) || 0,
       pagado: +(v.payments || [])
@@ -800,7 +816,7 @@ exports.getPatientInvoices = async (req, res) => {
       invoice: v.invoice
         ? {
             _id: v.invoice._id,
-            numero: `${v.invoice.estab}-${v.invoice.ptoEmi}-${String(v.invoice.secuencial).padStart(9, '0')}`,
+            numero: v.invoice.estab && v.invoice.ptoEmi && v.invoice.secuencial ? `${v.invoice.estab}-${v.invoice.ptoEmi}-${String(v.invoice.secuencial).padStart(9, '0')}` : 'Pendiente de emisión',
             estado: v.invoice.estado,
             fechaEmision: v.invoice.fechaEmision,
           }
@@ -870,6 +886,7 @@ exports.transferPrepaid = async (req, res) => {
     await cederSesiones({
       packageId: req.params.packageId, fromPatient: req.params.id, toPatient: destino._id,
       quantity: req.body?.quantity, reason: req.body?.reason, userId: req.user._id, sucursales,
+      transferKey: req.body?.transferKey,
     });
     res.json(await paquetesDelPaciente(req.params.id, sucursales));
   } catch (error) {

@@ -1,3 +1,4 @@
+import PrepaidReceipt from '../components/PrepaidReceipt';
 import { useState, useEffect, useRef, useMemo, Fragment, lazy, Suspense } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { createPortal } from 'react-dom';
@@ -769,7 +770,7 @@ export default function Appointments() {
    * por adelantado (sesiones prepagadas: al asignar se gasta una sesión).
    */
   const citaSinCobrar = (apt) => {
-    if (!facturaEnAgenda || !apt || apt.cobro || apt.status === 'cancelada') return false;
+    if (!facturaEnAgenda || !apt || (apt.cobro && apt.cobro.cubreTodo !== false) || apt.status === 'cancelada') return false;
     return !(apt.isCanje || apt.isCortesia || apt.agreedValue === 0 || apt.prepago?.todo);
   };
   /**
@@ -3939,7 +3940,7 @@ export default function Appointments() {
                               className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase whitespace-nowrap bg-emerald-100 text-emerald-800 cursor-default"
                               title={apt.cobro.ventas.map((v) => `${v.saleNumber || 'Venta'} · $${Number(v.total || 0).toFixed(2)}${v.cobradoPor ? ` · cobró ${v.cobradoPor}` : ''}`).join('\n')}
                             >
-                              <HiOutlineBanknotes className="w-3 h-3" /> Cobrada · ${Number(apt.cobro.total || 0).toFixed(2)}
+                              <HiOutlineBanknotes className="w-3 h-3" /> {apt.cobro.cubreTodo === false ? 'Facturada parcialmente' : apt.cobro.ventas.some((v) => v.paymentStatus && v.paymentStatus !== 'Pagada') ? 'Facturada · pago pendiente/verificar' : 'Cobrada'} · ${Number(apt.cobro.total || 0).toFixed(2)}
                               {apt.cobro.ventas.length > 1 && ` · ${apt.cobro.ventas.length} cobros`}
                             </span>
                             {!!apt.cobro.cobradoPor?.length && (
@@ -4828,6 +4829,34 @@ export default function Appointments() {
                     <p className="text-xs text-emerald-600 font-medium pt-1">Pago adelantado</p>
                     <p className="text-sm text-slate-800">{textoAdelanto(detailModal)}</p>
                   </>
+                )}
+                {canCharge && detailModal.cobro?.ventas?.length > 0 && (
+                  <div className="rounded-lg border border-emerald-100 bg-emerald-50 p-3 text-xs space-y-2">
+                    <p className="font-semibold text-emerald-800">Facturas y servicios de esta cita</p>
+                    {detailModal.cobro.ventas.map((v) => <div key={v._id}>
+                      <p>{v.invoice?.number || v.saleNumber || 'Venta sin factura'} · ${Number(v.total || 0).toFixed(2)} en esta cita</p>
+                      <p>A nombre de {v.clientName || 'Consumidor final'} · {v.paymentStatus || 'Cobro registrado'}</p>
+                      {(v.items || []).map((i, n) => <p key={n} className="text-slate-600">{i.name} × {i.quantity}</p>)}
+                      {v.balance > 0.01 && <p className="text-amber-800">Saldo pendiente de la factura: ${Number(v.balance).toFixed(2)}</p>}
+                      {v.invoice && <button type="button" className="text-emerald-700 underline" onClick={async () => {
+                        try { const { data } = await api.get(`/invoices/${v.invoice._id}/pdf`, { responseType: 'blob' });
+                          const url = URL.createObjectURL(data); window.open(url, '_blank', 'noopener,noreferrer'); setTimeout(() => URL.revokeObjectURL(url), 60000);
+                        } catch { toast.error('No se pudo abrir la factura'); }
+                      }}>Ver factura</button>}
+                    </div>)}
+                  </div>
+                )}
+                {canCharge && detailModal.coberturaDisponible?.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-xs font-semibold text-indigo-800">Sesiones disponibles para esta cita (aún sin reservar)</p>
+                    {detailModal.coberturaDisponible.map((reference) => <PrepaidReceipt key={reference.packageId} reference={reference} />)}
+                  </div>
+                )}
+                {canCharge && detailModal.coberturaSesiones?.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-xs font-semibold text-indigo-800">Cubierta por sesiones prepagadas</p>
+                    {detailModal.coberturaSesiones.map((reference) => <PrepaidReceipt key={reference.packageId} reference={reference} />)}
+                  </div>
                 )}
                 {/* SESIONES PREPAGADAS: la que usa esta cita y lo que le queda pagado. */}
                 {(detailModal.sesiones?.length > 0 || (canCharge && detailModal.prepago?.cubre?.length > 0)) && (

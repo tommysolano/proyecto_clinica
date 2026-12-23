@@ -6,7 +6,7 @@
  * de las 5. Ahora:
  *   · al cobrar sale solo lo de las sesiones que se hacen hoy (la cita del cobro);
  *   · lo de las demás queda A FAVOR DEL PACIENTE (PatientItem 'en_clinica' con `prepaid`),
- *     reservado para ese paquete — no se entrega, no se cede y no lo usan otros servicios;
+ *     reservado para ese paquete — no se entrega ni se cede por separado; acompaña la cesión de sesiones;
  *   · cada vez que el paciente ACUDE (caja le asigna la atención y la cita aparta una sesión),
  *     sale del inventario lo de UNA sesión, de la bodega de esa atención (la del punto de
  *     emisión de quien la asigna), y baja lo reservado.
@@ -68,7 +68,7 @@ async function reservarDesdePaquetes({ sale, paquetes, userId, session }) {
         clinic: sale.clinic, by: userId, stockMoved: 0, action: 'aplicar', operationId: `cita:${idDe(u.appointment)}`,
       }));
       docs.push({
-        clinic: sale.clinic, patient: sale.patient, product: mat._id, productCode: mat.code || '',
+        clinic: sale.clinic, patient: p.patient, product: mat._id, productCode: mat.code || '',
         productName: `${mat.name} (sesiones de ${servicio.name})`,
         mode: 'en_clinica', quantity: total, remaining: total,
         sale: sale._id, saleNumber: sale.saleNumber || '', date: sale.createdAt || new Date(),
@@ -100,12 +100,21 @@ async function consumirSesion({ prepaidId, apt, warehouseId = null, userId, user
   const avisos = [];
   await runInTransaction(async (session) => {
     avisos.length = 0;
+    // Serialize consuming/ceding the same package and re-read its reserves on retry.
+    const locked = await require('../models/PrepaidService').findOneAndUpdate({
+      _id: prepaidId, patient: apt.patient?._id || apt.patient, status: 'activo', 'uses.appointment': apt._id,
+    }, { $inc: { rev: 1 } }, { session, new: true });
+    if (!locked) return;
+    const currentAppointment = await require('../models/Appointment').findById(apt._id).select('status').session(session).lean();
+    if (!currentAppointment || !['asistida', 'completada'].includes(currentAppointment.status)) return;
+    const currentReserves = await PatientItem.find({ prepaid: prepaidId, status: 'activo' }).session(session).lean();
+    if (currentReserves.some((r) => (r.uses || []).some((u) => u.operationId === clave && !u.voidedAt))) return;
     const Warehouse = require('../models/Warehouse');
     const bodega = warehouseId ? await Warehouse.findById(warehouseId).select('clinic costCenter').session(session) : null;
     const clinicId = bodega?.clinic || apt.clinic;
     // Un producto puede estar en varias filas (no debería): una sesión por producto.
     const porProducto = new Map();
-    for (const r of reservas) if (!porProducto.has(idDe(r.product))) porProducto.set(idDe(r.product), r);
+    for (const r of currentReserves) if (!porProducto.has(idDe(r.product))) porProducto.set(idDe(r.product), r);
     const costLines = [];
     for (const r of porProducto.values()) {
       const product = await Product.findById(r.product).session(session);
@@ -174,4 +183,29 @@ async function consumirDeCita({ apt, warehouseId = null, userId, userName = '' }
   }
 }
 
-module.exports = { porSesion, reservarDesdePaquetes, consumirSesion, consumirDeCita };
+// Transfer only the reserves belonging to the free sessions; no stock or ledger movement.
+async function cederReservas({ from, to, quantity, reason, userId, session }) {
+  const reserves = await PatientItem.find({ prepaid: from._id, status: 'activo' }).session(session);
+  for (const reserve of reserves) {
+    const amount = +(Number(reserve.perSession) * quantity).toFixed(6);
+    if (!(amount > 0) || reserve.remaining + 1e-9 < amount) {
+      throw Object.assign(new Error('Los insumos reservados no alcanzan para ceder estas sesiones. Revisa el saldo antes de continuar.'), { status: 409 });
+    }
+    reserve.remaining = +(reserve.remaining - amount).toFixed(6);
+    reserve.uses.push({ quantity: amount, action: 'ceder', stockMoved: 0, by: userId,
+      sale: from.sale, saleNumber: from.saleNumber, clinic: from.clinic,
+      detail: `Insumos de sesiones cedidas: ${reason}`, operationId: `cesion:${idDe(to._id)}`,
+    });
+    await reserve.save({ session });
+    await PatientItem.create([{
+      clinic: reserve.clinic, patient: to.patient, product: reserve.product,
+      productCode: reserve.productCode, productName: reserve.productName, mode: reserve.mode,
+      quantity: amount, remaining: amount, sale: reserve.sale, saleNumber: reserve.saleNumber,
+      date: reserve.date, prepaid: to._id, forService: reserve.forService,
+      forServiceName: reserve.forServiceName, perSession: reserve.perSession, createdBy: userId,
+      transferredFrom: { patient: from.patient, ref: reserve._id, reason, by: userId, at: new Date() },
+    }], { session });
+  }
+}
+
+module.exports = { porSesion, reservarDesdePaquetes, consumirSesion, consumirDeCita, cederReservas };

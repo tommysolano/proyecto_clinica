@@ -29,8 +29,8 @@ async function options(req) {
     Product.find({ clinic: { $in: ctx.clinics } })
       .select('code name active disabled category unlimited isComposite composition packageSessions supplyProfile applicationConfig includedComponents linkedItems serviceItems inventoryCategory stock').lean(),
     Prepaid.find({ clinic: { $in: ctx.clinics }, patient: req.params.patientId, status: 'activo' }).lean(),
-    Sale.find({ clinic: { $in: ctx.clinics }, patient: req.params.patientId, status: { $ne: 'anulada' } })
-      .select('saleNumber items.product items.productName items.quantity items.applicationPolicy items.linkedItems').sort({ createdAt: -1 }).limit(100).lean(),
+    Sale.find({ clinic: { $in: ctx.clinics }, $or: [{ patient: req.params.patientId }, { 'items.patient': req.params.patientId }], status: { $ne: 'anulada' } })
+      .select('patient saleNumber items.patient items.appointment items.product items.productName items.quantity items.applicationPolicy items.linkedItems').sort({ createdAt: -1 }).limit(100).lean(),
     require('../models/PatientItem').find({ clinic: { $in: ctx.clinics }, patient: req.params.patientId,
       status: 'activo', remaining: { $gt: 0 } }).select('product mode remaining').lean(),
     require('../models/Warehouse').find({ clinic: { $in: ctx.clinics }, active: { $ne: false } }).select('name code').lean(),
@@ -52,9 +52,9 @@ async function options(req) {
   })).filter((p) => p.remaining > 0 || p.legacySale);
   const legacySales = sales.flatMap((s) => (s.items || []).map((line, index) => ({
     sale: s._id, line: index, saleNumber: s.saleNumber, service: line.product, name: line.productName,
-    policy: line.applicationPolicy, materials: (line.linkedItems || []).filter((l) => Number(l.stockMoved) > 0)
+    beneficiary: require('./saleAppointmentLinks').patientOf(s, line), policy: line.applicationPolicy, materials: (line.linkedItems || []).filter((l) => Number(l.stockMoved) > 0)
       .map((l) => ({ product: l.product, name: l.productName, quantity: l.stockMoved })),
-  })).filter((line) => line.policy?.mode !== 'application' && products.some((s) => id(s) === id(line.service) && s.category === 'servicio' && !s.packageSessions?.length))
+  })).filter((line) => line.beneficiary === id(req.params.patientId) && line.policy?.mode !== 'application' && products.some((s) => id(s) === id(line.service) && s.category === 'servicio' && !s.packageSessions?.length))
     .map((line) => ({ ...line, recordOnly: !services.some((s) => id(s) === id(line.service)),
       applicationPolicy: services.find((s) => id(s) === id(line.service))?.policy || snapshot(products.find((s) => id(s) === id(line.service))) })));
   const lots = await require('../models/InventoryLayer').find({ warehouse: { $in: warehouses.map((w) => w._id) },
@@ -96,10 +96,10 @@ async function confirmLegacy(req, dose, ctx, prepaid, service, session) {
   const { record, followUp, item, clinics } = ctx;
   if (!req.body.legacySale || !String(req.body.legacyReason || '').trim()) fail('Selecciona la venta anterior y explica la revisión de sus consumos.');
   const sale = await Sale.findOne({ _id: req.body.legacySale, clinic: { $in: clinics }, status: { $ne: 'anulada' },
-    ...(prepaid ? {} : { patient: record.patient }) }).session(session);
+    ...(prepaid ? {} : { $or: [{ patient: record.patient }, { 'items.patient': record.patient }] }) }).session(session);
   const index = req.body.legacyLine == null && prepaid ? sale?.items.findIndex((l) => id(l.product) === id(service) || id(l.product) === id(prepaid.program)) : Number(req.body.legacyLine);
   const line = sale?.items[index];
-  if (!line || line.applicationPolicy?.mode === 'application' || prepaid?.applicationPolicy?.mode === 'application'
+  if (!line || (!prepaid && require('./saleAppointmentLinks').patientOf(sale, line) !== id(record.patient)) || line.applicationPolicy?.mode === 'application' || prepaid?.applicationPolicy?.mode === 'application'
     || (prepaid && id(prepaid.sale) !== id(sale)) || (id(line.product) !== id(service) && !(prepaid && id(line.product) === id(prepaid.program)))) fail('Este registro anterior no corresponde a una venta del servicio con consumo al cobrar.');
   if (!prepaid && await Prepaid.exists({ sale: sale._id, product: service._id, status: 'activo' }).session(session)) fail('Selecciona el saldo de sesiones de esta venta.');
   const count = await CareApplication.countDocuments({ legacySale: sale._id, legacyLine: index, status: 'confirmed' }).session(session);
@@ -207,10 +207,10 @@ async function confirm(req, requestedDose, { automatic = false, session: existin
     let legacy;
     if (req.body.legacySale) {
       if (!String(req.body.legacyReason || '').trim()) fail('Explica la revisión de la venta y de los materiales históricos antes de confirmar.');
-      legacy = await Sale.findOne({ _id: req.body.legacySale, ...(prepaid ? {} : { patient: record.patient }), clinic: { $in: clinics }, status: { $ne: 'anulada' } }).session(session);
+      legacy = await Sale.findOne({ _id: req.body.legacySale, ...(prepaid ? {} : { $or: [{ patient: record.patient }, { 'items.patient': record.patient }] }), clinic: { $in: clinics }, status: { $ne: 'anulada' } }).session(session);
       const index = req.body.legacyLine == null && prepaid ? legacy?.items.findIndex((l) => id(l.product) === id(service) || id(l.product) === id(prepaid.program)) : Number(req.body.legacyLine);
       const line = legacy?.items[index];
-      if (!line || (id(line.product) !== id(service) && !(prepaid && id(prepaid.sale) === id(legacy) && id(line.product) === id(prepaid.program))) || line.applicationPolicy?.mode === 'application'
+      if (!line || (!prepaid && require('./saleAppointmentLinks').patientOf(legacy, line) !== id(record.patient)) || (id(line.product) !== id(service) && !(prepaid && id(prepaid.sale) === id(legacy) && id(line.product) === id(prepaid.program))) || line.applicationPolicy?.mode === 'application'
         || (prepaid && id(prepaid.sale) !== id(legacy))) fail('La venta histórica no corresponde a este servicio.');
       const used = await CareApplication.countDocuments({ legacySale: legacy._id, legacyLine: index, status: 'confirmed' }).session(session);
       if (!prepaid && used >= line.quantity) fail('Todas las sesiones de esta venta histórica ya fueron registradas.', 409);

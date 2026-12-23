@@ -16,6 +16,7 @@ router.get('/recetas-pendientes', requireRole('admin', 'contabilidad', 'cajero')
     res.json(await recetasPendientes(req.query.patient));
   } catch (e) { res.status(500).json({ message: e.message }); }
 });
+router.get('/billable-appointments', requireRole('admin', 'contabilidad', 'cajero'), require('../services/saleAppointmentLinks').listBillableAppointments);
 router.get('/:id/detalle', requireRole('admin', 'contabilidad', 'cajero'), getSaleDetail);
 router.get('/:id', requireRole('admin', 'contabilidad', 'cajero'), getSale);
 router.post('/', requireRole('admin', 'cajero', 'contabilidad'), createSale);

@@ -86,6 +86,7 @@ exports.previewDiscounts = async (req, res) => {
     const ids = [...new Set(items.map((i) => String(i.product)))];
     const products = await Product.find({ _id: { $in: ids }, clinic: require('../utils/catalogoEmpresa').filtroCatalogo(req.clinicId), active: true, disabled: { $ne: true } });
     if (products.length !== ids.length) return res.status(400).json({ message: 'Algún producto no existe, está inactivo o inhabilitado para facturar.' });
+    await require('../services/saleAppointmentLinks').validateLinks(req, items, new Map(products.map((p) => [String(p._id), p])), null);
     const result = await require('../services/saleDiscounts').calculateDiscounts({
       clinicId: req.clinicId, patientId: req.body.patient || null, items,
       products: new Map(products.map((p) => [String(p._id), p])), priceOf: resolveUnitPrice,
@@ -301,6 +302,9 @@ exports.createSale = async (req, res) => {
      * tiene `User.canBill` (lo enciende el super admin) registra ventas enlazadas
      * a una cita; y la cita tiene que existir y ser de una sucursal que ve.
      */
+    if (items.some((item) => item.appointment) && !patient && !req.body.appointment) {
+      return res.status(400).json({ message: 'Selecciona al paciente principal de la venta antes de vincular otras citas.' });
+    }
     let appointmentToCharge = null;
     if (req.body.appointment) {
       if (!req.user?.isSuperAdmin && !req.user?.canBill) {
@@ -445,25 +449,29 @@ exports.createSale = async (req, res) => {
       const txSaleId = await runInTransaction(async (session) => {
         saleWarnings.length = 0; // idempotente ante reintentos de la transacción
         let previousAppointmentSales = [];
-        if (appointmentToCharge) {
-          // Dos cajas que cobran a la vez no pueden omitir el aviso de cobro previo.
+        const linkService = require('../services/saleAppointmentLinks');
+        const linkedAppointments = await linkService.validateLinks(req, items, new Map(
+          (await Product.find({ _id: { $in: items.map((i) => i.product) } }).session(session).lean()).map((p) => [String(p._id), p])
+        ), session);
+        if (appointmentToCharge) linkedAppointments.set(String(appointmentToCharge._id), appointmentToCharge);
+        for (const cita of [...linkedAppointments.values()].sort((a, b) => String(a._id).localeCompare(String(b._id)))) {
           const claim = await require('../models/Appointment').updateOne(
-            { _id: appointmentToCharge._id, patient: appointmentToCharge.patient },
-            { $inc: { billingRevision: 1 } }, { session }
+            { _id: cita._id, patient: cita.patient }, { $inc: { billingRevision: 1 } }, { session }
           );
-          if (!claim.matchedCount) throw Object.assign(new Error('La cita cambió. Vuelve a abrir el cobro.'), { status: 409 });
-          if (idempotencyKey) {
-            const existing = await Sale.findOne({ clinic: req.clinicId, idempotencyKey }).select('_id').session(session).lean();
-            if (existing) throw Object.assign(new Error('Este cobro ya fue registrado'), { code: 'IDEMPOTENT_SALE' });
-          }
-          const previous = await Sale.find({ appointment: appointmentToCharge._id, status: 'completada' })
-            .select('_id saleNumber total createdAt').session(session).lean();
-          previousAppointmentSales = previous.map((s) => s._id);
+          if (!claim.matchedCount) throw Object.assign(new Error('La cita cambi?. Vuelve a abrir el cobro.'), { status: 409 });
+          const previous = await Sale.find({ ...linkService.appointmentQuery([cita._id]), status: 'completada' })
+            .select('_id saleNumber total createdAt items appointment').session(session).lean();
+          previousAppointmentSales.push(...previous.map((v) => v._id));
           if (previous.length && req.body.additionalChargeConfirmed !== true) {
-            throw Object.assign(new Error('Esta cita ya tiene cobros registrados. Confirma que deseas registrar un cobro adicional.'), {
-              status: 409, payload: { code: 'APPOINTMENT_ALREADY_CHARGED', cobro: require('../services/appointmentCharges').summarizeAppointmentSales(previous) },
+            throw Object.assign(new Error('Una de las citas ya tiene cobros registrados. Revisa y confirma el cobro adicional.'), {
+              status: 409, payload: { code: 'APPOINTMENT_ALREADY_CHARGED', cobro: require('../services/appointmentCharges').summarizeAppointmentSales(linkService.salesByAppointment(previous, [cita._id])) },
             });
           }
+        }
+        previousAppointmentSales = [...new Set(previousAppointmentSales.map(String))];
+        if (idempotencyKey) {
+          const existing = await Sale.findOne({ clinic: req.clinicId, idempotencyKey }).select('_id').session(session).lean();
+          if (existing) throw Object.assign(new Error('Este cobro ya fue registrado'), { code: 'IDEMPOTENT_SALE' });
         }
         const saleDate = req.body.date ? new Date(req.body.date) : new Date();
         // Una VENTA no se registra con fecha pasada: el comprobante lo emitimos nosotros y su
@@ -551,7 +559,7 @@ exports.createSale = async (req, res) => {
           appointmentId: req.body.appointment || null,
           items: items.map((item) => {
             const p = txProductMap.get(String(item.product));
-            return { product: item.product, quantity: item.quantity,
+            return { product: item.product, quantity: item.quantity, appointment: item.appointment, patient: item.patient,
               prepaid: (item.prepaid === true || p.applicationConfig?.mode === 'application' || !!item.applicationIds?.length) && txIsUnlimited(p),
               applicationPolicy: { mode: p.applicationConfig?.mode } };
           }),
@@ -806,6 +814,8 @@ exports.createSale = async (req, res) => {
             discountRef: refs[0] || undefined,
             discountRefs: refs,
             discountTaxBase: tax.discountTaxBase,
+            patient: item.appointment ? item.patient : undefined,
+            appointment: item.appointment || undefined,
             treatment: item.treatment || undefined,
             // Para citas futuras: solo un servicio (lo que tiene stock no se «guarda»).
             prepaid: (item.prepaid === true || product.applicationConfig?.mode === 'application' || item.applicationIds?.length) && txIsUnlimited(product),
@@ -1152,7 +1162,7 @@ exports.createSale = async (req, res) => {
             const lp = linkedMap.get(String(l.product));
             let holdings = [];
             const uso = {
-              patient, product: lp._id, productName: lp.name, quantity: l.quantity, clinics: sucursalesEmpresa,
+              patient: it.patient || patient, product: lp._id, productName: lp.name, quantity: l.quantity, clinics: sucursalesEmpresa,
               sale: txSale._id, saleNumber: txSale.saleNumber, detail: it.productName, clinic: req.clinicId,
               userId: req.user._id, userName: req.user.name || '', session,
             };

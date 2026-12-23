@@ -64,7 +64,7 @@ const patientItemSchema = new mongoose.Schema(
      * MATERIALES DE SESIONES PREPAGADAS (dic-2026). Lo que un servicio gasta en cada sesión
      * (guantes, mascarilla…) se paga con las sesiones pero NO sale al cobrar: queda aquí,
      * reservado para ese paquete, y sale del inventario cada vez que el paciente acude
-     * (`perSession` por sesión). No se entrega, no se cede ni lo usan otros servicios.
+     * (`perSession` por sesión). No se entrega ni se cede por separado: acompaña la cesión de sesiones completas.
      */
     prepaid: { type: mongoose.Schema.Types.ObjectId, ref: 'PrepaidService', default: null, index: true },
     forService: { type: mongoose.Schema.Types.ObjectId, ref: 'Product', default: null },

@@ -59,7 +59,7 @@ async function sync(apt, req, session, { legacy = false, confirmed = false } = {
   // Sin forma de pago, queda visible como pendiente de verificar; nunca se supone efectivo.
   if (!(amount > 0) || !method) return;
   // No se transforma retrospectivamente una marca ya facturada en otro saldo disponible.
-  if (!previous && legacy && await Sale.exists({ appointment: apt._id, status: 'completada' }).session(session)) {
+  if (!previous && legacy && await Sale.exists({ ...require('./saleAppointmentLinks').appointmentQuery([apt._id]), status: 'completada' }).session(session)) {
     throw fail('La cita ya tiene una venta. Revisa sus cobros antes de incorporar un anticipo para evitar duplicarlo.', 409);
   }
   const patient = await Patient.findById(apt.patient).session(session);

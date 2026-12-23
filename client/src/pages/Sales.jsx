@@ -33,6 +33,7 @@ import JournalEntryViewModal from '../components/JournalEntryViewModal';
 import { newIdempotencyKey, withIdempotencyKey, intentKey } from '../utils/idempotency';
 import DateInput from '../components/DateInput';
 import ServiciosSinCobro from '../components/ServiciosSinCobro';
+import ServiceAppointmentPicker from '../components/ServiceAppointmentPicker';
 import ItemsVinculadosCobro from '../components/ItemsVinculadosCobro';
 import ApplicationChargesPicker from '../components/ApplicationChargesPicker';
 import PatientItemFulfillmentModal from '../components/PatientItemFulfillmentModal';
@@ -534,6 +535,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
   }, [filter]);
 
   const openNew = () => {
+    claveCobroRef.current = `venta-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     setForm({
       clientName: 'Consumidor Final',
       clientCedula: '9999999999999',
@@ -680,12 +682,12 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
     items[idx] = { ...items[idx], quantity: newQty, linked };
     // Al subir la cantidad de un servicio de la cita, lo que pasa de lo de hoy queda
     // para citas futuras (sigue pudiéndose desmarcar).
-    if (isService && citaPorCobrar && !modoReceta) items[idx].prepaid = prepagoPorDefecto(it.product, newQty);
+    if (isService && citaPorCobrar && !modoReceta && !it.appointment) items[idx].prepaid = prepagoPorDefecto(it.product, newQty);
     setForm({ ...form, items });
   };
 
   const discountKey = JSON.stringify({ patient: form.patient || null, items: form.items.map((i) => ({
-    product: i.product, quantity: Number(i.quantity), priceName: i.priceName || undefined, unitPrice: Number(i.unitPrice),
+    product: i.product, appointment: i.appointment || undefined, patient: i.appointment ? i.patient : undefined, quantity: Number(i.quantity), priceName: i.priceName || undefined, unitPrice: Number(i.unitPrice),
   })) });
   useEffect(() => {
     if (!modalOpen || !form.items.length) return undefined;
@@ -862,7 +864,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
    * receta (o la compra de productos) de una cita ya cobrada es un cobro aparte
    * esperado (dic-2026: el botón quedaba deshabilitado y la casilla, arriba, no se veía).
    */
-  const pideConfirmarAdicional = !!citaPorCobrar?.cobro && !!form.appointment && !modoReceta;
+  const pideConfirmarAdicional = !modoReceta && ((!!citaPorCobrar?.cobro && !!form.appointment) || form.items.some((i) => i.appointmentHasCharges));
   const datosDePaciente = (p) => ({
     clientName: `${p?.firstName || ''} ${p?.lastName || ''}`.trim(),
     clientCedula: p?.cedula || '',
@@ -992,7 +994,17 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
       const quedan = new Map((apt.prepago?.cubre || []).map((c) => [String(c.product), { ...c }]));
       // Y lo que esta cita YA pagó con una sesión («Sesión 2 de 5»): tampoco se cobra.
       const usadas = [...(apt.sesiones || [])];
+      const facturadas = new Map();
+      for (const v of apt.cobro?.ventas || []) for (const i of v.items || []) {
+        const key = String(i.product);
+        facturadas.set(key, (facturadas.get(key) || 0) + Number(i.quantity || 0));
+      }
       const servicio = (productId, nombre) => {
+        const yaFacturado = facturadas.get(String(productId)) || 0;
+        if (yaFacturado > 0) {
+          facturadas.set(String(productId), yaFacturado - 1);
+          cubiertos.push(`${nombre} (ya facturado)`); return;
+        }
         const iu = usadas.findIndex((s) => String(s.product) === String(productId));
         if (iu >= 0) {
           const [s] = usadas.splice(iu, 1);
@@ -1320,7 +1332,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
     if (!pacienteVenta || !form.items.some((it) => (it.linked || []).some(deLoSuyo))) return;
     setForm((f) => ({
       ...f,
-      items: f.items.map((it) => ({ ...it, linked: (it.linked || []).map((l) => (deLoSuyo(l) ? { ...l, source: 'paciente' } : l)) })),
+      items: f.items.map((it) => ({ ...it, linked: (it.linked || []).map((l) => ((!it.patient || String(it.patient) === String(pacienteVenta)) && deLoSuyo(l) ? { ...l, source: 'paciente' } : l)) })),
     }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [guardados, pacienteVenta]);
@@ -1673,9 +1685,13 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
         // La bodega de venta la resuelve el servidor desde el punto de emisión.
         warehouse: null,
         costCenter: form.costCenter || null,
+        idempotencyKey: claveCobroRef.current || undefined,
+        additionalChargeConfirmed: modoReceta || additionalChargeConfirmed,
         discountPreview: discountPreview.items.map((item) => item.discount),
         items: form.items.map((i) => ({
           product: i.product,
+          appointment: i.appointment || undefined,
+          patient: i.appointment ? i.patient : undefined,
           quantity: i.quantity,
           // Precio elegido de la lista del producto. El backend lo valida contra esa lista
           // (`priceName` manda; el importe es solo respaldo para clientes antiguos).
@@ -2043,7 +2059,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
           {yaPrepagados.length > 0 && (
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50 p-3">
               <p className="m-0 text-xs text-indigo-900">
-                Ya pagado por adelantado: <b>{yaPrepagados.join(', ')}</b>. No se cobra otra vez: se paga con sus sesiones prepagadas.
+                Servicios ya cubiertos: <b>{yaPrepagados.join(', ')}</b>. Se omiten del nuevo cobro porque ya tienen una venta o sesiones prepagadas.
               </p>
               {embebido && form.items.length === 0 && (
                 <button
@@ -2059,12 +2075,13 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
           <form onSubmit={handleSubmit} onKeyDown={enterNoEnvia} className="space-y-4">
             {pideConfirmarAdicional && (
               <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 space-y-2 text-sm text-amber-900" role="status">
-                <p><b>Esta cita ya está cobrada.</b> Tiene {citaPorCobrar.cobro.ventas.length} {citaPorCobrar.cobro.ventas.length === 1 ? 'cobro registrado' : 'cobros registrados'} por un total de <b>${Number(citaPorCobrar.cobro.total || 0).toFixed(2)}</b>.</p>
-                <ul className="text-xs space-y-1">{citaPorCobrar.cobro.ventas.map((v) => <li key={v._id}>{v.saleNumber || 'Venta'} · ${Number(v.total || 0).toFixed(2)}{v.cobradoPor ? ` · ${v.cobradoPor}` : ''}</li>)}</ul>
+                {citaPorCobrar?.cobro ? <><p><b>Esta cita ya tiene una venta.</b> Tiene {citaPorCobrar.cobro.ventas.length} {citaPorCobrar.cobro.ventas.length === 1 ? 'cobro registrado' : 'cobros registrados'} por un total de <b>${Number(citaPorCobrar.cobro.total || 0).toFixed(2)}</b>.</p>
+                <ul className="text-xs space-y-1">{citaPorCobrar.cobro.ventas.map((v) => <li key={v._id}>{v.saleNumber || 'Venta'} · ${Number(v.total || 0).toFixed(2)}{v.cobradoPor ? ` · ${v.cobradoPor}` : ''}</li>)}</ul></> : null}
+                {form.items.filter((i) => i.appointmentHasCharges).map((i, n) => <p key={n}>La cita de {i.appointmentLabel} ya tiene ventas registradas.</p>)}
                 <p className="text-xs">El abono de la reserva no se precarga de nuevo. Revisa los productos y servicios antes de continuar.</p>
                 <label className="flex items-start gap-2 cursor-pointer font-medium">
                   <input type="checkbox" checked={additionalChargeConfirmed} disabled={saving} onChange={(e) => setAdditionalChargeConfirmed(e.target.checked)} className="mt-1" />
-                  Confirmo que deseo registrar un cobro adicional para esta cita.
+                  Confirmo que deseo registrar un cobro adicional para las citas indicadas.
                 </label>
               </div>
             )}
@@ -2074,7 +2091,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
             {citaPorCobrar && (
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
                 <p className="text-sm font-semibold text-slate-800">Facturar a nombre de</p>
-                <p className="text-xs text-slate-600">Paciente atendido: <b>{[pacienteCita?.firstName || citaPorCobrar.patient?.firstName, pacienteCita?.lastName || citaPorCobrar.patient?.lastName].filter(Boolean).join(' ') || 'Paciente de la cita'}</b>. El cobro y sus servicios permanecen asociados a este paciente.</p>
+                <p className="text-xs text-slate-600">Paciente atendido: <b>{[pacienteCita?.firstName || citaPorCobrar.patient?.firstName, pacienteCita?.lastName || citaPorCobrar.patient?.lastName].filter(Boolean).join(' ') || 'Paciente de la cita'}</b>. Los servicios sin otra asignación permanecen asociados a esta cita. Puedes asignar cada servicio a otro paciente y cita en su fila.</p>
                 <div className="flex flex-wrap gap-2">
                 {[
                   ['paciente', 'Datos del paciente', !pacienteCita?.cedula],
@@ -2488,6 +2505,17 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
                           {/* Nov-2026: las opciones de la línea salen SIEMPRE, igual que al cobrar una
                               cita. Necesitan un paciente (son sesiones y productos a su nombre): sin
                               él se ven desactivadas y dicen cómo habilitarlas. */}
+                          {esServicioLinea(item) && !modoReceta && !item.recetaFollowUp
+                            && products.find((p) => String(p._id) === String(item.product))?.category === 'servicio'
+                            && !products.find((p) => String(p._id) === String(item.product))?.packageSessions?.length && (
+                              <ServiceAppointmentPicker item={item} disabled={!pacienteVenta}
+                                onChange={(patch) => { setLinea(idx, patch); setAdditionalChargeConfirmed(false); }}
+                                onDuplicate={() => setForm((f) => ({ ...f, items: [...f.items, { ...f.items[idx], quantity: 1,
+                                  appointment: undefined, patient: undefined, appointmentLabel: undefined, appointmentHasCharges: false,
+                                  treatment: null, prepaid: false, applicationIds: [], applicationMaterialIds: [],
+                                  linked: (f.items[idx].linked || []).map((l) => ({ ...l, source: 'inventario' })),
+                                }] }))} />
+                            )}
                           {(() => {
                             const paq = products.find((p) => String(p._id) === String(item.product))?.packageSessions || [];
                             if (!esServicioLinea(item) || !paq.length) return null;
@@ -2505,8 +2533,8 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
                               title={pacienteVenta ? '' : 'Elige al paciente en el buscador de cliente para dejarle sesiones a su favor'}>
                               <input
                                 type="checkbox"
-                                disabled={!pacienteVenta}
-                                checked={!!item.prepaid && !!pacienteVenta}
+                                disabled={!pacienteVenta || !!item.appointment}
+                                checked={!!item.prepaid && !!pacienteVenta && !item.appointment}
                                 onChange={(e) => {
                                   const items = [...form.items];
                                   items[idx] = { ...items[idx], prepaid: e.target.checked };
@@ -2558,9 +2586,9 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
                           )}
                           {products.find((p) => String(p._id) === String(item.product))?.applicationConfig?.mode === 'application'
                             ? <><p className="text-xs text-sky-800 mt-1">Las ampollas y moléculas incluidas quedan a favor del paciente. El cobro no consume la sesión ni sus materiales; enfermería confirma el consumo real.</p>
-                              {!item.applicationMaterialIds?.length && !item.applicationIds?.length && <ItemsVinculadosCobro item={item} guardados={guardados} hayPaciente={!!pacienteVenta} deferred onChange={(linked) => setLinea(idx, { linked })} />}</>
-                            : !item.applicationMaterialIds?.length && <ItemsVinculadosCobro item={item} guardados={guardados} hayPaciente={!!pacienteVenta} onChange={(linked) => setLinea(idx, { linked })} />}
-                          <ApplicationChargesPicker key={pacienteVenta} patient={pacienteVenta} product={products.find((p) => String(p._id) === String(item.product))}
+                              {!item.applicationMaterialIds?.length && !item.applicationIds?.length && <ItemsVinculadosCobro item={item} guardados={item.patient && String(item.patient) !== String(pacienteVenta) ? new Map() : guardados} hayPaciente={!!pacienteVenta} deferred onChange={(linked) => setLinea(idx, { linked })} />}</>
+                            : !item.applicationMaterialIds?.length && <ItemsVinculadosCobro item={item} guardados={item.patient && String(item.patient) !== String(pacienteVenta) ? new Map() : guardados} hayPaciente={!!pacienteVenta} onChange={(linked) => setLinea(idx, { linked })} />}
+                          <ApplicationChargesPicker key={item.patient || pacienteVenta} patient={item.patient || pacienteVenta} product={products.find((p) => String(p._id) === String(item.product))}
                             value={item.applicationIds} materialIds={item.applicationMaterialIds} quantity={item.quantity} onChange={(patch) => setLinea(idx, patch)} />
                         </td>
                         {/* El precio también se puede cambiar DESPUÉS de agregar la línea: es
@@ -2631,7 +2659,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
                               className="w-full px-2 py-1 border border-slate-300 rounded text-sm bg-white"
                             >
                               <option value="">— Ninguno —</option>
-                              {treatments.map((t) => (
+                              {treatments.filter((t) => !item.patient || String(item.patient) === String(pacienteVenta)).map((t) => (
                                 <option key={t._id} value={t._id}>
                                   {t.name || t.product?.name || 'Tratamiento'}
                                 </option>

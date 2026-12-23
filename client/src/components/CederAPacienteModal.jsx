@@ -19,9 +19,11 @@ export default function CederAPacienteModal({ isOpen, onClose, titulo, maximo, u
   const [motivo, setMotivo] = useState('');
   const [guardando, setGuardando] = useState(false);
   const ultima = useRef(0);
+  const transferKey = useRef('');
 
   useEffect(() => {
     if (!isOpen) return;
+    transferKey.current = globalThis.crypto?.randomUUID?.() || `cesion-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     setQ(''); setResultados([]); setDestino(null); setCantidad('1'); setMotivo('');
   }, [isOpen]);
 
@@ -44,7 +46,7 @@ export default function CederAPacienteModal({ isOpen, onClose, titulo, maximo, u
     if (!motivo.trim()) return toast.error('Escribe el motivo');
     setGuardando(true);
     try {
-      const r = await api.post(url, { toPatient: destino._id, quantity: n, reason: motivo.trim() });
+      const r = await api.post(url, { toPatient: destino._id, quantity: n, reason: motivo.trim(), transferKey: transferKey.current });
       toast.success(`Cedido a ${destino.firstName} ${destino.lastName}`);
       onDone?.(r.data);
       onClose();

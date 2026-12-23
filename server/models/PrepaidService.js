@@ -40,6 +40,8 @@ const prepaidServiceSchema = new mongoose.Schema(
     programName: { type: String, default: '' },
     sale: { type: mongoose.Schema.Types.ObjectId, ref: 'Sale', required: true, index: true },
     saleNumber: { type: String, default: '' },
+    // Stable original sale line, including after cessions and price/configuration changes.
+    saleItem: { type: mongoose.Schema.Types.ObjectId, default: null },
     // Cita en la que se cobró (si se cobró desde la agenda).
     appointment: { type: mongoose.Schema.Types.ObjectId, ref: 'Appointment', default: null },
     quantity: { type: Number, required: true, min: 1 },
@@ -59,6 +61,7 @@ const prepaidServiceSchema = new mongoose.Schema(
       type: [{
         _id: false,
         quantity: Number,
+        transferKey: String,
         toPatient: { type: mongoose.Schema.Types.ObjectId, ref: 'Patient' },
         toPackage: { type: mongoose.Schema.Types.ObjectId },
         reason: String,

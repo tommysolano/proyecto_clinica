@@ -1,3 +1,4 @@
+import PrepaidReceipt from '../components/PrepaidReceipt';
 import { PodologiaExploracion, PodologiaExploracionSummary } from '../components/PodologiaExploracion';
 import { useEffect, useState, useMemo, memo, Fragment, useRef, lazy, Suspense } from 'react';
 import { useParams, useSearchParams, Link, useNavigate } from 'react-router-dom';
@@ -8107,6 +8108,7 @@ function FacturasTab({ patientId }) {
                     </td>
                     <td data-cell="detalle" className="md:px-4 py-2.5 text-xs text-slate-600">
                       {p.saleNumber || 'Venta'} · {fmtDate(p.createdAt)}{p.clinic ? ` · ${p.clinic}` : ''}
+                      {p.originReceipt && <PrepaidReceipt reference={{ ...p.originReceipt, cedidoPor: p.cedidoPor }} onOpen={verPdf} />}
                     </td>
                     <td data-cell="detalle" className="md:px-4 py-2.5 text-center text-slate-700">
                       {p.usadas} de {p.quantity}
@@ -8204,8 +8206,13 @@ function FacturasTab({ patientId }) {
                     ? <span className="font-mono text-xs">{v.invoice.numero}</span>
                     : <span className="text-xs text-slate-400">Sin factura</span>}
                   <span className="block text-[11px] text-slate-400">{v.saleNumber}</span>
+                  {v.shared && <span className="block text-[11px] text-sky-700">Factura compartida · a nombre de {v.clientName}</span>}
                 </td>
                 <td data-cell="detalle" className="md:px-4 py-2.5 text-xs text-slate-600">
+                  {(v.sessionCoverage || []).map((p) => <span key={p.packageId} className="block text-indigo-700">
+                    {p.quantity} sesión(es) de {p.productName}{p.status === 'anulado' ? ' · anuladas' : ''}
+                    {p.cedidoPor && <span className="block text-[11px]">Cedidas por {p.cedidoPor.nombre}</span>}
+                  </span>)}
                   {v.items.map((i, k) => (
                     <span key={k} className="block">
                       {i.name} × {i.quantity}
@@ -8215,7 +8222,10 @@ function FacturasTab({ patientId }) {
                   ))}
                 </td>
                 <td data-cell="detalle" className="md:px-4 py-2.5 text-right text-slate-700 whitespace-nowrap">
-                  ${Number(v.total || 0).toFixed(2)}
+                  {v.coverageOnly ? 'Cubierta por sesiones' : `$${Number(v.beneficiaryOnly ? v.attributedTotal : v.total || 0).toFixed(2)}`}
+                  {v.coverageOnly ? <span className="block text-[11px] text-slate-500">Factura original: ${Number(v.total || 0).toFixed(2)} · sin nuevo cobro</span>
+                    : v.shared && <span className="block text-[11px] text-slate-500">Servicios del paciente: ${Number(v.attributedTotal || 0).toFixed(2)} · factura total: ${Number(v.total || 0).toFixed(2)}</span>}
+                  <span className="block text-[11px] text-sky-700">{v.paymentStatus}{v.balance > 0.01 ? ` · saldo de la factura $${Number(v.balance).toFixed(2)}` : ''}</span>
                   {v.discountTotal > 0 && (
                     <span className="block text-[11px] text-rose-600">Descuento -${Number(v.discountTotal).toFixed(2)}</span>
                   )}

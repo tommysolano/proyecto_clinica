@@ -71,9 +71,11 @@ module.exports = async function resolve(req, ctx, dose, session, { prepaid: prev
       legacyReason: 'Vinculación automática con la sesión de esta atención y sus movimientos originales.' });
   } else if (appointment) {
     // Procedencia declarada por caja, nunca inferida de un producto llevado a casa.
-    sale = await Sale.findOne({ ...scope, appointment: appointment._id, status: { $ne: 'anulada' },
-      'items.product': service._id }).sort({ createdAt: -1 }).session(session);
-    line = sale?.items.find((l) => id(l.product) === id(service));
+    sale = await Sale.findOne({ clinic: { $in: clinics }, status: { $ne: 'anulada' }, $or: [
+      { appointment: appointment._id, patient: record.patient, items: { $elemMatch: { product: service._id, appointment: null } } },
+      { items: { $elemMatch: { product: service._id, appointment: appointment._id, patient: record.patient } } },
+    ] }).sort({ createdAt: -1 }).session(session);
+    line = sale?.items.find((l) => id(l.product) === id(service) && require('./saleAppointmentLinks').appointmentOf(sale, l) === id(appointment));
     if (line && line.applicationPolicy?.mode !== 'application') {
       body.legacySale = sale._id; body.legacyLine = sale.items.indexOf(line);
       body.legacyReason = 'Vinculación automática con la venta de esta atención y sus movimientos originales.';

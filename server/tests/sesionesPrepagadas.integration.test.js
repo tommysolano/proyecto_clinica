@@ -254,6 +254,7 @@ test('el descuento viene del producto; si el cajero lo cambia, exige el motivo',
 test('la pestaña Facturas del paciente lista sus ventas con o sin factura', async () => {
   const s = await seed();
   await cobrar(s, null, [{ product: String(s.suero._id), quantity: 1 }]);
+  await Sale.updateMany({}, { $unset: { invoice: 1 } }); // Venta histórica sin comprobante enlazado.
   const r = await H.runController(patients.getPatientInvoices, comoCajero(s.clinicId, s.cajero, {}, { params: { id: String(s.patient._id) } }));
   assert.equal(r.statusCode, 200, JSON.stringify(r.payload));
   assert.equal(r.payload.length, 1);

@@ -141,6 +141,22 @@ const libresDe = (p, c) => Math.max(0, p.quantity - c.usadas.length - c.apartada
  * y la cita leída. Lo de hoy lo aparta la cita del cobro; el resto queda para después.
  */
 async function planDeSesiones({ appointmentId, items, productMap, session = null }) {
+  if (items.some((it) => it.appointment)) {
+    const groups = new Map();
+    for (const [idx, it] of items.entries()) {
+      const key = String(it.appointment || appointmentId || '');
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push({ idx, it });
+    }
+    const entradas = [];
+    for (const [key, group] of groups) {
+      const planned = await planDeSesiones({ appointmentId: key || null,
+        items: group.map(({ it }) => ({ ...it, appointment: undefined })), productMap, session });
+      for (const e of planned.entradas) entradas.push({ ...e, idx: group[e.idx].idx,
+        cita: planned.cita, patient: group[e.idx].it.patient });
+    }
+    return { entradas, cita: null };
+  }
   const entradas = [];
   for (const [idx, it] of items.entries()) {
     const prod = productMap.get(String(it.product));
@@ -197,7 +213,7 @@ async function planDeSesiones({ appointmentId, items, productMap, session = null
 async function crearDesdeVenta({ sale, items, productMap, userId, session }) {
   if (!sale.patient) return [];
   const Product = require('../models/Product');
-  const { entradas, cita } = await planDeSesiones({ appointmentId: sale.appointment, items, productMap, session });
+  const { entradas, cita: originalCita } = await planDeSesiones({ appointmentId: sale.appointment, items, productMap, session });
   if (!entradas.length) return [];
 
   const sinNombre = entradas.filter((e) => !e.name).map((e) => e.product);
@@ -209,6 +225,8 @@ async function crearDesdeVenta({ sale, items, productMap, userId, session }) {
 
   const docs = [];
   for (const e of entradas) {
+    const cita = e.cita || originalCita;
+    const linePatient = e.patient || sale.patient;
     const hoy = e.hoy;
     // Todo es para la cita de hoy: no queda nada para después y no hace falta paquete.
     let policy = e.policy;
@@ -224,7 +242,7 @@ async function crearDesdeVenta({ sale, items, productMap, userId, session }) {
       }
       const { sucursalesDelSaldo } = require('./saldoAFavor');
       const apps = await require('../models/CareApplication').find({ _id: { $in: e.applicationIds },
-        patient: sale.patient, service: e.product, clinic: { $in: await sucursalesDelSaldo(sale.clinic) },
+        patient: linePatient, service: e.product, clinic: { $in: await sucursalesDelSaldo(sale.clinic) },
         status: 'confirmed', sale: null }).session(session);
       if (apps.length !== e.applicationIds.length) throw Object.assign(new Error('Alguna atención ya fue cobrada o no corresponde al paciente.'), { status: 409 });
       for (const app of apps) {
@@ -235,13 +253,14 @@ async function crearDesdeVenta({ sale, items, productMap, userId, session }) {
     }
     docs.push({
       clinic: sale.clinic,
-      patient: sale.patient,
+      patient: linePatient,
       product: e.product,
       productName: e.name || nombres.get(e.product) || '',
       treatment: e.treatment || null,
       program: e.program?._id || null,
       programName: e.program?.name || '',
       sale: sale._id,
+      saleItem: sale.items?.[e.idx]?._id || null,
       saleNumber: sale.saleNumber || '',
       appointment: cita?._id || null,
       quantity: e.qty,
@@ -295,8 +314,8 @@ async function usarEnCita(apt, userId) {
   }
   // Pagadas por la venta de la propia cita, en una línea normal (no de paquete).
   const Sale = require('../models/Sale');
-  const ventas = await Sale.find({ appointment: apt._id, status: 'completada' }).select('items.product items.prepaid items.quantity').lean();
-  for (const v of ventas) {
+  const ventas = await Sale.find({ ...require('../services/saleAppointmentLinks').appointmentQuery([apt._id]), status: 'completada' }).select('appointment items.product items.prepaid items.quantity items.appointment').lean();
+  for (const v of require('../services/saleAppointmentLinks').salesByAppointment(ventas, [apt._id])) {
     for (const it of v.items || []) {
       if (it.prepaid) continue;
       const k = String(it.product);
@@ -464,6 +483,11 @@ async function paquetesDelPaciente(patientId, sucursales) {
     : [];
   const sedeDe = new Map(citas.map((c) => [String(c._id), c.clinic?.name || '']));
   const nombreDe = await nombresDePacientes(paquetes.flatMap((p) => [p.transferredFrom?.patient, ...(p.transfers || []).map((t) => t.toPatient)]));
+  const sales = await require('../models/Sale').find({ _id: { $in: paquetes.map((p) => p.sale) },
+    ...(sucursales ? { clinic: { $in: sucursales } } : {}),
+  }).select('saleNumber clientName invoice balance paid paymentEvidenceStatus status')
+    .populate('invoice', 'estab ptoEmi secuencial estado').lean();
+  const receipts = new Map(sales.map((sale) => [idDe(sale._id), require('../services/prepaidReceiptCoverage').receipt(sale)]));
   const fila = (u, extra) => ({
     appointment: u.appointment, date: u.cita.date, startTime: u.cita.startTime || '',
     clinic: sedeDe.get(String(u.appointment)) || '', ...extra,
@@ -476,6 +500,7 @@ async function paquetesDelPaciente(patientId, sucursales) {
       programName: p.programName,
       saleNumber: p.saleNumber,
       sale: p.sale,
+      originReceipt: receipts.get(idDe(p.sale)) || null,
       clinic: p.clinic?.name || '',
       createdAt: p.createdAt,
       status: p.status,
@@ -498,42 +523,58 @@ async function paquetesDelPaciente(patientId, sucursales) {
  * cita). Al que cede se le restan del paquete (queda anotado a quién y por qué); el que recibe
  * tiene un paquete nuevo de la MISMA venta, que gasta en sus citas como si fuera suyo.
  */
-async function cederSesiones({ packageId, fromPatient, toPatient, quantity, reason, userId, sucursales = null }) {
-  const n = Math.round(Number(quantity));
-  if (!(n >= 1)) throw Object.assign(new Error('Indica cuántas sesiones cede'), { status: 400 });
-  if (!String(reason || '').trim()) throw Object.assign(new Error('Escribe el motivo de la cesión'), { status: 400 });
-  if (String(fromPatient) === String(toPatient)) throw Object.assign(new Error('Elige a otro paciente'), { status: 400 });
-  const Patient = require('../models/Patient');
-  if (!(await Patient.exists({ _id: toPatient }))) throw Object.assign(new Error('El paciente que recibe no existe'), { status: 404 });
-  for (let intento = 0; intento < 4; intento += 1) {
+async function cederSesiones({ packageId, fromPatient, toPatient, quantity, reason, userId, sucursales = null, transferKey = null }) {
+  const n = Number(quantity);
+  const fail = (message, status = 400) => Object.assign(new Error(message), { status });
+  if (!Number.isSafeInteger(n) || n < 1) throw fail('Indica una cantidad entera de sesiones.');
+  const motivo = String(reason || '').trim();
+  if (!motivo) throw fail('Escribe el motivo de la cesión');
+  if (String(fromPatient) === String(toPatient)) throw fail('Elige a otro paciente');
+  const key = String(transferKey || '').trim().slice(0, 150);
+  return require('./accounting').runInTransaction(async (session) => {
+    if (!(await require('../models/Patient').exists({ _id: toPatient }).session(session))) throw fail('El paciente que recibe no existe', 404);
     const p = await PrepaidService.findOne({
       _id: packageId, patient: fromPatient, status: 'activo',
       ...(sucursales ? { clinic: { $in: sucursales } } : {}),
-    }).lean();
-    if (!p) throw Object.assign(new Error('Ese paquete no está a nombre del paciente'), { status: 404 });
-    const libres = libresDe(p, (await clasificarUsos([p])).get(String(p._id)));
-    if (n > libres) throw Object.assign(new Error(`Solo le quedan ${libres} sesión(es) libre(s) de «${p.productName}»`), { status: 400 });
+    }).session(session).lean();
+    if (!p) throw fail('Ese paquete no está a nombre del paciente', 404);
+    const sale = await require('../models/Sale').findOne({ _id: p.sale, status: 'completada' }).session(session).lean();
+    if (!sale) throw fail('La venta de origen ya no está vigente.', 409);
+    const previous = key && (p.transfers || []).find((t) => t.transferKey === key);
+    if (previous) {
+      if (idDe(previous.toPatient) !== idDe(toPatient) || previous.quantity !== n || previous.reason !== motivo) throw fail('La solicitud de cesión cambió. Vuelve a abrir el formulario.', 409);
+      return PrepaidService.findById(previous.toPackage).session(session);
+    }
+    const libres = libresDe(p, (await clasificarUsos([p], session)).get(String(p._id)));
+    if (n > libres) throw fail(`Solo le quedan ${libres} sesión(es) libre(s) de «${p.productName}»`);
     const nuevoId = new (require('mongoose').Types.ObjectId)();
-    const hecho = await PrepaidService.findOneAndUpdate(
+    const now = new Date();
+    const hecho = await PrepaidService.updateOne(
       { _id: p._id, rev: p.rev || 0, status: 'activo' },
-      {
-        $inc: { quantity: -n, rev: 1 },
-        $push: { transfers: { quantity: n, toPatient, toPackage: nuevoId, reason: String(reason).trim(), by: userId, at: new Date() } },
-      },
-      { new: true },
+      { $inc: { quantity: -n, rev: 1 }, $push: { transfers: {
+        quantity: n, toPatient, toPackage: nuevoId, reason: motivo, by: userId, at: now, transferKey: key || undefined,
+      } } }, { session }
     );
-    if (!hecho) continue; // otro mostrador lo tocó a la vez: se vuelve a leer
-    // (Si el que cede se queda en 0, el paquete sigue en su historial con la cesión anotada.)
-    return PrepaidService.create({
+    if (!hecho.modifiedCount) throw fail('El saldo cambió mientras se cedía. Vuelve a intentarlo.', 409);
+    const [nuevo] = await PrepaidService.create([{
       _id: nuevoId,
       clinic: p.clinic, patient: toPatient, product: p.product, productName: p.productName,
       program: p.program, programName: p.programName, sale: p.sale, saleNumber: p.saleNumber,
-      quantity: n, uses: [], createdBy: userId,
-      applicationPolicy: p.applicationPolicy,
-      transferredFrom: { patient: fromPatient, ref: p._id, reason: String(reason).trim(), by: userId, at: new Date() },
-    });
-  }
-  throw Object.assign(new Error('Alguien usó este paquete al mismo tiempo. Vuelve a intentarlo.'), { status: 409 });
+      saleItem: p.saleItem || sale.items.find((it) =>
+        idDe(it.product) === idDe(p.program || p.product)
+        && (!p.appointment || require('../services/saleAppointmentLinks').appointmentOf(sale, it) === idDe(p.appointment)))?._id || null,
+      quantity: n, uses: [], createdBy: userId, applicationPolicy: p.applicationPolicy,
+      transferredFrom: { patient: fromPatient, ref: p._id, reason: motivo, by: userId, at: now },
+    }], { session });
+    await require('./materialesDeSesion').cederReservas({ from: p, to: nuevo, quantity: n, reason: motivo, userId, session });
+    await require('../models/AuditLog').create([{
+      clinic: p.clinic, user: userId, action: 'UPDATE', entity: 'PrepaidService', entityId: String(p._id),
+      description: `Cesión de ${n} sesión(es) de ${p.productName}`,
+      before: { patient: p.patient, quantity: p.quantity },
+      after: { quantity: p.quantity - n, toPatient, toPackage: nuevoId, reason: motivo, sale: p.sale },
+    }], { session });
+    return nuevo;
+  });
 }
 
 module.exports = {

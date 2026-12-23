@@ -33,11 +33,12 @@ async function list(req, res) {
 async function validate({ items, patient, clinicId, session }) {
   const clinics = await sucursalesDelSaldo(clinicId); const seen = new Set(); const policies = new Map();
   for (const [index, item] of items.entries()) {
-    if ((item.applicationIds?.length || item.applicationMaterialIds?.length) && !patient) fail('Selecciona al paciente de las aplicaciones a cobrar.', 400);
+    const linePatient = item.appointment ? item.patient : patient;
+    if ((item.applicationIds?.length || item.applicationMaterialIds?.length) && !linePatient) fail('Selecciona al paciente de las aplicaciones a cobrar.', 400);
     if (item.applicationIds?.length) {
       if (!Array.isArray(item.applicationIds) || new Set(item.applicationIds.map(String)).size !== item.applicationIds.length
         || item.applicationIds.length > Number(item.quantity)) fail('Revisa las aplicaciones y la cantidad del servicio.', 400);
-      const apps = await CareApplication.find({ _id: { $in: item.applicationIds }, patient, service: item.product,
+      const apps = await CareApplication.find({ _id: { $in: item.applicationIds }, patient: linePatient, ...(item.appointment ? { appointment: item.appointment } : {}), service: item.product,
         clinic: { $in: clinics }, status: 'confirmed', sale: null, serviceNoCharge: { $ne: true } }).session(session).lean();
       if (apps.length !== item.applicationIds.length) fail('Alguna aplicación ya fue cobrada o no corresponde al paciente.');
       policies.set(index, apps[0].policy);
@@ -51,7 +52,7 @@ async function validate({ items, patient, clinicId, session }) {
       const key = `${ref.application}:${ref.index}`;
       if (seen.has(key) || !Number.isSafeInteger(ref.index) || ref.index < 0) fail('Un material adicional aparece más de una vez.', 400);
       seen.add(key);
-      const app = await CareApplication.findOne({ _id: ref.application, patient, clinic: { $in: clinics },
+      const app = await CareApplication.findOne({ _id: ref.application, patient: linePatient, clinic: { $in: clinics },
         status: { $in: ['confirmed', 'waste'] } }).session(session);
       const extra = app?.pendingCharges[ref.index];
       if (!extra || extra.sale || id(extra.product) !== id(item.product)) fail('El adicional ya fue cobrado o no corresponde al paciente y producto.');

@@ -58,7 +58,7 @@ module.exports = async function reconcileAppointmentSales(appointments) {
     const calendarTime = +new Date(`${saleDay}T12:00:00Z`);
     const company = companyOfClinicSync(id(sale.clinic));
     for (const item of sale.items || []) {
-      if (item.prepaid || (item.category && !['servicio', 'programa'].includes(item.category))) continue;
+      if (item.appointment || item.prepaid || (item.category && !['servicio', 'programa'].includes(item.category))) continue;
       const possible = (candidatesByPatient.get(id(sale.patient)) || []).filter((a) => {
         if (a.isCanje || a.isCortesia) return false;
         const sameCompany = a.company && a.company === company;

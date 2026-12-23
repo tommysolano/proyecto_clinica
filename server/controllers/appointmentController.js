@@ -564,7 +564,11 @@ exports.getAppointments = async (req, res) => {
       require('../services/appointmentCharges').attachAppointmentCharges(req, citas),
       conSesionesPrepagadas(req, citas),
     ]);
-    citas.forEach((c, i) => { if (conCobros[i].cobro) c.cobro = conCobros[i].cobro; });
+    citas.forEach((c, i) => {
+      if (conCobros[i].cobro) c.cobro = conCobros[i].cobro;
+      if (conCobros[i].coberturaSesiones) c.coberturaSesiones = conCobros[i].coberturaSesiones;
+      if (conCobros[i].coberturaDisponible) c.coberturaDisponible = conCobros[i].coberturaDisponible;
+    });
     res.json(citas);
   } catch (error) {
     console.error('[getAppointments] ERROR:', error);
@@ -2349,7 +2353,7 @@ exports.deleteAppointment = async (req, res) => {
      */
     const Sale = require('../models/Sale');
     const venta = await Sale.findOne({
-      appointment: appointment._id,
+      ...require('../services/saleAppointmentLinks').appointmentQuery([appointment._id]),
       status: { $ne: 'anulada' },
     })
       .select('saleNumber')

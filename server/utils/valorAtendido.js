@@ -52,7 +52,8 @@ function precioPorSesion(paquetes, ventaDe) {
     const v = ventaDe.get(idDe(p.sale));
     if (!v) continue;
     const linea = idDe(p.program) || idDe(p.product);
-    const idx = (v.items || []).findIndex((it) => idDe(it.product) === linea);
+    const idx = (v.items || []).findIndex((it) => p.saleItem ? idDe(it._id) === idDe(p.saleItem)
+      : idDe(it.product) === linea && (!p.appointment || require('../services/saleAppointmentLinks').appointmentOf(v, it) === idDe(p.appointment)));
     if (idx < 0) continue;
     const k = `${idDe(v._id)}|${idx}`;
     lineaDe.set(idDe(p._id), k);
@@ -95,8 +96,8 @@ async function anotarValorAtendido(citas, { reconcileUnlinkedSales = false } = {
     anotarFacturado(lista, { extraSales: reconciled }),
     AppointmentServiceItem.find({ _id: { $in: [...idsServicios] } }).select('product').lean(),
     // Ventas de las citas y paquetes vendidos en ellas o usados en ellas.
-    Sale.find({ appointment: { $in: ids }, status: 'completada' })
-      .select('appointment invoice items.product items.category items.lineTotal items.unitPrice items.quantity items.discount total createdAt').lean(),
+    Sale.find({ ...require('../services/saleAppointmentLinks').appointmentQuery(ids), status: 'completada' })
+      .select('appointment invoice items._id items.product items.category items.lineTotal items.unitPrice items.quantity items.discount items.appointment items.patient total createdAt').lean(),
   ]);
   const productoDeServicio = new Map(serviciosAgenda.map((s) => [idDe(s._id), idDe(s.product)]));
   ventas.push(...reconciled);
@@ -108,7 +109,7 @@ async function anotarValorAtendido(citas, { reconcileUnlinkedSales = false } = {
     for (const v of ventas) for (const item of v.items) if (!item.category) item.category = categories.get(idDe(item.product));
   }
   const invoiceLabels = reconcileUnlinkedSales ? await require('./invoiceNumbers').invoiceNumbers(ventas) : new Map();
-  const paquetes = await PrepaidService.find({
+  let paquetes = await PrepaidService.find({
     status: 'activo',
     $or: [{ sale: { $in: ventas.map((v) => v._id) } }, { 'uses.appointment': { $in: ids } }],
   }).lean();
@@ -116,14 +117,19 @@ async function anotarValorAtendido(citas, { reconcileUnlinkedSales = false } = {
   const faltan = paquetes.map((p) => idDe(p.sale)).filter((s) => !ventaDe.has(s));
   if (faltan.length) {
     const otras = await Sale.find({ _id: { $in: faltan } })
-      .select('appointment items.product items.category items.lineTotal items.unitPrice items.quantity items.discount total createdAt').lean();
+      .select('appointment items._id items.product items.category items.lineTotal items.unitPrice items.quantity items.discount items.appointment items.patient total createdAt').lean();
     for (const v of otras) ventaDe.set(idDe(v._id), v);
   }
+  // A report filtered to the recipient must still price a session using ALL siblings
+  // of its original sale, including sessions retained or ceded to other patients.
+  if (paquetes.length) paquetes = await PrepaidService.find({
+    sale: { $in: [...new Set(paquetes.map((p) => idDe(p.sale)))] }, status: 'activo',
+  }).lean();
   const precio = precioPorSesion(paquetes, ventaDe);
   const { clasificarUsos } = require('./sesionesPrepagadas');
   const usos = await clasificarUsos(paquetes);
   const ventasPorCita = new Map();
-  for (const v of ventas) {
+  for (const v of require('../services/saleAppointmentLinks').salesByAppointment(ventas, ids)) {
     const key = idDe(v.appointment);
     if (!ventasPorCita.has(key)) ventasPorCita.set(key, []);
     ventasPorCita.get(key).push(v);
@@ -131,7 +137,7 @@ async function anotarValorAtendido(citas, { reconcileUnlinkedSales = false } = {
   const paquetesPorCita = new Map();
   for (const p of paquetes) {
     const citasDelPaquete = new Set((p.uses || []).map((u) => idDe(u.appointment)));
-    const vendidaEn = ventaDe.get(idDe(p.sale))?.appointment;
+    const vendidaEn = p.appointment || ventaDe.get(idDe(p.sale))?.appointment;
     if (vendidaEn) citasDelPaquete.add(idDe(vendidaEn));
     for (const key of citasDelPaquete) {
       if (!paquetesPorCita.has(key)) paquetesPorCita.set(key, []);
