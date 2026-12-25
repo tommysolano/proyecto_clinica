@@ -13,14 +13,18 @@ import {
   HiOutlineHandRaised,
   HiOutlineTrash,
   HiOutlineDocumentDuplicate,
+  HiOutlineFilm,
+  HiOutlineAdjustmentsHorizontal,
+  HiPlay,
 } from 'react-icons/hi2';
 import api from '../../api/axios';
 import Modal from '../Modal';
 import DateTimeInput from '../DateTimeInput';
 import TagEditor from '../TagEditor';
 import NetworkIcon from './NetworkIcon';
-import PostPreview from './PostPreview';
+import PostPreview, { Avatar } from './PostPreview';
 import MusicSection from './MusicSection';
+import CoverFramePicker from './CoverFramePicker';
 import { fmtDateTime, todayEc } from '../../utils/date';
 import { uploadSocialMedia } from '../../utils/socialMedia';
 import {
@@ -35,6 +39,7 @@ import {
   LIMITS,
   composeText,
   defaultFormat,
+  videoFrameUrl,
   isVideo,
   normalizeHashtags,
   targetWarnings,
@@ -75,8 +80,27 @@ function blankForm(initialDate) {
   };
 }
 
+/**
+ * Nombre interno automático (el del calendario) cuando nadie lo escribe: la
+ * primera línea del texto, o el tipo y la fecha si aún no hay texto. El campo
+ * quedó en «Más opciones»: el servidor lo sigue exigiendo, así que el editor
+ * siempre manda uno.
+ */
+function autoTitle(form) {
+  const linea = String(form.caption || '').split('\n').map((s) => s.trim()).find(Boolean) || '';
+  if (linea) {
+    const chars = Array.from(linea.replace(/\s+/g, ' '));
+    if (chars.length <= 60) return chars.join('');
+    return `${chars.slice(0, 60).join('').replace(/\s+\S*$/, '')}…`;
+  }
+  const t = (form.targets || [])[0];
+  const tipo = t ? `${FORMAT_LABELS[t.format] || 'Publicación'} · ${NETWORK_LABELS[t.network] || ''}` : 'Publicación';
+  const dia = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(form.scheduledAt || ''));
+  return dia ? `${tipo} ${dia[3]}/${dia[2]}/${dia[1]}` : tipo;
+}
+
 function formFromPost(p) {
-  return {
+  const base = {
     title: p.title || '',
     campaign: p.campaign || '',
     assignedTo: p.assignedTo?._id || p.assignedTo || '',
@@ -90,6 +114,19 @@ function formFromPost(p) {
     targets: (p.targets || []).map((t) => ({ ...t, key: t._id, options: t.options || {} })),
     scheduledAt: toEcInput(p.scheduledAt),
   };
+  // Si el nombre guardado es el automático, se deja vacío para que siga al texto
+  // cuando se edite (si no, quedaría congelado en la primera versión del copy).
+  if (base.title && base.title === autoTitle(base)) base.title = '';
+  return base;
+}
+
+/** ¿Este destino tiene ajustes propios que mostrar en «Ajustes por red»? */
+function hasTargetExtras(t, account) {
+  if (t.mode === 'manual' || String(t.caption || '').trim()) return true;
+  if (t.network === 'instagram' && t.format === 'reel') return true;
+  if (t.network === 'youtube') return true;
+  if (t.network === 'tiktok' && (t.format === 'photo' || account)) return true;
+  return false;
 }
 
 const lbl = 'lbl';
@@ -102,6 +139,8 @@ export default function PostEditorModal({ isOpen, postId, initialDate, accounts,
   const [uploads, setUploads] = useState([]);
   const [tiktokInfo, setTiktokInfo] = useState({});
   const [noteText, setNoteText] = useState('');
+  const [viewer, setViewer] = useState(null); // índice del medio abierto en grande
+  const [framePicker, setFramePicker] = useState(false);
   const fileRef = useRef(null);
   const coverRef = useRef(null);
 
@@ -125,6 +164,8 @@ export default function PostEditorModal({ isOpen, postId, initialDate, accounts,
     setUploads([]);
     setNoteText('');
     setTiktokInfo({});
+    setViewer(null);
+    setFramePicker(false);
     if (!postId) {
       setPost(null);
       setForm(blankForm(initialDate));
@@ -203,7 +244,7 @@ export default function PostEditorModal({ isOpen, postId, initialDate, accounts,
 
   // ── Guardar ──
   const payload = () => ({
-    title: form.title,
+    title: form.title.trim() || autoTitle(form),
     campaign: form.campaign,
     assignedTo: form.assignedTo || null,
     caption: form.caption,
@@ -223,10 +264,6 @@ export default function PostEditorModal({ isOpen, postId, initialDate, accounts,
   });
 
   const save = async (action) => {
-    if (!form.title.trim()) {
-      toast.error('Ponle un nombre a la publicación');
-      return;
-    }
     if (action === 'publish_now' && !window.confirm('¿Publicar ahora en todas las cuentas elegidas?')) return;
     setSaving(true);
     try {
@@ -293,8 +330,11 @@ export default function PostEditorModal({ isOpen, postId, initialDate, accounts,
   };
 
   // ── Derivados ──
+  // Con el nombre automático puesto: es el que se guardará (y el título de YouTube por defecto).
+  const formEff = { ...form, title: form.title.trim() || autoTitle(form) };
+  const firstVideo = form.media.find(isVideo) || null;
   const allWarnings = form.targets.flatMap((t) =>
-    targetWarnings(form, t, t.account ? accountsById[String(t.account)] : null, tiktokInfo[String(t.account)]).map((w) => ({
+    targetWarnings(formEff, t, t.account ? accountsById[String(t.account)] : null, tiktokInfo[String(t.account)]).map((w) => ({
       t,
       w,
     }))
@@ -332,24 +372,6 @@ export default function PostEditorModal({ isOpen, postId, initialDate, accounts,
             )}
 
             <fieldset disabled={!editable || saving} className="space-y-5 border-0 p-0 m-0 min-w-0">
-              <div className="grid sm:grid-cols-3 gap-3">
-                <label className="sm:col-span-1">
-                  <span className={lbl}>Nombre interno *</span>
-                  <input className="input" value={form.title} onChange={(e) => set({ title: e.target.value })} placeholder="Promo sueros octubre" />
-                </label>
-                <label>
-                  <span className={lbl}>Campaña (opcional)</span>
-                  <input className="input" value={form.campaign} onChange={(e) => set({ campaign: e.target.value })} placeholder="Octubre rosa" />
-                </label>
-                <label>
-                  <span className={lbl}>Responsable</span>
-                  <select className="input" value={form.assignedTo} onChange={(e) => set({ assignedTo: e.target.value })}>
-                    <option value="">Quien la crea</option>
-                    {(team || []).map((u) => <option key={u._id} value={u._id}>{u.name}</option>)}
-                  </select>
-                </label>
-              </div>
-
               {/* ── Dónde se publica ── */}
               <section>
                 <p className={lbl}>¿Dónde se publica?</p>
@@ -368,7 +390,7 @@ export default function PostEditorModal({ isOpen, postId, initialDate, accounts,
                         onClick={() => toggleAccount(a)}
                         className={`inline-flex items-center gap-2 pl-1.5 pr-3 py-1.5 rounded-full border text-xs cursor-pointer transition-colors ${on ? 'bg-emerald-50 border-emerald-500 text-emerald-800' : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300'}`}
                       >
-                        {a.avatarUrl ? <img src={a.avatarUrl} alt="" className="w-6 h-6 rounded-full object-cover" /> : <span className="w-6 h-6 rounded-full bg-slate-100 flex items-center justify-center"><NetworkIcon network={a.network} className="w-3.5 h-3.5" /></span>}
+                        <Avatar account={a} size="w-6 h-6" />
                         <NetworkIcon network={a.network} className="w-3.5 h-3.5" />
                         <span className="font-medium">{a.username ? `@${a.username}` : a.name}</span>
                         {a.status === 'error' && <HiOutlineExclamationTriangle className="w-4 h-4 text-rose-500" title={a.lastError} />}
@@ -385,6 +407,33 @@ export default function PostEditorModal({ isOpen, postId, initialDate, accounts,
                     </button>
                   ))}
                 </div>
+
+                {/* Tipo de publicación de cada destino, arriba (antes estaba al final). */}
+                {form.targets.length > 0 && (
+                  <div className="mt-3 space-y-1.5">
+                    <p className={lbl}>Tipo de publicación</p>
+                    {form.targets.map((t) => (
+                      <TargetRow
+                        key={t.key}
+                        t={t}
+                        account={t.account ? accountsById[String(t.account)] : null}
+                        onChange={(patch) => setTarget(t.key, patch)}
+                        onRemove={() => set({ targets: form.targets.filter((x) => x.key !== t.key) })}
+                      />
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* ── Cuándo ── */}
+              <section>
+                <span className={lbl}>Fecha y hora de publicación (hora de Ecuador)</span>
+                <div className="max-w-sm">
+                  <DateTimeInput value={form.scheduledAt} min={todayEc()} step={1} onChange={(e) => set({ scheduledAt: e.target.value })} className="input" />
+                </div>
+                <p className="text-[11px] text-slate-400 mt-1">
+                  Sale en los segundos siguientes a esa hora. Un video puede tardar unos minutos más en verse, mientras la red lo procesa.
+                </p>
               </section>
 
               {/* ── Medios ── */}
@@ -403,13 +452,28 @@ export default function PostEditorModal({ isOpen, postId, initialDate, accounts,
                 >
                   <div className="flex flex-wrap gap-2">
                     {form.media.map((m, i) => (
-                      <div key={String(m.media)} className="relative w-24 h-24 rounded-lg overflow-hidden bg-slate-200 group">
-                        {isVideo(m) ? (
-                          <video src={m.url} muted preload="metadata" className="w-full h-full object-cover" />
-                        ) : (
-                          <img src={m.url} alt="" className="w-full h-full object-cover" />
-                        )}
-                        <span className="absolute top-1 left-1 bg-black/60 text-white text-[10px] px-1.5 rounded">
+                      <div key={String(m.media)} className="relative w-28 h-28 rounded-lg overflow-hidden bg-slate-200 group">
+                        {/* Un div y no un botón: el fieldset deshabilitado no debe impedir verlo. */}
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => setViewer(i)}
+                          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setViewer(i); } }}
+                          className="w-full h-full cursor-zoom-in"
+                          title="Ver en grande"
+                        >
+                          {isVideo(m) ? (
+                            <>
+                              <video src={videoFrameUrl(m.url)} muted playsInline preload="metadata" className="w-full h-full object-cover pointer-events-none" />
+                              <span className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                                <span className="w-8 h-8 rounded-full bg-black/55 text-white flex items-center justify-center"><HiPlay className="w-4 h-4 ml-0.5" /></span>
+                              </span>
+                            </>
+                          ) : (
+                            <img src={m.url} alt="" className="w-full h-full object-cover" />
+                          )}
+                        </div>
+                        <span className="absolute top-1 left-1 bg-black/60 text-white text-[10px] px-1.5 rounded pointer-events-none">
                           {i + 1}{isVideo(m) && m.duration ? ` · ${m.duration}s` : ''}{m.original ? ' · ♪' : ''}
                         </span>
                         {editable && (
@@ -422,14 +486,14 @@ export default function PostEditorModal({ isOpen, postId, initialDate, accounts,
                       </div>
                     ))}
                     {uploads.map((u) => (
-                      <div key={u.key} className="w-24 h-24 rounded-lg bg-white border border-slate-200 flex flex-col items-center justify-center text-[10px] text-slate-500 p-1 text-center">
+                      <div key={u.key} className="w-28 h-28 rounded-lg bg-white border border-slate-200 flex flex-col items-center justify-center text-[10px] text-slate-500 p-1 text-center">
                         <HiOutlineCloudArrowUp className="w-5 h-5 text-emerald-600" />
                         <span className="truncate w-full">{u.name}</span>
                         <span>{u.progress}%</span>
                       </div>
                     ))}
                     {editable && (
-                      <button type="button" onClick={() => fileRef.current?.click()} className="w-24 h-24 rounded-lg border border-slate-300 bg-white flex flex-col items-center justify-center gap-1 text-[11px] text-slate-500 cursor-pointer hover:border-emerald-500 hover:text-emerald-700">
+                      <button type="button" onClick={() => fileRef.current?.click()} className="w-28 h-28 rounded-lg border border-slate-300 bg-white flex flex-col items-center justify-center gap-1 text-[11px] text-slate-500 cursor-pointer hover:border-emerald-500 hover:text-emerald-700">
                         <HiOutlinePhoto className="w-6 h-6" /> Agregar
                       </button>
                     )}
@@ -439,16 +503,25 @@ export default function PostEditorModal({ isOpen, postId, initialDate, accounts,
                     JPG, PNG, WEBP, MP4 o MOV, hasta 100 MB por archivo. Las imágenes se convierten a JPG (Instagram no acepta otro formato).
                   </p>
                 </div>
-                <div className="flex items-center gap-2 mt-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2 mt-2 text-xs">
                   <span className="text-slate-500">Portada (reel de Instagram, miniatura de YouTube):</span>
-                  {form.cover ? (
+                  {form.cover && (
                     <span className="inline-flex items-center gap-1">
-                      <img src={form.cover.url} alt="" className="w-8 h-8 rounded object-cover" />
-                      {editable && <button type="button" onClick={() => set({ cover: null })} className="btn-ghost !p-1"><HiOutlineXMark className="w-4 h-4" /></button>}
+                      <img src={form.cover.url} alt="" className="w-10 h-14 rounded object-cover bg-slate-100 border border-slate-200" />
+                      {editable && <button type="button" onClick={() => set({ cover: null })} className="btn-ghost !p-1" aria-label="Quitar portada"><HiOutlineXMark className="w-4 h-4" /></button>}
                     </span>
-                  ) : (
-                    editable && <button type="button" onClick={() => coverRef.current?.click()} className="btn-ghost !px-2 !py-1 !text-xs">Subir imagen</button>
                   )}
+                  {editable && firstVideo && (
+                    <button type="button" onClick={() => setFramePicker(true)} className="btn-ghost !px-2 !py-1 !text-xs">
+                      <HiOutlineFilm className="w-4 h-4" /> {form.cover ? 'Cambiar por un fotograma' : 'Elegir fotograma del video'}
+                    </button>
+                  )}
+                  {editable && (
+                    <button type="button" onClick={() => coverRef.current?.click()} className="btn-ghost !px-2 !py-1 !text-xs">
+                      <HiOutlinePhoto className="w-4 h-4" /> {form.cover ? 'Subir otra imagen' : 'Subir imagen'}
+                    </button>
+                  )}
+                  {!form.cover && !editable && <span className="text-slate-400">Sin portada</span>}
                   <input ref={coverRef} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(e) => { uploadFiles([...e.target.files].slice(0, 1), { asCover: true }); e.target.value = ''; }} />
                 </div>
               </section>
@@ -496,35 +569,64 @@ export default function PostEditorModal({ isOpen, postId, initialDate, accounts,
               </section>
 
               {/* ── Ajustes por destino ── */}
-              {form.targets.length > 0 && (
+              {/* El tipo y el modo ya se eligen arriba: aquí solo lo propio de cada red. */}
+              {form.targets.some((t) => hasTargetExtras(t, t.account ? accountsById[String(t.account)] : null)) && (
                 <section className="space-y-2">
                   <p className={lbl}>Ajustes por red</p>
-                  {form.targets.map((t) => (
-                    <TargetCard
-                      key={t.key}
-                      t={t}
-                      account={t.account ? accountsById[String(t.account)] : null}
-                      tiktok={tiktokInfo[String(t.account)]}
-                      onChange={(patch) => setTarget(t.key, patch)}
-                      onOpt={(patch) => setTargetOpt(t.key, patch)}
-                      onRemove={() => set({ targets: form.targets.filter((x) => x.key !== t.key) })}
-                      onReloadTiktok={() => loadTiktokInfo(t.account)}
-                    />
-                  ))}
+                  {form.targets
+                    .filter((t) => hasTargetExtras(t, t.account ? accountsById[String(t.account)] : null))
+                    .map((t) => (
+                      <TargetCard
+                        key={t.key}
+                        t={t}
+                        account={t.account ? accountsById[String(t.account)] : null}
+                        tiktok={tiktokInfo[String(t.account)]}
+                        defaultTitle={formEff.title}
+                        onChange={(patch) => setTarget(t.key, patch)}
+                        onOpt={(patch) => setTargetOpt(t.key, patch)}
+                        onReloadTiktok={() => loadTiktokInfo(t.account)}
+                      />
+                    ))}
                 </section>
               )}
 
-              {/* ── Cuándo ── */}
-              <section>
-                <span className={lbl}>Fecha y hora de publicación (hora de Ecuador: hora, minuto y segundo)</span>
-                <div className="max-w-sm">
-                  <DateTimeInput value={form.scheduledAt} min={todayEc()} step={1} onChange={(e) => set({ scheduledAt: e.target.value })} className="input" />
+              {/* ── Más opciones: lo que antes era la primera fila ── */}
+              <details className="rounded-xl border border-slate-200 bg-white" open={Boolean(post && (post.campaign || post.assignedTo))}>
+                <summary className="px-3 py-2 text-xs font-semibold text-slate-600 cursor-pointer flex items-center gap-1.5 select-none">
+                  <HiOutlineAdjustmentsHorizontal className="w-4 h-4" /> Más opciones
+                  <span className="font-normal text-slate-400">· nombre interno, campaña y responsable</span>
+                </summary>
+                <div className="grid sm:grid-cols-3 gap-3 px-3 pb-3">
+                  <label>
+                    <span className={lbl}>Nombre interno</span>
+                    <input className="input" value={form.title} onChange={(e) => set({ title: e.target.value })} placeholder={autoTitle(form)} />
+                    <span className="text-[11px] text-slate-400">Solo para el calendario. Vacío = se toma del texto.</span>
+                  </label>
+                  <label>
+                    <span className={lbl}>Campaña (opcional)</span>
+                    <input className="input" value={form.campaign} onChange={(e) => set({ campaign: e.target.value })} placeholder="Octubre rosa" />
+                  </label>
+                  <label>
+                    <span className={lbl}>Responsable</span>
+                    <select className="input" value={form.assignedTo} onChange={(e) => set({ assignedTo: e.target.value })}>
+                      <option value="">Quien la crea</option>
+                      {(team || []).map((u) => <option key={u._id} value={u._id}>{u.name}</option>)}
+                    </select>
+                  </label>
                 </div>
-                <p className="text-[11px] text-slate-400 mt-1">
-                  Sale en los segundos siguientes a esa hora. Un video puede tardar unos minutos más en verse, mientras la red lo procesa.
-                </p>
-              </section>
+              </details>
             </fieldset>
+
+            <MediaViewer media={form.media} index={viewer} onIndex={setViewer} cover={form.cover} />
+            <CoverFramePicker
+              isOpen={framePicker}
+              video={firstVideo}
+              onClose={() => setFramePicker(false)}
+              onPicked={async (file) => {
+                setFramePicker(false);
+                await uploadFiles([file], { asCover: true });
+              }}
+            />
 
             {/* ── Resultados por destino (ya arrancó) ── */}
             {post && !['draft', 'in_review', 'scheduled'].includes(status) && (
@@ -574,7 +676,8 @@ export default function PostEditorModal({ isOpen, postId, initialDate, accounts,
           <aside className="space-y-4 min-w-0">
             <div className="card p-4">
               <p className={lbl}>Vista previa</p>
-              <PostPreview post={form} accountsById={accountsById} />
+              <PostPreview post={formEff} accountsById={accountsById} />
+              {form.targets.length > 0 && form.media.some(isVideo) && <p className="text-[11px] text-slate-400 text-center mt-2">Toca el video para reproducirlo.</p>}
             </div>
 
             {editable && allWarnings.length > 0 && (
@@ -703,25 +806,84 @@ function ManualHelp({ post, t }) {
   );
 }
 
-function TargetCard({ t, account, tiktok, onChange, onOpt, onRemove, onReloadTiktok }) {
-  const [ownText, setOwnText] = useState(Boolean(t.caption));
+const targetName = (t, account) => (account ? (account.username ? `@${account.username}` : account.name) : `${NETWORK_LABELS[t.network]} · a mano`);
+
+/** Fila compacta de un destino, arriba del formulario: tipo de publicación y modo. */
+function TargetRow({ t, account, onChange, onRemove }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
+      <NetworkIcon network={t.network} />
+      <span className="text-xs font-medium text-slate-700 min-w-[7rem]">{targetName(t, account)}</span>
+      <div className="inline-flex flex-wrap gap-1" role="radiogroup" aria-label="Tipo de publicación">
+        {FORMATS_BY_NETWORK[t.network].map((f) => (
+          <button
+            key={f}
+            type="button"
+            role="radio"
+            aria-checked={t.format === f}
+            onClick={() => onChange({ format: f })}
+            className={`px-2.5 py-1 rounded-full text-[11px] border cursor-pointer transition-colors ${t.format === f ? 'bg-emerald-600 border-emerald-600 text-white' : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300'}`}
+          >
+            {FORMAT_LABELS[f]}
+          </button>
+        ))}
+      </div>
+      {account && (
+        <select className="input input-sm !w-auto" value={t.mode} onChange={(e) => onChange({ mode: e.target.value })} aria-label="Cómo se publica">
+          <option value="auto">Automático</option>
+          <option value="manual">Avisarme para publicar a mano</option>
+        </select>
+      )}
+      <button type="button" onClick={onRemove} className="btn-ghost !p-1 ml-auto" aria-label="Quitar destino"><HiOutlineXMark className="w-4 h-4" /></button>
+    </div>
+  );
+}
+
+/**
+ * Visor en grande de un medio subido: el video se reproduce con sonido y
+ * controles, para revisarlo antes de programar.
+ */
+function MediaViewer({ media, index, onIndex, cover }) {
+  const open = index !== null && index >= 0 && index < media.length;
+  const m = open ? media[index] : null;
+  const ir = (d) => onIndex((index + d + media.length) % media.length);
+  const mb = m?.size ? `${(m.size / 1024 / 1024).toFixed(1)} MB` : '';
+  return (
+    <Modal isOpen={open} onClose={() => onIndex(null)} title={open ? `Vista previa · ${index + 1} de ${media.length}` : ''} size="xl">
+      {m && (
+        <div className="space-y-3">
+          <div className="relative bg-black rounded-xl overflow-hidden flex items-center justify-center min-h-[200px]">
+            {isVideo(m) ? (
+              <video key={m.url} src={m.url} poster={index === 0 && cover?.url ? cover.url : undefined} controls autoPlay playsInline className="max-h-[65vh] w-full object-contain" />
+            ) : (
+              <img src={m.url} alt="" className="max-h-[65vh] w-full object-contain" />
+            )}
+            {media.length > 1 && (
+              <>
+                <button type="button" onClick={() => ir(-1)} className="absolute left-2 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-black/50 text-white border-none cursor-pointer flex items-center justify-center" aria-label="Anterior"><HiOutlineArrowLeft className="w-4 h-4" /></button>
+                <button type="button" onClick={() => ir(1)} className="absolute right-2 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-black/50 text-white border-none cursor-pointer flex items-center justify-center" aria-label="Siguiente"><HiOutlineArrowRight className="w-4 h-4" /></button>
+              </>
+            )}
+          </div>
+          <p className="text-xs text-slate-500 text-center">
+            {[isVideo(m) ? 'Video' : 'Imagen', m.width && m.height ? `${m.width}×${m.height}` : '', isVideo(m) && m.duration ? `${m.duration} s` : '', mb, m.original ? 'con música puesta' : '']
+              .filter(Boolean)
+              .join(' · ')}
+          </p>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+function TargetCard({ t, account, tiktok, defaultTitle, onChange, onOpt, onReloadTiktok }) {
   const o = t.options || {};
-  const name = account ? (account.username ? `@${account.username}` : account.name) : 'Publicar a mano';
   return (
     <div className="border border-slate-200 rounded-xl p-3 bg-white space-y-2">
       <div className="flex flex-wrap items-center gap-2">
         <NetworkIcon network={t.network} />
-        <span className="text-sm font-medium text-slate-700">{name}</span>
-        <select className="input input-sm !w-auto" value={t.format} onChange={(e) => onChange({ format: e.target.value })}>
-          {FORMATS_BY_NETWORK[t.network].map((f) => <option key={f} value={f}>{FORMAT_LABELS[f]}</option>)}
-        </select>
-        {account && (
-          <select className="input input-sm !w-auto" value={t.mode} onChange={(e) => onChange({ mode: e.target.value })}>
-            <option value="auto">Automático</option>
-            <option value="manual">Avisarme para publicar a mano</option>
-          </select>
-        )}
-        <button type="button" onClick={onRemove} className="btn-ghost !p-1 ml-auto" aria-label="Quitar destino"><HiOutlineXMark className="w-4 h-4" /></button>
+        <span className="text-sm font-medium text-slate-700">{targetName(t, account)}</span>
+        <span className="text-xs text-slate-400">{FORMAT_LABELS[t.format]}</span>
       </div>
 
       {t.mode === 'manual' && (
@@ -731,12 +893,16 @@ function TargetCard({ t, account, tiktok, onChange, onOpt, onRemove, onReloadTik
         </p>
       )}
 
-      <label className="flex items-center gap-2 text-xs text-slate-600">
-        <input type="checkbox" checked={ownText} onChange={(e) => { setOwnText(e.target.checked); if (!e.target.checked) onChange({ caption: '' }); }} />
-        Texto propio para esta red
-      </label>
-      {ownText && (
-        <textarea className="input min-h-[70px]" value={t.caption} onChange={(e) => onChange({ caption: e.target.value })} placeholder="Si lo dejas vacío se usa el texto general" />
+      {/* El texto es uno solo para todas las redes. Las publicaciones viejas que
+          tenían un texto propio por red lo conservan hasta que se quite. */}
+      {String(t.caption || '').trim() && (
+        <div className="rounded-lg bg-amber-50 border border-amber-200 p-2 space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] text-amber-800">Esta red tiene un texto distinto al general:</span>
+            <button type="button" onClick={() => onChange({ caption: '' })} className="btn-ghost !px-2 !py-0.5 !text-[11px]">Usar el texto general</button>
+          </div>
+          <textarea className="input min-h-[60px]" value={t.caption} onChange={(e) => onChange({ caption: e.target.value })} />
+        </div>
       )}
 
       {t.network === 'instagram' && t.format === 'reel' && t.mode !== 'manual' && (
@@ -750,7 +916,7 @@ function TargetCard({ t, account, tiktok, onChange, onOpt, onRemove, onReloadTik
         <div className="grid sm:grid-cols-2 gap-2">
           <label className="sm:col-span-2">
             <span className="lbl">Título del video * <span className="font-normal text-slate-400">({String(t.title || '').length}/{LIMITS.youtubeTitle})</span></span>
-            <input className="input input-sm" value={t.title} maxLength={LIMITS.youtubeTitle} onChange={(e) => onChange({ title: e.target.value })} placeholder="Si lo dejas vacío se usa el nombre interno" />
+            <input className="input input-sm" value={t.title} maxLength={LIMITS.youtubeTitle} onChange={(e) => onChange({ title: e.target.value })} placeholder={defaultTitle ? `Vacío = «${defaultTitle}»` : 'Título del video'} />
           </label>
           {t.mode !== 'manual' && (
             <>

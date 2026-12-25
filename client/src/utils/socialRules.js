@@ -218,3 +218,10 @@ export function pasaFiltros(post, { networks = [], types = [] } = {}) {
 }
 
 export const MAX_UPLOAD_MB = 100;
+
+/**
+ * URL del video para que se vea un CUADRO aunque no se reproduzca: con solo
+ * `preload="metadata"` muchos navegadores pintan negro (o gris) hasta que se da
+ * play. El fragmento `#t=` les hace cargar ese instante.
+ */
+export const videoFrameUrl = (url) => (url && !url.includes('#') ? `${url}#t=0.1` : url);
