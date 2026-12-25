@@ -47,7 +47,7 @@ async function main() {
   const [records, categories, local] = await Promise.all([
     Record.find({ clinic: clinic._id, entity: 'product' }).select('externalId capturedAt payloadCompressed projection').lean(),
     Record.find({ clinic: clinic._id, entity: 'category' }).select('externalId payloadCompressed').lean(),
-    Product.find({ clinic: clinic._id, code: { $in: codes } }).select('code name categoria stock salePrice minStock active isComposite taxRate unit').lean(),
+    Product.find({ clinic: clinic._id, code: { $in: codes } }).select('code name categoria stock salePrice minStock active disabled isComposite taxRate unit').lean(),
   ]);
   const cat = new Map(categories.map((r) => [r.externalId, decodeCompressedJson(r.payloadCompressed)?.nombre || '']));
   const source = new Map(records.map((r) => {
@@ -72,7 +72,7 @@ async function main() {
       price: Number(p.pvp1 || 0), min: Number(p.minimo || 0), active: String(p.estado || 'A') === 'A',
       composite: String(p.tipo_producto || '').toUpperCase() === 'COP', tax: Number(p.porcentaje_iva || 0) };
     const observed = { name: current.name, category: current.categoria, stock: Number(current.stock || 0),
-      price: Number(current.salePrice || 0), min: Number(current.minStock || 0), active: !!current.active,
+      price: Number(current.salePrice || 0), min: Number(current.minStock || 0), active: current.active !== false && current.disabled !== true,
       composite: !!current.isComposite, tax: Number(current.taxRate || 0) };
     for (const field of Object.keys(expected)) {
       const guiValue = row[field], sourceValue = expected[field], localValue = observed[field];

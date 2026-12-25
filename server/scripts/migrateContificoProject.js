@@ -29,6 +29,7 @@ const Payable = require('../models/Payable');
 const { parseDate, fmt } = require('./migrateContifico');
 const { decodeCompressedJson } = require('../utils/compressedJson');
 const { pvpConIva } = require('../utils/contificoPrice');
+const { contificoProductStatus } = require('../utils/contificoProductStatus');
 
 const num = (value, fallback = 0) => Number.isFinite(Number(value)) ? Number(value) : fallback;
 const fakeId = () => new mongoose.Types.ObjectId();
@@ -516,7 +517,7 @@ class Projector {
       expenseAccount: this.maps.accounts.get(String(row.cuenta_costo_id || sourceCategory.cuenta_compra_id || sourceCategory.cuenta_compra || '')) || null,
       incomeAccount: this.maps.accounts.get(String(row.cuenta_venta_id || sourceCategory.cuenta_venta_id || sourceCategory.cuenta_venta || '')) || null,
       inventoryCategory: this.maps.categories.get(String(row.categoria_id || '')) || null, unlimited: !physical,
-      unit: unitNames.get(String(row.unidad || '')) || String(row.unidad?.nombre || row.unidad || 'unidad'), ...tax(row.porcentaje_iva), active: String(row.estado || 'A') === 'A',
+      unit: unitNames.get(String(row.unidad || '')) || String(row.unidad?.nombre || row.unidad || 'unidad'), ...tax(row.porcentaje_iva), ...contificoProductStatus(row),
     }; };
     if (this.commit) { const ops = records.filter((record) => record.payload.codigo).map((record) => ({ updateOne: { filter: { clinic: this.clinic._id, code: String(record.payload.codigo) }, update: { $set: fields(record) }, upsert: true } })); for (let i = 0; i < ops.length; i += 500) await Product.bulkWrite(ops.slice(i, i + 500), { ordered: false }); }
     const targets = this.commit ? await Product.find({ clinic: this.clinic._id, code: { $in: codes } }).lean() : current; const byCode = new Map(targets.map((row) => [String(row.code), row])); const marks = [];
