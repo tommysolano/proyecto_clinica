@@ -128,6 +128,19 @@ test('el stock de empresa suma las sucursales y no crea aperturas al agotarse un
   assert.equal(await InventoryLayer.countDocuments({ sourceModel: 'Opening' }), 0);
 });
 
+test('la salida de venta guarda el saldo de su bodega aunque haya existencias en otra', async () => {
+  const s = await setup();
+  ok(await s.buy(10));
+  const other = await require('../models/Warehouse').create({ clinic: s.clinicId, code: 'OTRA', name: 'Otra' });
+  await kardex.receiveStock({ clinicId: s.clinicId, product: s.product._id, warehouse: other._id,
+    quantity: 5, unitCost: 2 });
+  const sale = ok(await s.sell(2));
+  const movement = await InventoryMovement.findOne({ sourceModel: 'Sale', sourceRef: sale._id, type: 'salida' });
+  assert.equal((await kardex.currentStock({ clinicId: s.clinicId, product: s.product._id, warehouse: s.warehouse._id })).qty, 8);
+  assert.equal((await Product.findById(s.product._id)).stock, 13);
+  assert.equal(movement.balanceAfter, 8);
+});
+
 test('la consulta separa dinero y productos, pagina y excluye registros de otra empresa', async () => {
   const s = await setup(); ok(await s.sell(3, 'en_clinica'));
   await PatientCredit.create({ clinic: s.clinicId, patient: s.patient._id, amount: 30, type: 'ANTICIPO' });

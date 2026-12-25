@@ -1949,7 +1949,7 @@ exports.confirmCount = async (req, res) => {
       const capas = productos.length
         // Las de la bodega de la toma entran SIEMPRE, sea cual sea la sucursal que las creó
         // (una venta desde otra sucursal de la empresa consume esta bodega con su sucursal).
-        ? await InventoryLayer.find({ product: { $in: productos }, qtyRemaining: { $gt: 0 },
+        ? await InventoryLayer.find({ product: { $in: productos }, qtyRemaining: { $ne: 0 },
           $or: [{ clinic: req.clinicId }, { warehouse: pc.warehouse }] })
           .sort({ date: 1, createdAt: 1 }).session(session).lean()
         : [];
@@ -2003,7 +2003,7 @@ exports.confirmCount = async (req, res) => {
 
         // Existencias de la bodega DESPUÉS del ajuste (de las capas, no del stock global).
         const saldoBodega = lista
-          .filter((l) => String(l.warehouse) === bodegaId && l.qtyRemaining > 0)
+          .filter((l) => String(l.warehouse) === bodegaId)
           .reduce((s, l) => kardex.round4(s + l.qtyRemaining), 0);
         movimientos.push({
           clinic: req.clinicId,

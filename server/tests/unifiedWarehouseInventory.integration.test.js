@@ -89,6 +89,20 @@ test('no acepta conteos negativos o no numéricos', async () => {
   }
 });
 
+test('el saldo grabado al confirmar incluye el déficit de la bodega, sin mostrar una unidad de más', async () => {
+  const s = await setup();
+  ok(await s.buy(10, s.A._id));
+  await InventoryLayer.create({ clinic: s.clinicId, product: s.product._id, warehouse: s.A._id,
+    qtyInitial: -1, qtyRemaining: -1, unitCost: 5, date: H.docDate() });
+  const count = ok(await s.run(inventory.startCount, { warehouse: s.A._id }));
+  ok(await s.run(inventory.updateCount, { items: [{ product: s.product._id, countedQty: 7 }] }, { id: count._id }));
+  ok(await s.run(inventory.confirmCount, {}, { id: count._id }));
+  assert.equal((await s.stock(s.A)).qty, 7);
+  const movement = await InventoryMovement.findOne({ sourceModel: 'PhysicalCount', sourceRef: count._id });
+  assert.equal(movement.balanceAfter, 7);
+  assert.equal((await Product.findById(s.product._id)).stock, 7);
+});
+
 test('corregir un item por Excel permite guardar y confirmar sin validar saldos negativos sin contar', async () => {
   const s = await setup();
   ok(await s.buy(10, s.A._id));

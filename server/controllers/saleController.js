@@ -1134,7 +1134,7 @@ exports.createSale = async (req, res) => {
             itemCost = +(itemCost + issue.shortfall * Number(prod.averageCost || prod.purchasePrice || 0)).toFixed(2);
           }
           it._cogs = itemCost;
-          const cur = await kardex.currentStock({ clinicId: req.clinicId, product: it.product }, session);
+          const cur = await kardex.currentStock({ clinicId: req.clinicId, product: it.product, warehouse: it.warehouse || null }, session);
           await InventoryMovement.create([{
             clinic: req.clinicId,
             product: it.product,
