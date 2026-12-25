@@ -559,7 +559,7 @@ exports.createSale = async (req, res) => {
           appointmentId: req.body.appointment || null,
           items: items.map((item) => {
             const p = txProductMap.get(String(item.product));
-            return { product: item.product, quantity: item.quantity, appointment: item.appointment, patient: item.patient,
+            return { product: item.product, quantity: item.quantity, appointment: item.appointment, patient: item.patient, sessionAssignments: item.sessionAssignments,
               prepaid: (item.prepaid === true || p.applicationConfig?.mode === 'application' || !!item.applicationIds?.length) && txIsUnlimited(p),
               applicationPolicy: { mode: p.applicationConfig?.mode } };
           }),
@@ -630,13 +630,27 @@ exports.createSale = async (req, res) => {
         // PAQUETES Y PROGRAMAS: la sesión de hoy de cada servicio incluido gasta sus materiales
         // (los de las demás sesiones quedan reservados al paciente, como arriba).
         {
-          const hijosHoy = planSesiones.filter((e) => e.program && e.hoy > 0);
+          const hijosHoy = planSesiones.filter((e) => e.program && (e.materialsNow ?? e.hoy) > 0);
           if (hijosHoy.length) {
             const { porSesion } = require('../utils/materialesDeSesion');
             const hijos = await Product.find({ _id: { $in: hijosHoy.map((e) => e.product) } }).session(session).lean();
+            const applied = await require('../models/CareApplication').find({
+              appointment: { $in: hijosHoy.map((e) => e.cita?._id).filter(Boolean) }, status: 'confirmed',
+            }).select('appointment materials').session(session).lean();
+            const consumed = new Map();
+            for (const app of applied) for (const material of app.materials || []) {
+              const key = `${app.appointment}:${material.product}`;
+              consumed.set(key, (consumed.get(key) || 0) + Number(material.quantityConsumed || 0));
+            }
             for (const e of hijosHoy) {
               for (const m of porSesion(hijos.find((h) => String(h._id) === e.product))) {
-                linkedReq[e.idx].push({ product: m.product, quantity: +(m.perSession * e.hoy).toFixed(4), source: 'inventario', auto: true });
+                const quantity = +(m.perSession * (e.materialsNow ?? e.hoy)).toFixed(4);
+                const key = `${e.cita?._id}:${m.product}`;
+                const previouslyApplied = Math.min(quantity, consumed.get(key) || 0);
+                consumed.set(key, Math.max(0, (consumed.get(key) || 0) - previouslyApplied));
+                const pending = +(quantity - previouslyApplied).toFixed(4);
+                if (pending <= 0) continue;
+                linkedReq[e.idx].push({ product: m.product, quantity: pending, source: 'inventario', auto: true });
                 linkedIds.add(m.product);
               }
             }
@@ -816,6 +830,7 @@ exports.createSale = async (req, res) => {
             discountTaxBase: tax.discountTaxBase,
             patient: item.appointment ? item.patient : undefined,
             appointment: item.appointment || undefined,
+            sessionAssignments: item.sessionAssignments || [],
             treatment: item.treatment || undefined,
             // Para citas futuras: solo un servicio (lo que tiene stock no se «guarda»).
             prepaid: (item.prepaid === true || product.applicationConfig?.mode === 'application' || item.applicationIds?.length) && txIsUnlimited(product),
@@ -1688,6 +1703,7 @@ async function reverseSaleTx(session, { clinicId, saleId, userId, reversalDate, 
     sourceModel: 'Sale',
     sourceRef: sale._id,
     type: 'salida',
+    reversedAt: null,
   }).session(session);
   for (const mov of salidas) {
     await kardex.reverseIssue({ consumption: (mov.layerConsumption || []).map((c) => ({ layerId: c.layer, qty: c.qty })) }, session);

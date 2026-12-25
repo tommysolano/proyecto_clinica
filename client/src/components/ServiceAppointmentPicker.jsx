@@ -58,7 +58,7 @@ export default function ServiceAppointmentPicker({ item, onChange, onDuplicate, 
         applicationIds: [], applicationMaterialIds: [], treatment: null,
         linked: (item.linked || []).map((l) => ({ ...l, source: 'inventario' })),
       })}>Quitar asignación</button>}
-      <button type="button" disabled={disabled} className="ml-3 text-sky-700 underline disabled:opacity-50" onClick={onDuplicate}>Agregar este servicio para otra cita</button>
+      {onDuplicate && <button type="button" disabled={disabled} className="ml-3 text-sky-700 underline disabled:opacity-50" onClick={onDuplicate}>Agregar este servicio para otra cita</button>}
       <Modal isOpen={open} onClose={close} title="Paciente y cita del servicio" size="lg">
         <div className="space-y-3 text-sm">
           <p className="text-slate-600">La factura conserva su titular. Este servicio cubrirá la cita que selecciones.</p>

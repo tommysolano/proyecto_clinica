@@ -1,3 +1,4 @@
+import PackageSessionAssignments from '../components/PackageSessionAssignments';
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import api from '../api/axios';
@@ -687,7 +688,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
   };
 
   const discountKey = JSON.stringify({ patient: form.patient || null, items: form.items.map((i) => ({
-    product: i.product, appointment: i.appointment || undefined, patient: i.appointment ? i.patient : undefined, quantity: Number(i.quantity), priceName: i.priceName || undefined, unitPrice: Number(i.unitPrice),
+    product: i.product, appointment: i.appointment || undefined, patient: i.appointment ? i.patient : undefined, sessionAssignments: i.sessionAssignments || [], quantity: Number(i.quantity), priceName: i.priceName || undefined, unitPrice: Number(i.unitPrice),
   })) });
   useEffect(() => {
     if (!modalOpen || !form.items.length) return undefined;
@@ -864,7 +865,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
    * receta (o la compra de productos) de una cita ya cobrada es un cobro aparte
    * esperado (dic-2026: el botón quedaba deshabilitado y la casilla, arriba, no se veía).
    */
-  const pideConfirmarAdicional = !modoReceta && ((!!citaPorCobrar?.cobro && !!form.appointment) || form.items.some((i) => i.appointmentHasCharges));
+  const pideConfirmarAdicional = !modoReceta && ((!!citaPorCobrar?.cobro && !!form.appointment) || form.items.some((i) => i.appointmentHasCharges || i.sessionAssignments?.some((a) => a.appointmentHasCharges)));
   const datosDePaciente = (p) => ({
     clientName: `${p?.firstName || ''} ${p?.lastName || ''}`.trim(),
     clientCedula: p?.cedula || '',
@@ -1691,6 +1692,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
         items: form.items.map((i) => ({
           product: i.product,
           appointment: i.appointment || undefined,
+          sessionAssignments: (i.sessionAssignments || []).map((a) => ({ product: a.product, appointment: a.appointment, patient: a.patient, quantity: a.quantity })),
           patient: i.appointment ? i.patient : undefined,
           quantity: i.quantity,
           // Precio elegido de la lista del producto. El backend lo valida contra esa lista
@@ -2078,6 +2080,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
                 {citaPorCobrar?.cobro ? <><p><b>Esta cita ya tiene una venta.</b> Tiene {citaPorCobrar.cobro.ventas.length} {citaPorCobrar.cobro.ventas.length === 1 ? 'cobro registrado' : 'cobros registrados'} por un total de <b>${Number(citaPorCobrar.cobro.total || 0).toFixed(2)}</b>.</p>
                 <ul className="text-xs space-y-1">{citaPorCobrar.cobro.ventas.map((v) => <li key={v._id}>{v.saleNumber || 'Venta'} · ${Number(v.total || 0).toFixed(2)}{v.cobradoPor ? ` · ${v.cobradoPor}` : ''}</li>)}</ul></> : null}
                 {form.items.filter((i) => i.appointmentHasCharges).map((i, n) => <p key={n}>La cita de {i.appointmentLabel} ya tiene ventas registradas.</p>)}
+                {form.items.flatMap((i) => i.sessionAssignments || []).filter((a) => a.appointmentHasCharges).map((a, n) => <p key={`sesion-${n}`}>La cita de {a.appointmentLabel} ya tiene ventas registradas.</p>)}
                 <p className="text-xs">El abono de la reserva no se precarga de nuevo. Revisa los productos y servicios antes de continuar.</p>
                 <label className="flex items-start gap-2 cursor-pointer font-medium">
                   <input type="checkbox" checked={additionalChargeConfirmed} disabled={saving} onChange={(e) => setAdditionalChargeConfirmed(e.target.checked)} className="mt-1" />
@@ -2516,6 +2519,11 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
                                   linked: (f.items[idx].linked || []).map((l) => ({ ...l, source: 'inventario' })),
                                 }] }))} />
                             )}
+                          {!!products.find((p) => String(p._id) === String(item.product))?.packageSessions?.length && (
+                            <PackageSessionAssignments item={item} product={products.find((p) => String(p._id) === String(item.product))}
+                              products={products} disabled={!pacienteVenta || modoReceta}
+                              onChange={(patch) => { setLinea(idx, patch); setAdditionalChargeConfirmed(false); }} />
+                          )}
                           {(() => {
                             const paq = products.find((p) => String(p._id) === String(item.product))?.packageSessions || [];
                             if (!esServicioLinea(item) || !paq.length) return null;

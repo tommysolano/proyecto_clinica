@@ -141,6 +141,25 @@ const libresDe = (p, c) => Math.max(0, p.quantity - c.usadas.length - c.apartada
  * y la cita leída. Lo de hoy lo aparta la cita del cobro; el resto queda para después.
  */
 async function planDeSesiones({ appointmentId, items, productMap, session = null }) {
+  if (items.some((it) => it.sessionAssignments?.length)) {
+    const base = await planDeSesiones({ appointmentId,
+      items: items.map((it) => ({ ...it, sessionAssignments: undefined })), productMap, session });
+    const entries = [];
+    for (const e of base.entradas) {
+      let remaining = e.qty;
+      for (const assignment of (items[e.idx].sessionAssignments || []).filter((a) => idDe(a.product) === e.product)) {
+        const cita = await require('../models/Appointment').findById(assignment.appointment)
+          .select('clinic patient status date serviceItem additionalServices isCanje isCortesia noChargeServices').session(session).lean();
+        const quantity = Number(assignment.quantity);
+        entries.push({ ...e, qty: quantity, hoy: quantity, purchaseQuantity: e.qty,
+          materialsNow: ['asistida', 'completada'].includes(cita.status) ? quantity : 0,
+          cita, patient: assignment.patient });
+        remaining -= quantity;
+      }
+      if (remaining > 0) entries.push({ ...e, qty: remaining, hoy: Math.min(e.hoy, remaining), purchaseQuantity: e.qty });
+    }
+    return { entradas: entries, cita: base.cita };
+  }
   if (items.some((it) => it.appointment)) {
     const groups = new Map();
     for (const [idx, it] of items.entries()) {
@@ -207,7 +226,7 @@ async function planDeSesiones({ appointmentId, items, productMap, session = null
     e.hoy = Math.min(e.qty, deHoy.get(e.product) || 0);
     if (e.hoy) deHoy.set(e.product, deHoy.get(e.product) - e.hoy);
   }
-  return { entradas, cita };
+  return { entradas: entradas.map((e) => ({ ...e, cita })), cita };
 }
 
 async function crearDesdeVenta({ sale, items, productMap, userId, session }) {
@@ -234,7 +253,7 @@ async function crearDesdeVenta({ sale, items, productMap, userId, session }) {
       const child = await Product.findById(e.product).session(session);
       policy = require('./applicationConfig').snapshot(child);
     }
-    if (e.qty - hoy <= 0 && policy.mode !== 'application') continue;
+    if (e.qty - hoy <= 0 && policy.mode !== 'application' && !e.program) continue;
     const applicationUses = [];
     if ((e.applicationIds || []).length) {
       if (policy.mode !== 'application' || new Set(e.applicationIds.map(String)).size !== e.applicationIds.length || e.applicationIds.length > e.qty) {
@@ -264,9 +283,10 @@ async function crearDesdeVenta({ sale, items, productMap, userId, session }) {
       saleNumber: sale.saleNumber || '',
       appointment: cita?._id || null,
       quantity: e.qty,
+      purchaseQuantity: e.purchaseQuantity || e.qty,
       applicationPolicy: policy, applicationUses,
       uses: Array.from({ length: hoy }, () => ({
-        appointment: cita._id, clinic: cita.clinic, usedAt: new Date(), usedBy: userId,
+        appointment: cita._id, clinic: cita.clinic, materialsAtSale: e.materialsNow !== 0, usedAt: new Date(), usedBy: userId,
       })),
       createdBy: userId,
     });
@@ -419,7 +439,7 @@ async function enriquecerCitas(citas, { disponibles = false } = {}) {
   const anotar = (k, v) => { if (!usosPorCita.has(k)) usosPorCita.set(k, []); usosPorCita.get(k).push(v); };
   for (const p of todos.values()) {
     const c = clases.get(String(p._id));
-    const base = { product: String(p.product), productName: p.productName, total: p.quantity };
+    const base = { product: String(p.product), productName: p.productName, total: p.purchaseQuantity || p.quantity };
     c.usadas.forEach((u, i) => anotar(String(u.appointment), { ...base, n: i + 1 }));
     c.apartadas.forEach((u) => anotar(String(u.appointment), { ...base, apartada: true }));
   }
@@ -563,7 +583,7 @@ async function cederSesiones({ packageId, fromPatient, toPatient, quantity, reas
       saleItem: p.saleItem || sale.items.find((it) =>
         idDe(it.product) === idDe(p.program || p.product)
         && (!p.appointment || require('../services/saleAppointmentLinks').appointmentOf(sale, it) === idDe(p.appointment)))?._id || null,
-      quantity: n, uses: [], createdBy: userId, applicationPolicy: p.applicationPolicy,
+      quantity: n, purchaseQuantity: p.purchaseQuantity || p.quantity + (p.transfers || []).reduce((sum, t) => sum + t.quantity, 0), uses: [], createdBy: userId, applicationPolicy: p.applicationPolicy,
       transferredFrom: { patient: fromPatient, ref: p._id, reason: motivo, by: userId, at: now },
     }], { session });
     await require('./materialesDeSesion').cederReservas({ from: p, to: nuevo, quantity: n, reason: motivo, userId, session });

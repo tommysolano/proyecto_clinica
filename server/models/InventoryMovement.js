@@ -66,6 +66,8 @@ const inventoryMovementSchema = new mongoose.Schema(
     },
     // Asiento contable del movimiento, cuando lo tiene (traslado entre cuentas, ajuste…).
     journalEntry: { type: mongoose.Schema.Types.ObjectId, ref: 'JournalEntry', default: null },
+    reversedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'InventoryMovement', default: null },
+    reversedAt: { type: Date, default: null },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   },
   { timestamps: true }

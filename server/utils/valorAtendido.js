@@ -137,7 +137,9 @@ async function anotarValorAtendido(citas, { reconcileUnlinkedSales = false } = {
   const paquetesPorCita = new Map();
   for (const p of paquetes) {
     const citasDelPaquete = new Set((p.uses || []).map((u) => idDe(u.appointment)));
-    const vendidaEn = p.appointment || ventaDe.get(idDe(p.sale))?.appointment;
+    const sourceSale = ventaDe.get(idDe(p.sale));
+    const sourceLine = p.saleItem ? sourceSale?.items.find((it) => idDe(it._id) === idDe(p.saleItem)) : null;
+    const vendidaEn = sourceLine?.appointment || sourceSale?.appointment || p.appointment;
     if (vendidaEn) citasDelPaquete.add(idDe(vendidaEn));
     for (const key of citasDelPaquete) {
       if (!paquetesPorCita.has(key)) paquetesPorCita.set(key, []);
@@ -185,15 +187,23 @@ async function anotarValorAtendido(citas, { reconcileUnlinkedSales = false } = {
       const pid = idDe(p._id);
       const ps = precio.get(pid) || 0;
       const aqui = (p.uses || []).filter((u) => idDe(u.appointment) === cid).length;
-      const vendidoAqui = ventasDeCita.some((v) => idDe(v._id) === idDe(p.sale));
+      // Another line of the same invoice may belong to this appointment without
+      // being the line that funded the package (e.g. the spouse's Plan Vital).
+      const vendidoAqui = ventasDeCita.some((v) => idDe(v._id) === idDe(p.sale)
+        && v.items.some((it) => p.saleItem ? idDe(it._id) === idDe(p.saleItem)
+          : idDe(it.product) === (idDe(p.program) || idDe(p.product))));
       if (vendidoAqui) {
         // Lo que se cobró hoy para otras citas sale de esta: cuenta donde se atienda.
         const quedan = Math.max(0, (Number(p.quantity) || 0) - aqui);
         const linea = idDe(p.program) || idDe(p.product);
         servicios = (servicios || 0) - ps * quedan;
         porProducto.set(linea, (porProducto.get(linea) || 0) - ps * quedan);
-        if (aqui) porProducto.set(idDe(p.product), (porProducto.get(idDe(p.product)) || 0) + (linea === idDe(p.product) ? 0 : ps * aqui));
-        if (linea !== idDe(p.product) && aqui) porProducto.set(linea, (porProducto.get(linea) || 0) - ps * aqui);
+        const agendaIncluyeHijo = [c.serviceItem, ...(c.additionalServices || []).map((s) => s.serviceItem)]
+          .some((s) => productoDeServicio.get(idDe(s)) === idDe(p.product));
+        if (linea !== idDe(p.product) && aqui && agendaIncluyeHijo) {
+          porProducto.set(idDe(p.product), (porProducto.get(idDe(p.product)) || 0) + ps * aqui);
+          porProducto.set(linea, (porProducto.get(linea) || 0) - ps * aqui);
+        }
         prepagoDejado.push({ producto: p.programName || p.productName, sesiones: Number(p.quantity) || 0, total: r2(ps * (Number(p.quantity) || 0)) });
       } else if (aqui) {
         // Sesión de un paquete pagado en otra visita: vale su parte aquí.

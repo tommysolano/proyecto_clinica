@@ -20,6 +20,7 @@ const useSchema = new mongoose.Schema(
   {
     appointment: { type: mongoose.Schema.Types.ObjectId, ref: 'Appointment', required: true },
     clinic: { type: mongoose.Schema.Types.ObjectId, ref: 'Clinic' },
+    materialsAtSale: { type: Boolean, default: true },
     usedAt: { type: Date, default: Date.now },
     usedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   },
@@ -45,6 +46,7 @@ const prepaidServiceSchema = new mongoose.Schema(
     // Cita en la que se cobró (si se cobró desde la agenda).
     appointment: { type: mongoose.Schema.Types.ObjectId, ref: 'Appointment', default: null },
     quantity: { type: Number, required: true, min: 1 },
+    purchaseQuantity: { type: Number, default: null },
     applicationPolicy: { type: mongoose.Schema.Types.Mixed, default: null },
     applicationUses: { type: [mongoose.Schema.Types.Mixed], default: [] },
     uses: { type: [useSchema], default: [] },

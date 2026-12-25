@@ -53,7 +53,7 @@ async function reservarDesdePaquetes({ sale, paquetes, userId, session }) {
   const matDe = new Map(materiales.map((m) => [idDe(m._id), m]));
   const docs = [];
   for (const { p, servicio, mats } of planes) {
-    const futuras = Number(p.quantity) - (p.uses || []).length;
+    const futuras = Number(p.quantity) - (p.uses || []).filter((u) => u.materialsAtSale !== false).length;
     if (!(futuras > 0)) continue;
     for (const m of mats) {
       const mat = matDe.get(m.product);
@@ -61,7 +61,7 @@ async function reservarDesdePaquetes({ sale, paquetes, userId, session }) {
       const total = +(m.perSession * futuras).toFixed(4);
       // Las sesiones de HOY (la cita del cobro) ya sacaron sus materiales con la venta: quedan
       // marcadas como servidas para que «Asistió» no las descuente otra vez de la reserva.
-      const servidas = (p.uses || []).filter((u) => u.appointment).map((u) => ({
+      const servidas = (p.uses || []).filter((u) => u.appointment && u.materialsAtSale !== false).map((u) => ({
         at: new Date(), quantity: 0, detail: 'Sesión cobrada hoy: sus materiales salieron con la venta',
         // Con `sale`: anular la venta no la toma por un uso ajeno.
         sale: sale._id, saleNumber: sale.saleNumber || '',

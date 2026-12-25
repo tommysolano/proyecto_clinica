@@ -68,6 +68,13 @@ const saleItemSchema = new mongoose.Schema({
   // SESIONES PREPAGADAS (oct-2026): este servicio se pagó para citas futuras y dejó
   // un paquete de sesiones del paciente (ver models/PrepaidService).
   prepaid: { type: Boolean, default: false },
+  sessionAssignments: [{
+    _id: false,
+    product: { type: mongoose.Schema.Types.ObjectId, ref: 'Product', required: true },
+    appointment: { type: mongoose.Schema.Types.ObjectId, ref: 'Appointment', required: true },
+    patient: { type: mongoose.Schema.Types.ObjectId, ref: 'Patient', required: true },
+    quantity: { type: Number, required: true, min: 1 },
+  }],
   applicationPolicy: { type: mongoose.Schema.Types.Mixed, default: null },
   applicationIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'CareApplication' }],
   applicationMaterialIds: { type: [mongoose.Schema.Types.Mixed], default: [] },

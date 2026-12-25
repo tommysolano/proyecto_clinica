@@ -43,8 +43,9 @@ function salesByAppointment(sales, requestedIds) {
 
 async function validateLinks(req, items, products, session) {
   for (const item of items) if (!item.appointment) delete item.patient;
+  const allocated = await validateSessionAssignments(req, items, products, session);
   const explicit = items.filter((item) => item.appointment);
-  if (!explicit.length) return new Map();
+  if (!explicit.length) return allocated.appointments;
   if (!req.user?.isSuperAdmin && !req.user?.canBill) fail('No tienes habilitada la facturación desde la agenda.', 403);
   const Appointment = require('../models/Appointment');
   const Service = require('../models/AppointmentServiceItem');
@@ -57,7 +58,7 @@ async function validateLinks(req, items, products, session) {
     .select('product').session(session).lean();
   const productOf = new Map(services.map((s) => [id(s), id(s.product)]));
   const byId = new Map(appointments.map((a) => [id(a), a]));
-  const counts = new Map();
+  const counts = allocated.counts;
   for (const item of explicit) {
     const a = byId.get(id(item.appointment));
     if (!a || (visible && !visible.some((c) => id(c) === id(a.clinic)))
@@ -77,7 +78,46 @@ async function validateLinks(req, items, products, session) {
     if (item.treatment && !(await require('../models/Treatment').exists({ _id: item.treatment, patient: a.patient }).session(session))) fail('El tratamiento no corresponde al paciente de esta cita.');
     item.patient = a.patient;
   }
-  return byId;
+  return new Map([...allocated.appointments, ...byId]);
+}
+
+async function validateSessionAssignments(req, items, products, session) {
+  const result = { appointments: new Map(), counts: new Map() };
+  if (!items.some((it) => it.sessionAssignments?.length)) return result;
+  if (!req.user?.isSuperAdmin && !req.user?.canBill) fail('No tienes habilitada la facturación desde la agenda.', 403);
+  const visible = require('../utils/clinicScope').sucursalesVisibles(req);
+  const company = await require('../utils/sesionesPrepagadas').sucursalesDeLaEmpresa(req.clinicId);
+  for (const item of items) {
+    if (item.sessionAssignments != null && !Array.isArray(item.sessionAssignments)) fail('Revisa la distribución de sesiones.');
+    const allocations = item.sessionAssignments || [];
+    if (!allocations.length) continue;
+    const product = products.get(id(item.product));
+    if (!product?.packageSessions?.length || item.appointment || item.recetaFollowUp) fail('La distribución solo corresponde a sesiones de un paquete.');
+    const available = new Map(product.packageSessions.map((p) => [id(p.product), Number(p.quantity) * Number(item.quantity)]));
+    for (const assignment of allocations) {
+      const quantity = Number(assignment.quantity);
+      if (!mongoose.isValidObjectId(assignment.appointment) || !mongoose.isValidObjectId(assignment.product)
+        || !Number.isSafeInteger(quantity) || quantity < 1) fail('Selecciona una cita y una cantidad entera de sesiones.');
+      const key = id(assignment.product);
+      if (!(available.get(key) >= quantity)) fail('Las sesiones asignadas superan las incluidas en la compra.');
+      available.set(key, available.get(key) - quantity);
+      const a = await require('../models/Appointment').findById(assignment.appointment).session(session).lean();
+      if (!a || (visible && !visible.some((c) => id(c) === id(a.clinic))) || (company && !company.includes(id(a.clinic)))) fail('La cita no pertenece a una sucursal autorizada de esta empresa.', 404);
+      if (['cancelada', 'no_asistio'].includes(a.status)) fail('No puedes asignar sesiones a una cita cancelada o no asistida.');
+      if (assignment.patient && id(assignment.patient) !== id(a.patient)) fail('La sesión debe asignarse al paciente de la cita.');
+      const serviceIds = [a.serviceItem, ...(a.additionalServices || []).map((s) => s.serviceItem)].filter(Boolean);
+      const services = await require('../models/AppointmentServiceItem').find({ _id: { $in: serviceIds } }).select('product').session(session).lean();
+      const productOf = new Map(services.map((s) => [id(s), id(s.product)]));
+      const matching = serviceIds.filter((s) => productOf.get(id(s)) === key && !require('../utils/appointmentValue').tipoSinCobroDelServicio(a, s));
+      const countKey = `${id(a)}:${key}`;
+      const total = (result.counts.get(countKey) || 0) + quantity;
+      if (total > matching.length) fail('El servicio y la cantidad de sesiones no corresponden a la cita.');
+      result.counts.set(countKey, total);
+      assignment.patient = a.patient;
+      result.appointments.set(id(a), a);
+    }
+  }
+  return result;
 }
 
 // Minimal appointment picker; billing permission and company scope also apply on save.
