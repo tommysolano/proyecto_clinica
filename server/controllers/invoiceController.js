@@ -719,7 +719,17 @@ exports.getRidePdf = async (req, res) => {
      */
     const { alcanzaSucursal } = require('../utils/clinicScope');
     const invoice = await Invoice.findOne({ _id: req.params.id }).populate('sale');
-    if (!invoice || (String(invoice.clinic) !== String(req.clinicId) && !alcanzaSucursal(req, invoice.clinic))) {
+    // Desde la ficha del paciente (dic-2026, `?patient=<id>`): sus facturas de CUALQUIER
+    // empresa se pueden abrir, porque la información de facturación del paciente es de todas;
+    // solo las suyas (titular o beneficiario de una línea), no cualquier factura por id.
+    const pid = String(req.query.patient || '');
+    let delPaciente = Boolean(pid && invoice?.sale && (String(invoice.sale.patient) === pid
+      || (invoice.sale.items || []).some((i) => String(i.patient || '') === pid)));
+    // …o la venta de un paquete de sesiones que le cedieron.
+    if (!delPaciente && pid && invoice?.sale && /^[a-f0-9]{24}$/i.test(pid)) {
+      delPaciente = Boolean(await require('../models/PrepaidService').exists({ sale: invoice.sale._id, patient: pid }));
+    }
+    if (!invoice || (!delPaciente && String(invoice.clinic) !== String(req.clinicId) && !alcanzaSucursal(req, invoice.clinic))) {
       return res.status(404).json({ message: 'Factura no encontrada' });
     }
 

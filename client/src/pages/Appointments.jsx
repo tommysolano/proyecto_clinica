@@ -69,7 +69,7 @@ import SearchableSelect from '../components/SearchableSelect';
 // «Quién atiende» + enfermería + el suero, en un solo bloque compartido con el
 // alta de paciente (Pacientes → «Agendar cita para este paciente»).
 import { CAMPOS_QUIEN_ATIENDE, pasosDeAtencion } from '../components/QuienAtiende';
-import { doctorOptionLabel, roleSatisfies, ROLE_LABELS, ROLES_TODA_LA_ORG, ROLES_TODAS_LAS_EMPRESAS, ROLES_VEN_CORREO } from '../utils/roles';
+import { doctorOptionLabel, roleSatisfies, ROLE_LABELS, ROLES_TODA_LA_ORG, ROLES_VEN_CORREO } from '../utils/roles';
 import CompanyClinicSelect, { ClinicOptionsByCompany } from '../components/CompanyClinicSelect';
 import ResumenEstadosAgenda from '../components/ResumenEstadosAgenda';
 import SesionesPrepagadasBadge from '../components/SesionesPrepagadasBadge';
@@ -737,13 +737,13 @@ export default function Appointments() {
   // para los demás roles se conserva el alcance de sus asignaciones.
   const [clinicasFiltro, setClinicasFiltro] = useState([]);
   /**
-   * El FILTRO de la agenda: las agendas son por empresa (oct-2026), así que fuera
-   * del CRM (call center, marketing) solo se ofrecen las sucursales de la empresa
-   * activa — las de otra empresa saldrían siempre vacías. Agendar sí puede ir a
-   * otra empresa donde la persona trabaje (`appointmentClinics`).
+   * El FILTRO de la agenda: las agendas son por empresa (oct-2026), así que solo se
+   * ofrecen las sucursales de la empresa activa. Desde dic-2026 también para call
+   * center y marketing, como el super admin: para mirar otra empresa se cambia en el
+   * menú lateral. Agendar sí puede ir a otra empresa (`appointmentClinics`).
    */
   const empresaActiva = String(activeClinic?.company?._id || activeClinic?.company || '');
-  const sucursalesDelFiltro = hasRole(...ROLES_TODAS_LAS_EMPRESAS) || !empresaActiva
+  const sucursalesDelFiltro = !empresaActiva
     ? clinicasFiltro
     : clinicasFiltro.filter((c) => String(c.company?._id || c.company || '') === empresaActiva);
   const appointmentClinics = (
@@ -1117,7 +1117,10 @@ export default function Appointments() {
    * queda con las suyas, como hasta ahora.
    */
   const fetchClinicasFiltro = async () => {
-    if (!veTodaLaOrg) { setClinicasFiltro(clinics || []); return; }
+    // Marketing también (dic-2026): su agenda es la de toda la empresa activa (el servidor lo
+    // trata como «toda la organización»), así que el filtro ofrece todas sus sucursales, no
+    // solo las asignadas; si no, veía las citas de Extensión y no podía filtrarlas.
+    if (!veTodaLaOrg && !isMarketing) { setClinicasFiltro(clinics || []); return; }
     try {
       const res = await api.get('/clinics', { params: { scope: 'names' } });
       setClinicasFiltro(res.data || []);
@@ -1178,6 +1181,20 @@ export default function Appointments() {
     setFilter((f) => (String(f.clinic) === String(propia) ? f : { ...f, clinic: propia }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeClinic?._id]);
+
+  /**
+   * UNA SUCURSAL DE OTRA EMPRESA NO SE QUEDA EN EL FILTRO (dic-2026). Call center y
+   * marketing no reciben la sede activa al cambiar de empresa (arrancan en «Todas»), así
+   * que una sucursal elegida antes en otra empresa seguiría filtrando —y el servidor se la
+   * daría, porque desde el CRM actúan en todas—: la agenda de Dermazen enseñaría Central.
+   */
+  useEffect(() => {
+    if (!filter.clinic || !empresaActiva || !clinicasFiltro.length) return;
+    if (!sucursalesDelFiltro.some((c) => String(c._id) === String(filter.clinic))) {
+      setFilter((f) => ({ ...f, clinic: '' }));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [empresaActiva, clinicasFiltro, filter.clinic]);
 
   const fetchNurses = async () => {
     try {

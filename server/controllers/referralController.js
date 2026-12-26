@@ -11,8 +11,9 @@ const POPULATE = [
 exports.list = async (req, res) => {
   try {
     const { patient, fromDoctor, toDoctor, specialty, status, startDate, endDate, q } = req.query;
-    const query = { clinic: req.clinicId };
-    if (patient) query.patient = patient;
+    // Las derivaciones DE UN PACIENTE salen de todas las sucursales y empresas (dic-2026):
+    // son parte de su historia. El listado general sigue siendo de la sucursal.
+    const query = patient ? { patient } : { clinic: req.clinicId };
     if (fromDoctor) query.fromDoctor = fromDoctor;
     if (toDoctor) query.toDoctor = toDoctor;
     if (specialty) query.specialty = new RegExp(String(specialty).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');

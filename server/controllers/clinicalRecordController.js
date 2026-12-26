@@ -1329,7 +1329,7 @@ const avanzarTurnoDeCita = async ({ req, appointmentId, patientId, followUpId })
   const Appointment = require('../models/Appointment');
   const { completarTurno } = require('../utils/appointmentTurns');
   const { atiendePacientes } = require('../constants/roles');
-  const { sucursalesVisibles } = require('../utils/clinicScope');
+  const { sucursalesAlcanzables } = require('../utils/clinicScope');
   /**
    * ALCANCE DE LA BÚSQUEDA: las sucursales que este usuario ALCANZA, no solo la
    * activa del token. Era `clinic: req.clinicId` a secas, y con eso una cita
@@ -1339,7 +1339,7 @@ const avanzarTurnoDeCita = async ({ req, appointmentId, patientId, followUpId })
    * detrás (con el suero dentro). Es la misma regla de `filtroSucursalCita`
    * (appointmentController) y de la agenda: leer y escribir responden igual.
    */
-  const visibles = sucursalesVisibles(req);
+  const visibles = sucursalesAlcanzables(req);
   const alcanceCita = visibles === null
     ? {}
     : { clinic: { $in: [req.clinicId, ...visibles] } };
@@ -2081,8 +2081,8 @@ exports.addFollowUp = async (req, res) => {
         let hayEnfermeriaPendiente = false;
         if (req.body.appointmentId) {
           const Appointment = require('../models/Appointment');
-          const { sucursalesVisibles } = require('../utils/clinicScope');
-          const visibles = sucursalesVisibles(req);
+          const { sucursalesAlcanzables } = require('../utils/clinicScope');
+          const visibles = sucursalesAlcanzables(req);
           const alcancePartida = visibles === null
             ? {}
             : { clinic: { $in: [req.clinicId, ...visibles] } };
@@ -2429,8 +2429,11 @@ exports.administerSerum = async (req, res) => {
   try {
     const { patientId, followUpId, itemId } = req.params;
 
-    const allowedClinics = await require('../utils/saldoAFavor').sucursalesDelSaldo(req.clinicId);
-    const record = await ClinicalRecord.findOne({ patient: patientId, clinic: { $in: allowedClinics } });
+    // La ficha es UNA por paciente y se comparte entre sucursales y empresas: nunca se
+    // filtra por `clinic`, que solo dice dónde se abrió. Filtrarla por las sucursales de
+    // la empresa activa daba «Ficha no encontrada» a quien atendía en Shiluv a un paciente
+    // cuya ficha se abrió en Dermazen. Inventario y cobros siguen siendo de la empresa.
+    const record = await ClinicalRecord.findOne({ patient: patientId });
     if (!record) return res.status(404).json({ message: 'Ficha no encontrada' });
 
     const fu = record.followUps.id(followUpId);
@@ -2740,9 +2743,9 @@ exports.deleteFollowUp = async (req, res) => {
   try {
     const { patientId, followUpId } = req.params;
 
-    const clinics = await require('../utils/saldoAFavor').sucursalesDelSaldo(req.clinicId);
     const record = await require('../utils/accounting').runInTransaction(async (session) => {
-      const current = await ClinicalRecord.findOne({ patient: patientId, clinic: { $in: clinics } }).session(session);
+      // Ficha única por paciente: nunca se filtra por `clinic` (ver administerSerum).
+      const current = await ClinicalRecord.findOne({ patient: patientId }).session(session);
       if (!current) return null;
       if (await require('../models/CareApplication').exists({ record: current._id, followUp: followUpId }).session(session)) {
         throw Object.assign(new Error('Este seguimiento tiene aplicaciones trazables. Conserva el historial y registra una corrección con motivo.'), { status: 409 });

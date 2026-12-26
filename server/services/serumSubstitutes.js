@@ -27,8 +27,8 @@ async function recetadoDe(clinicId, code) {
 async function opciones(req) {
   const ClinicalRecord = require('../models/ClinicalRecord');
   const { patientId, followUpId, itemId } = req.params;
-  const allowed = await require('../utils/saldoAFavor').sucursalesDelSaldo(req.clinicId);
-  const record = await ClinicalRecord.findOne({ patient: patientId, clinic: { $in: allowed } }).select('followUps').lean();
+  // Ficha única por paciente, compartida entre empresas: no se filtra por `clinic`.
+  const record = await ClinicalRecord.findOne({ patient: patientId }).select('followUps').lean();
   const fu = record?.followUps?.find((f) => idDe(f._id) === String(followUpId));
   const item = fu?.recetaItems?.find((i) => idDe(i._id) === String(itemId));
   if (!item) fail('Ítem de receta no encontrado', 404);

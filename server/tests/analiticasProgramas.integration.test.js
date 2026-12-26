@@ -251,7 +251,8 @@ test('Todas las citas usa el alcance de la agenda y la sucursal real, aunque el 
   const admin = ok(await H.runController(ctrl.analytics, req));
   assert.equal(admin.totales.citas, 2, 'cuenta la empresa de la sede real, no solo el ancla CRM');
   const marketing = ok(await H.runController(ctrl.analytics, { ...req, role: 'marketing' }));
-  assert.equal(marketing.totales.citas, 3, 'marketing tiene alcance de todas las empresas como en la agenda');
+  // Dic-2026: la agenda de marketing es la de la empresa activa (como el super admin).
+  assert.equal(marketing.totales.citas, 2, 'marketing tiene el alcance de su agenda: la empresa activa');
 });
 
 test('el gasto del mes se reparte por día y solo cuentan los días ya transcurridos', () => {

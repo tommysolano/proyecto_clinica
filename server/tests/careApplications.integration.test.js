@@ -689,11 +689,21 @@ test('las aplicaciones quedan protegidas al editar o borrar el seguimiento y no 
   assert.equal(await s.stock(), 9);
 });
 
+// La FICHA es compartida entre empresas (historia única por paciente: la enfermera de
+// una empresa pone el suero recetado aunque la ficha se haya abierto en la otra). Lo que
+// NO se comparte son los materiales, las sesiones prepagadas y los cobros: eso es lo que
+// se vigila aquí. Hasta el 26-12-2026 este test exigía un 404 de ficha, y ese filtro
+// bloqueaba a Shiluv con pacientes cuya ficha se abrió en Dermazen.
 test('no se puede confirmar ni consultar materiales de otra empresa aunque se conozcan sus identificadores', async () => {
   const s = await setup(); const other = await H.seedClinic();
   const foreign = H.mockReq(other.clinicId, other.userId, s.body(), { params: s.params, role: 'enfermero' });
-  assert.equal((await H.runController(clinical.administerSerum, foreign)).statusCode, 404);
-  await assert.rejects(care.options(foreign), { status: 404 }); assert.equal(await s.stock(), 10);
+  assert.ok((await H.runController(clinical.administerSerum, foreign)).statusCode >= 400, 'no usa la sesión ni los materiales ajenos');
+  assert.equal(await CareApplication.countDocuments(), 0);
+  const opts = await care.options(foreign);
+  const ajenos = new Set([s.component, s.base, s.equipment, s.service].map((p) => String(p._id)));
+  assert.ok(!(opts.products || []).some((p) => ajenos.has(String(p._id))), 'no ve el catálogo de la otra empresa');
+  assert.equal((opts.prepaid || []).length, 0, 'ni sus sesiones prepagadas');
+  assert.equal(await s.stock(), 10); assert.equal(await s.stock(s.base), 10); assert.equal(await s.stock(s.equipment), 10);
   const pending = ok(await H.runController(billing.list, H.mockReq(other.clinicId, other.userId)));
   assert.equal(pending.total, 0);
 });

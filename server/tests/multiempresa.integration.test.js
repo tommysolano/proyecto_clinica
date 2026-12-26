@@ -18,7 +18,7 @@ const Product = require('../models/Product');
 const Appointment = require('../models/Appointment');
 const AppointmentServiceItem = require('../models/AppointmentServiceItem');
 const companies = require('../utils/companies');
-const { sucursalesVisibles, validarSucursalDestino } = require('../utils/clinicScope');
+const { sucursalesVisibles, sucursalesAlcanzables, alcanzaSucursal, validarSucursalDestino } = require('../utils/clinicScope');
 const { sincronizarServiciosInventario } = require('../utils/serviciosInventario');
 const serviceItems = require('../controllers/appointmentServiceItemController');
 const companyCtrl = require('../controllers/companyController');
@@ -52,10 +52,19 @@ async function seed() {
 
 const req = (clinicId, user, role, extra = {}) => ({ clinicId: String(clinicId), user, role, query: {}, ...extra });
 
-test('la agenda de administración es la de SU empresa; el CRM ve todas', async () => {
-  const { a1, a2, admin, asesor } = await seed();
+test('la agenda es la de la empresa ACTIVA, también para el CRM; el CRM actúa en todas', async () => {
+  const { a1, a2, b1, admin, asesor } = await seed();
   assert.deepEqual(ids(sucursalesVisibles(req(a1._id, admin, 'admin'))), ids([a1._id, a2._id]));
-  assert.equal(sucursalesVisibles(req(a1._id, asesor, 'call_center')), null, 'call center: todas las empresas');
+  // Dic-2026: call center y marketing LISTAN solo la empresa activa (como el super admin)…
+  for (const role of ['call_center', 'marketing']) {
+    assert.deepEqual(ids(sucursalesVisibles(req(a1._id, asesor, role))), ids([a1._id, a2._id]), `${role}: lista su empresa activa`);
+    assert.deepEqual(ids(sucursalesVisibles(req(b1._id, asesor, role))), ids([b1._id]), `${role}: al cambiar de empresa, la otra`);
+    // …pero ACTÚAN en cualquiera: la cita que agendaron desde el chat en otra empresa se sigue abriendo.
+    assert.equal(sucursalesAlcanzables(req(a1._id, asesor, role)), null, `${role}: actúa en todas`);
+    assert.equal(alcanzaSucursal(req(a1._id, asesor, role), b1._id), true);
+  }
+  assert.deepEqual(ids(sucursalesAlcanzables(req(a1._id, admin, 'admin'))), ids([a1._id, a2._id]), 'administración: igual que lo que lista');
+  assert.equal(alcanzaSucursal(req(a1._id, admin, 'admin'), b1._id), false);
   // El super-admin también trabaja en la empresa de su sucursal activa (cambia de empresa al cambiar de sucursal).
   assert.deepEqual(ids(sucursalesVisibles(req(a1._id, { isSuperAdmin: true }, 'admin'))), ids([a1._id, a2._id]));
 });
@@ -171,4 +180,27 @@ test('al arrancar: sin empresas se crea la principal y se le asigna todo', async
   await companies.ensureCompanies();
   assert.equal(await Company.countDocuments(), 1);
   assert.equal(r.company, String(principal._id));
+});
+
+test('agenda del call center (dic-2026): lista su empresa activa y abre por id la cita de otra empresa', async () => {
+  const { a1, a2, b1, asesor } = await seed();
+  const appointments = require('../controllers/appointmentController');
+  const Patient = require('../models/Patient');
+  require('../models/Referral'); require('../models/Treatment'); // los popula getAppointment
+  const patient = await Patient.create({ clinic: a1._id, firstName: 'ANA', lastName: 'PAZ' });
+  const hoy = new Date();
+  const dia = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}-${String(hoy.getDate()).padStart(2, '0')}`;
+  const [, , enNorte] = await Appointment.create([a1, a2, b1].map((clinic) => ({ clinic: clinic._id, patient: patient._id, date: hoy, startTime: '10:00' })));
+
+  for (const role of ['call_center', 'marketing']) {
+    const lista = ok(await H.runController(appointments.getAppointments, H.mockReq(String(a1._id), asesor._id, {},
+      { role, query: { clinic: 'all', startDate: dia, endDate: dia } })));
+    const filas = Array.isArray(lista) ? lista : lista.appointments || lista.items || [];
+    assert.deepEqual(ids(filas.map((c) => c.clinic?._id || c.clinic)), ids([a1._id, a2._id]), `${role}: «Todas las sucursales» = las de su empresa`);
+
+    // La cita que agendó desde el chat en la otra empresa se sigue abriendo por su id.
+    const una = await H.runController(appointments.getAppointment, H.mockReq(String(a1._id), asesor._id, {},
+      { role, params: { id: String(enNorte._id) } }));
+    assert.equal(una.statusCode < 400, true, `${role}: abre la cita de otra empresa ${una.statusCode} ${JSON.stringify(una.payload)}`);
+  }
 });

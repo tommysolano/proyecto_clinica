@@ -15,7 +15,9 @@ const fail = (message, status = 400) => { throw Object.assign(new Error(message)
 async function context(req, session = null) {
   if ([req.params.patientId, req.params.followUpId, req.params.itemId].some((v) => !isValidObjectId(v))) fail('La referencia de la ficha o receta no es válida.');
   const clinics = await sucursalesDelSaldo(req.clinicId);
-  const record = await ClinicalRecord.findOne({ patient: req.params.patientId, clinic: { $in: clinics } }).session(session);
+  // La ficha es única y compartida entre empresas: se busca solo por paciente. `clinics`
+  // (las sucursales de la empresa activa) sigue acotando inventario, ventas y sesiones.
+  const record = await ClinicalRecord.findOne({ patient: req.params.patientId }).session(session);
   if (!record) fail('Ficha no encontrada en esta empresa.', 404);
   const followUp = record.followUps.id(req.params.followUpId);
   const item = followUp?.recetaItems?.id(req.params.itemId);

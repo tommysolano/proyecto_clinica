@@ -537,6 +537,8 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
 
   const openNew = () => {
     claveCobroRef.current = `venta-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    setPacienteSinCita(null);
+    setFacturarA('paciente');
     setForm({
       clientName: 'Consumidor Final',
       clientCedula: '9999999999999',
@@ -787,7 +789,11 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
   const onClientSearch = (texto) => {
     setPatientSearch(texto);
     setPickedFromList(false);
-    if (form.patient) setForm((f) => ({ ...f, patient: '' }));
+    // Con paciente fijo se busca a quién facturar; si no, se está cambiando de paciente.
+    if (!pacienteFijoId) {
+      if (form.patient) setForm((f) => ({ ...f, patient: '' }));
+      if (pacienteSinCita) setPacienteSinCita(null);
+    }
     if (clientDebounceRef.current) clearTimeout(clientDebounceRef.current);
     const q = texto.trim();
     const mia = ++busquedaClienteRef.current;
@@ -859,6 +865,33 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
    */
   const [pacienteCita, setPacienteCita] = useState(null);
   const [facturarA, setFacturarA] = useState('paciente');
+  /**
+   * EL PACIENTE DE UNA VENTA SIN CITA (dic-2026). En Facturación también se puede facturar
+   * a nombre de OTRA persona —la mamá que paga lo del hijo— y que la venta quede en la ficha
+   * del paciente: sus facturas, sus sesiones y su saldo a favor. Es el paciente elegido en el
+   * buscador (o enlazado por su cédula); `facturarA` dice a nombre de quién va la factura.
+   */
+  const [pacienteSinCita, setPacienteSinCita] = useState(null);
+  // A quién pertenece la venta y cuyos datos se usan con «Datos del paciente».
+  const pacienteTitular = citaPorCobrar ? pacienteCita : pacienteSinCita;
+  /**
+   * PACIENTE FIJO: mientras se factura a nombre de otra persona (o consumidor final), el
+   * buscador cambia SOLO los datos de la factura, nunca a quién pertenece la venta. Con cita
+   * es siempre su paciente; sin cita, el elegido, si se factura a otro nombre.
+   */
+  const pacienteFijoId = citaPorCobrar
+    ? String(citaPorCobrar.patient?._id || citaPorCobrar.patient || '')
+    : (pacienteSinCita && facturarA !== 'paciente' ? String(pacienteSinCita._id) : '');
+  const quitarPacienteSinCita = () => {
+    cedulaEnlazadaRef.current = '';
+    setPacienteSinCita(null);
+    setFacturarA('paciente');
+    setPatientSearch('');
+    setPickedFromList(false);
+    setClientResults([]);
+    setTreatments([]);
+    setForm((f) => ({ ...f, patient: '', clientName: 'Consumidor Final', clientCedula: '9999999999999', clientEmail: '', clientPhone: '', clientAddress: '' }));
+  };
   const [additionalChargeConfirmed, setAdditionalChargeConfirmed] = useState(false);
   /**
    * ¿Hay que confirmar el «cobro adicional»? Solo al cobrar OTRA VEZ la visita. La
@@ -878,10 +911,13 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
     setPatientSearch('');
     setPickedFromList(false);
     setClientResults([]);
+    // La cédula de la factura deja de ser la del paciente: el enlace por cédula no se suelta.
+    cedulaEnlazadaRef.current = '';
+    if (modo !== 'paciente') setEnlazadoPorCedula('');
     if (modo === 'consumidor') {
       setForm((f) => ({ ...f, clientName: 'Consumidor Final', clientCedula: '9999999999999', clientEmail: '', clientPhone: '', clientAddress: '' }));
-    } else if (modo === 'paciente' && pacienteCita) {
-      setForm((f) => ({ ...f, ...datosDePaciente(pacienteCita) }));
+    } else if (modo === 'paciente' && pacienteTitular) {
+      setForm((f) => ({ ...f, ...datosDePaciente(pacienteTitular) }));
     } else if (modo === 'otro') {
       setForm((f) => ({ ...f, clientName: '', clientCedula: '', clientEmail: '', clientPhone: '', clientAddress: '' }));
     }
@@ -1126,6 +1162,8 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
       if (!vivo || iguales.length !== 1) return;
       const p = iguales[0];
       setForm((f) => (f.patient || String(f.clientCedula) !== String(form.clientCedula) ? f : { ...f, patient: p._id }));
+      setPacienteSinCita(p);
+      setFacturarA('paciente');
       cedulaEnlazadaRef.current = String(form.clientCedula);
       setEnlazadoPorCedula(`${p.firstName || ''} ${p.lastName || ''}`.trim());
       api.get('/treatments', { params: { patient: p._id } }).then((r) => vivo && setTreatments(r.data || [])).catch(() => {});
@@ -1429,17 +1467,21 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
   /** Suelta el enlace con la cita (el cajero decide registrarla suelta). */
   const soltarCita = () => {
     setForm((f) => ({ ...f, appointment: null }));
+    // Sigue siendo SU venta (y, si se facturaba a otro nombre, a ese nombre).
+    if (pacienteCita) setPacienteSinCita(pacienteCita);
     setCitaPorCobrar(null);
   };
 
   /** Factura a una persona del maestro de Personas (rol CLIENTE): no es un paciente, no lleva ficha. */
   const handleClientSelect = (cli) => {
     cedulaEnlazadaRef.current = '';
-    if (citaPorCobrar) setFacturarA('otro');
+    const fijo = pacienteFijoId;
+    if (citaPorCobrar || fijo) setFacturarA('otro');
+    if (!fijo) setPacienteSinCita(null);
     const nombre = cli.razonSocial || cli.nombreComercial || '';
     setForm((f) => ({
       ...f,
-      patient: citaPorCobrar ? String(citaPorCobrar.patient?._id || citaPorCobrar.patient) : '',
+      patient: fijo || '',
       clientName: nombre,
       clientCedula: cli.ruc || '',
       clientEmail: cli.email || '',
@@ -1448,18 +1490,25 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
     }));
     setPatientSearch(`${nombre} - ${cli.ruc || ''}`);
     setPickedFromList(true);
-    if (!citaPorCobrar) setTreatments([]);
+    if (!fijo) setTreatments([]);
   };
 
   const handlePatientSelect = (patientId) => {
     cedulaEnlazadaRef.current = '';
-    if (citaPorCobrar) setFacturarA(!patientId ? 'consumidor' : String(patientId) === String(citaPorCobrar.patient?._id || citaPorCobrar.patient) ? 'paciente' : 'otro');
+    // Con paciente fijo (cita, o venta a nombre de otra persona) el elegido es solo el
+    // titular de la factura; si no, es el paciente de la venta.
+    const fijo = pacienteFijoId;
+    if (fijo) setFacturarA(!patientId ? 'consumidor' : String(patientId) === fijo ? 'paciente' : 'otro');
     const patient = patientResults.find((p) => p._id === patientId);
     setPickedFromList(!!patientId);
+    if (!fijo) {
+      setPacienteSinCita(patient || null);
+      setFacturarA('paciente');
+    }
     if (patient) {
       setForm((f) => ({
         ...f,
-        patient: citaPorCobrar ? String(citaPorCobrar.patient?._id || citaPorCobrar.patient) : patientId,
+        patient: fijo || patientId,
         clientName: `${patient.firstName} ${patient.lastName}`,
         clientCedula: patient.cedula,
         clientEmail: patient.email || '',
@@ -1469,13 +1518,13 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
       setPatientSearch(`${patient.firstName} ${patient.lastName} - ${patient.cedula}`);
       // cargar tratamientos activos del paciente
       api
-        .get('/treatments', { params: { patient: citaPorCobrar ? String(citaPorCobrar.patient?._id || citaPorCobrar.patient) : patientId } })
+        .get('/treatments', { params: { patient: fijo || patientId } })
         .then((r) => setTreatments(r.data || []))
         .catch(() => setTreatments([]));
     } else {
       setForm((f) => ({
         ...f,
-        patient: citaPorCobrar ? String(citaPorCobrar.patient?._id || citaPorCobrar.patient) : '',
+        patient: fijo || '',
         clientName: 'Consumidor Final',
         clientCedula: '9999999999999',
         clientEmail: '',
@@ -1483,7 +1532,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
         clientAddress: '',
       }));
       setPatientSearch('');
-      if (!citaPorCobrar) setTreatments([]);
+      if (!fijo) setTreatments([]);
     }
   };
 
@@ -2090,14 +2139,26 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
             )}
             <ConsumidorFinalAlert cedula={form.clientCedula} />
 
-            {/* A NOMBRE DE QUIÉN SE FACTURA (cobro de una cita). */}
-            {citaPorCobrar && (
+            {/* A NOMBRE DE QUIÉN SE FACTURA: cobro de una cita y, desde dic-2026, también una
+                venta con paciente en Facturación (la mamá que paga lo del hijo). */}
+            {(citaPorCobrar || pacienteSinCita) && (
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
                 <p className="text-sm font-semibold text-slate-800">Facturar a nombre de</p>
-                <p className="text-xs text-slate-600">Paciente atendido: <b>{[pacienteCita?.firstName || citaPorCobrar.patient?.firstName, pacienteCita?.lastName || citaPorCobrar.patient?.lastName].filter(Boolean).join(' ') || 'Paciente de la cita'}</b>. Los servicios sin otra asignación permanecen asociados a esta cita. Puedes asignar cada servicio a otro paciente y cita en su fila.</p>
+                {citaPorCobrar ? (
+                  <p className="text-xs text-slate-600">Paciente atendido: <b>{[pacienteCita?.firstName || citaPorCobrar.patient?.firstName, pacienteCita?.lastName || citaPorCobrar.patient?.lastName].filter(Boolean).join(' ') || 'Paciente de la cita'}</b>. Los servicios sin otra asignación permanecen asociados a esta cita. Puedes asignar cada servicio a otro paciente y cita en su fila.</p>
+                ) : (
+                  <p className="text-xs text-slate-600">
+                    Paciente de la venta: <b>{[pacienteSinCita.firstName, pacienteSinCita.lastName].filter(Boolean).join(' ') || 'Paciente'}</b>
+                    {pacienteSinCita.cedula ? <span className="text-slate-400"> · {pacienteSinCita.cedula}</span> : null}.
+                    {' '}La venta, sus sesiones y su saldo a favor quedan en su ficha, aunque la factura salga a nombre de otra persona.
+                    <button type="button" onClick={quitarPacienteSinCita} className="ml-2 text-emerald-700 hover:underline bg-transparent border-none cursor-pointer p-0 text-xs">
+                      Quitar paciente
+                    </button>
+                  </p>
+                )}
                 <div className="flex flex-wrap gap-2">
                 {[
-                  ['paciente', 'Datos del paciente', !pacienteCita?.cedula],
+                  ['paciente', 'Datos del paciente', !pacienteTitular?.cedula],
                   ['consumidor', 'Consumidor final', false],
                   ['otro', 'A nombre de otra persona', false],
                 ].map(([k, label, deshabilitado]) => (
@@ -2118,7 +2179,7 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
                 ))}
                 {facturarA === 'otro' && (
                   <span className="text-[11px] text-slate-500 self-center">
-                    Búscala abajo o escribe sus datos. La venta sigue siendo del paciente de la cita.
+                    Búscala abajo (puede ser otro paciente o un cliente) o escribe sus datos. La venta sigue siendo {citaPorCobrar ? 'del paciente de la cita' : 'del paciente elegido'}.
                   </span>
                 )}
                 </div>
@@ -2128,7 +2189,11 @@ export default function Sales({ soloFormulario = false, embebido = false, citaId
             <FormSection title="Datos del cliente" icon={HiOutlineUser}>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div className="sm:col-span-3 relative">
-                <label className="lbl">Buscar cliente registrado (opcional)</label>
+                <label className="lbl">
+                  {pacienteFijoId && facturarA === 'otro'
+                    ? 'Buscar a nombre de quién se factura (paciente o cliente)'
+                    : citaPorCobrar || pacienteSinCita ? 'Buscar cliente registrado (opcional)' : 'Buscar paciente o cliente (opcional)'}
+                </label>
                 <input
                   type="text"
                   value={patientSearch}

@@ -306,14 +306,18 @@ exports.getPatientPurchases = async (req, res) => {
     const Treatment = require('../models/Treatment');
     const patientId = req.params.id;
 
-    const [sales, treatments] = await Promise.all([
-      Sale.find({ clinic: req.clinicId, patient: patientId, status: { $ne: 'anulada' } })
+    // De TODAS las sucursales y empresas (dic-2026): la información del paciente es de
+    // todas; cada compra dice dónde se hizo.
+    const [sales, treatments, etiqueta] = await Promise.all([
+      Sale.find({ patient: patientId, status: { $ne: 'anulada' } })
+        .populate('clinic', 'name')
         .populate('recommendedBy', 'name')
         .populate('items.recommendedBy', 'name')
         .sort({ createdAt: -1 })
         .limit(200),
-      Treatment.find({ clinic: req.clinicId, patient: patientId })
+      Treatment.find({ patient: patientId })
         .sort({ createdAt: -1 }),
+      etiquetaDeEmpresa(req),
     ]);
 
     const purchases = sales.map((s) => ({
@@ -321,6 +325,8 @@ exports.getPatientPurchases = async (req, res) => {
       saleNumber: s.saleNumber,
       date: s.createdAt,
       total: s.total,
+      clinic: s.clinic?.name || '',
+      ...etiqueta(s.clinic?._id),
       paymentMethod: s.paymentMethod,
       // Varias recetas de doctores distintos (dic-2026): todos los que recomendaron.
       recommendedBy: require('../utils/recomendadoPor').nombresRecomendadores(s) || null,
@@ -688,7 +694,9 @@ exports.bulkTag = async (req, res) => {
     if (!toAdd.length && !toRemove.length) {
       return res.status(400).json({ message: 'Indica etiquetas a agregar o quitar' });
     }
-    const baseFilter = { _id: { $in: patientIds }, clinic: req.clinicId };
+    // Pacientes compartidos entre sucursales y empresas (dic-2026): no se filtra por la
+    // sucursal donde se crearon, la etiqueta se pone a los elegidos.
+    const baseFilter = { _id: { $in: patientIds } };
     let modified = 0;
     if (toAdd.length) {
       const r = await Patient.updateMany(baseFilter, { $addToSet: { tags: { $each: toAdd } } });
@@ -725,10 +733,15 @@ exports.getSaldoAFavor = async (req, res) => {
     const PatientCredit = require('../models/PatientCredit');
     const { saldoDisponible, sucursalesDelSaldo } = require('../utils/saldoAFavor');
     // De toda la EMPRESA (nov-2026): el paciente paga de más en una sede y lo usa en otra.
+    // `saldo` es lo que se puede COBRAR aquí: el de la empresa activa (cada empresa tiene su
+    // RUC y su contabilidad, el anticipo de una no paga una venta de la otra).
     const sedes = await sucursalesDelSaldo(req.clinicId);
-    const [saldo, movimientos] = await Promise.all([
+    // `?todas=1` (ficha del paciente, dic-2026): la información de facturación del paciente
+    // es visible desde cualquier empresa, indicando en cuál está cada saldo.
+    const todas = req.query.todas === '1' || req.query.todas === 'true';
+    const [saldo, movimientos, etiqueta] = await Promise.all([
       saldoDisponible(req.clinicId, req.params.id),
-      PatientCredit.find({ clinic: { $in: sedes }, patient: req.params.id })
+      PatientCredit.find({ ...(todas ? {} : { clinic: { $in: sedes } }), patient: req.params.id })
         .populate('clinic', 'name')
         .populate('sale', 'saleNumber total')
         .populate('payment', 'number total')
@@ -736,12 +749,53 @@ exports.getSaldoAFavor = async (req, res) => {
         .sort({ date: -1, createdAt: -1 })
         .limit(100)
         .lean(),
+      etiquetaDeEmpresa(req),
     ]);
-    res.json({ saldo, movimientos });
+    if (!todas) return res.json({ saldo, movimientos });
+
+    const porSucursal = await PatientCredit.aggregate([
+      { $match: { patient: new (require('mongoose').Types.ObjectId)(String(req.params.id)) } },
+      { $group: { _id: '$clinic', saldo: { $sum: '$amount' } } },
+    ]);
+    const empresas = new Map();
+    for (const f of porSucursal) {
+      const e = etiqueta(f._id);
+      const key = e.companyId || 'sin-empresa';
+      const fila = empresas.get(key) || { company: e.company, actual: !e.otraEmpresa, saldo: 0 };
+      fila.saldo += Number(f.saldo) || 0;
+      empresas.set(key, fila);
+    }
+    const porEmpresa = [...empresas.values()]
+      .map((f) => ({ ...f, saldo: Math.round(f.saldo * 100) / 100 }))
+      .filter((f) => f.saldo > 0.005)
+      .sort((a, b) => Number(b.actual) - Number(a.actual) || b.saldo - a.saldo);
+    res.json({
+      saldo,
+      porEmpresa,
+      movimientos: movimientos.map((m) => ({ ...m, ...etiqueta(m.clinic?._id || m.clinic) })),
+    });
   } catch (error) {
     res.status(500).json({ message: 'Error al obtener el saldo a favor', error: error.message });
   }
 };
+
+/**
+ * EN QUÉ EMPRESA está algo (dic-2026). La información del paciente —clínica y de
+ * facturación— se ve desde cualquier empresa, pero cada factura, saldo o paquete dice
+ * dónde se emitió, porque solo se cobra o se usa allí. Devuelve una función
+ * (idSucursal) → { companyId, company, otraEmpresa }.
+ */
+async function etiquetaDeEmpresa(req) {
+  const companies = require('../utils/companies');
+  await companies.ensureCompanyCache();
+  const Company = require('../models/Company');
+  const nombres = new Map((await Company.find({}).select('name').lean()).map((c) => [String(c._id), c.name]));
+  const activa = String(companies.companyOfClinicSync(req.clinicId) || '');
+  return (clinicId) => {
+    const co = String(companies.companyOfClinicSync(clinicId?._id || clinicId) || '');
+    return { companyId: co, company: nombres.get(co) || '', otraEmpresa: Boolean(co && activa && co !== activa) };
+  };
+}
 
 /**
  * Sucursales de la EMPRESA activa que la persona alcanza (ids en texto), o `null` = sin
@@ -760,16 +814,28 @@ async function sucursalesDeEmpresaVisibles(req) {
 }
 
 /**
- * FACTURAS DEL PACIENTE (pestaña Facturas del perfil, oct-2026): sus ventas de TODAS las
- * sucursales de la empresa, cada una con su factura electrónica si la tiene. Antes solo
- * salían las de la sucursal activa y las ventas sin factura no aparecían.
+ * FACTURAS DEL PACIENTE (pestaña Facturas del perfil, oct-2026): sus ventas, cada una con
+ * su factura electrónica si la tiene. Desde dic-2026 de TODAS las empresas: la información
+ * de facturación del paciente es visible desde cualquiera, y cada venta dice en qué empresa
+ * y sucursal se facturó (`company`, `clinic`, `otraEmpresa`).
  */
 exports.getPatientInvoices = async (req, res) => {
   try {
     const Sale = require('../models/Sale');
-    const sucursales = await sucursalesDeEmpresaVisibles(req);
     const coverage = require('../services/prepaidReceiptCoverage');
-    const prepaid = await coverage.packagesForPatient(req.params.id, sucursales);
+    const [prepaid, etiqueta, paciente] = await Promise.all([
+      coverage.packagesForPatient(req.params.id, null),
+      etiquetaDeEmpresa(req),
+      Patient.findById(req.params.id).select('cedula').lean(),
+    ]);
+    // ¿La factura salió a nombre de OTRA persona? (dic-2026: la mamá que paga lo del hijo).
+    // Consumidor final no cuenta, y un RUC de persona natural es la misma cédula + 001.
+    const cedulaPaciente = String(paciente?.cedula || '').trim();
+    const aNombreDeOtro = (v) => {
+      const ced = String(v.clientCedula || '').trim();
+      if (!ced || /^9{10,}$/.test(ced) || String(v.patient) !== String(req.params.id)) return false;
+      return !cedulaPaciente || (ced !== cedulaPaciente && ced !== `${cedulaPaciente}001`);
+    };
     const bySale = new Map();
     for (const p of prepaid) {
       const key = String(p.sale);
@@ -778,7 +844,6 @@ exports.getPatientInvoices = async (req, res) => {
     }
     const ventas = await Sale.find({
       $or: [{ patient: req.params.id }, { 'items.patient': req.params.id }, { _id: { $in: [...bySale.keys()] } }],
-      ...(sucursales ? { clinic: { $in: sucursales } } : {}),
     })
       .select('saleNumber createdAt total discountTotal status clinic items.productName items.quantity items.discount items.prepaid items.patient items.lineTotal items.unitPrice patient invoice clientName clientCedula payments advanceCreated balance paid paymentEvidenceStatus')
       .populate('clinic', 'name')
@@ -794,8 +859,10 @@ exports.getPatientInvoices = async (req, res) => {
       discountTotal: v.discountTotal || 0,
       status: v.status,
       clinic: v.clinic?.name || '',
+      ...etiqueta(v.clinic?._id),
       clientName: v.clientName,
       clientCedula: v.clientCedula,
+      aNombreDeOtro: aNombreDeOtro(v),
       sessionCoverage: bySale.get(String(v._id)) || [],
       coverageOnly: String(v.patient) !== String(req.params.id) && !(v.items || []).some((i) => String(i.patient) === String(req.params.id)),
       shared: (bySale.get(String(v._id)) || []).some((p) => p.cedidoPor) || (v.items || []).some((i) => i.patient && String(i.patient) !== String(v.patient)),
@@ -831,8 +898,10 @@ exports.getPatientInvoices = async (req, res) => {
 exports.getPatientPrepaid = async (req, res) => {
   try {
     const { paquetesDelPaciente } = require('../utils/sesionesPrepagadas');
-    const sucursales = await sucursalesDeEmpresaVisibles(req);
-    res.json(await paquetesDelPaciente(req.params.id, sucursales));
+    // De todas las empresas (dic-2026), cada paquete con la suya: solo se usa o se cede
+    // en la empresa que lo vendió (ver `etiquetaDeEmpresa`).
+    const [paquetes, etiqueta] = await Promise.all([paquetesDelPaciente(req.params.id, null), etiquetaDeEmpresa(req)]);
+    res.json(paquetes.map((p) => ({ ...p, ...etiqueta(p.clinicId) })));
   } catch (error) {
     res.status(500).json({ message: 'Error al obtener las sesiones prepagadas', error: error.message });
   }
@@ -888,7 +957,9 @@ exports.transferPrepaid = async (req, res) => {
       quantity: req.body?.quantity, reason: req.body?.reason, userId: req.user._id, sucursales,
       transferKey: req.body?.transferKey,
     });
-    res.json(await paquetesDelPaciente(req.params.id, sucursales));
+    // Ceder es solo en la empresa del paquete (`sucursales`); la lista vuelve completa, como GET.
+    const [paquetes, etiqueta] = await Promise.all([paquetesDelPaciente(req.params.id, null), etiquetaDeEmpresa(req)]);
+    res.json(paquetes.map((p) => ({ ...p, ...etiqueta(p.clinicId) })));
   } catch (error) {
     res.status(error.status || 500).json({ message: error.status ? error.message : 'Error al ceder las sesiones', error: error.message });
   }

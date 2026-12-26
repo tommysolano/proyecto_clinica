@@ -5,7 +5,7 @@ require('../models/Patient');
 require('../models/Clinic');
 require('../models/User');
 const { ensureCompanyCache } = require('../utils/companies');
-const { sucursalesVisibles } = require('../utils/clinicScope');
+const { sucursalesAlcanzables } = require('../utils/clinicScope');
 
 function day(value, end = false) {
   const match = String(value).match(/^(\d{4})-(\d{2})-(\d{2})$/);
@@ -27,7 +27,8 @@ exports.list = async (req, res) => {
     const end = to ? day(to, true) : null;
     if ((from && !start) || (to && !end) || (start && end && start > end)) return res.status(400).json({ message: 'Rango de fechas inválido.' });
     await ensureCompanyCache();
-    const clinics = sucursalesVisibles({ ...req, clinicId: req.userClinicId || req.clinicId });
+    // Reporte del CRM, que es de todas las empresas: lo que la persona alcanza (dic-2026).
+    const clinics = sucursalesAlcanzables({ ...req, clinicId: req.userClinicId || req.clinicId });
     const filter = {
       advanceAmount: { $gt: 0 }, advancePayment: type === 'todos' ? { $in: ['abono', 'total', 'prepagado'] } : type,
       $or: [{ advanceFromCrm: true }, { createdByRole: { $in: ['call_center', 'marketing'] } }, { advanceReportedByRole: { $in: ['call_center', 'marketing'] } }, { conversation: { $ne: null } }],

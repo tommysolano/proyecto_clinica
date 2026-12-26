@@ -216,14 +216,13 @@ exports.book = async (req, res) => {
     const localDate = parseLocalDate(date);
     const cleanPhone = String(phone).replace(/[^\d]/g, '');
 
-    // Buscar/crear paciente por cédula o teléfono.
+    // Buscar/crear paciente por cédula o teléfono. En TODAS las sucursales y empresas
+    // (dic-2026): el paciente es uno solo aunque se haya creado en otra; buscarlo solo en
+    // la sucursal de la reserva duplicaba a los que ya existían en otra.
     let patient = null;
-    if (cedula) patient = await Patient.findOne({
-      clinic: cfg.clinic,
-      ...patientIdentificationFilter(cedula),
-    });
+    if (cedula) patient = await Patient.findOne(patientIdentificationFilter(cedula));
     if (!patient && cleanPhone) {
-      patient = await Patient.findOne({ clinic: cfg.clinic, phone: { $regex: cleanPhone.slice(-9) + '$' } });
+      patient = await Patient.findOne({ phone: { $regex: cleanPhone.slice(-9) + '$' } });
     }
     if (!patient) {
       patient = await Patient.create({

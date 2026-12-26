@@ -216,7 +216,10 @@ test('origin receipts respect company boundaries and are not exposed to clinical
   const foreignReq = s.req({}, { params: { id: String(s.recipient._id) } }); foreignReq.clinicId = foreignClinic._id;
   const foreign = await H.runController(patients.getPatientInvoices, foreignReq);
   assert.equal(foreign.statusCode, 200);
-  assert.equal(foreign.payload.length, 0);
+  // Dic-2026: la facturación del paciente se VE desde cualquier empresa, marcada con la suya…
+  assert.ok(foreign.payload.length > 0);
+  assert.ok(foreign.payload.every((v) => v.otraEmpresa === true && v.company === 'Own'));
+  // …pero las sesiones solo se ceden en la empresa que las vendió.
   const foreignTransfer = s.req({ toPatient: String(s.recipient._id), quantity: 1, reason: 'Cross company' }, { params: { id: String(s.buyer._id), packageId: String(s.prepaid._id) } }); foreignTransfer.clinicId = foreignClinic._id;
   assert.equal((await H.runController(patients.transferPrepaid, foreignTransfer)).statusCode, 404);
 });

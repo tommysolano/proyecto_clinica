@@ -261,3 +261,48 @@ test('H9) cerrar el turno de una cita escribe en la ficha que ya existe', async 
   assert.equal(String(ficha.clinic), String(central), 'la ficha recuerda dónde se abrió…');
   assert.equal(await ClinicalRecord.countDocuments({ patient: patient._id }), 1, '…y sigue siendo una sola');
 });
+
+/**
+ * EL CASO DE MARÍA (26-12-2026). Los pacientes y su ficha se comparten entre
+ * EMPRESAS, pero administrar el suero buscaba la ficha solo entre las sucursales
+ * de la empresa activa: la enfermera atendía en Shiluv a una paciente cuya ficha
+ * se abrió en Dermazen y recibía «Ficha no encontrada». Lo mismo al pedir las
+ * ampollas de reemplazo y las opciones de aplicación.
+ */
+test('H10) el suero recetado con la ficha abierta en otra EMPRESA se administra desde la activa', async () => {
+  const Company = require('../models/Company');
+  const User = require('../models/User');
+  const companies = require('../utils/companies');
+  companies.invalidateCompanyCache();
+
+  const { clinicId: central, userId } = await H.seedClinic();
+  const shiluv = await Company.create({ name: 'Shiluv', isDefault: true });
+  const dermazenCo = await Company.create({ name: 'Dermazen' });
+  await Clinic.create({ _id: central, name: 'Central', company: shiluv._id });
+  const dermazen = (await Clinic.create({ name: 'Dermazen', company: dermazenCo._id }))._id;
+  await companies.refreshCompanyCache();
+
+  const patient = await Patient.create({ clinic: central, firstName: 'MARIA', lastName: 'DIAZ' });
+  await ClinicalRecord.create({ clinic: dermazen, patient: patient._id, createdBy: userId });
+  const enfermera = await User.create({ name: 'Anny', email: 'anny@t.com', password: 'secreto123',
+    clinics: [{ clinic: central, role: 'enfermero' }, { clinic: dermazen, role: 'enfermero' }] });
+
+  // El doctor receta en Dermazen…
+  ok(await escribirSeguimiento(dermazen, userId, patient._id, {
+    descripcion: 'Hidratación', recetaItems: [{ name: 'Suero R7', quantity: 4, isSerum: true }],
+  }));
+  const ficha = await ClinicalRecord.findOne({ patient: patient._id }).lean();
+  const fu = ficha.followUps[ficha.followUps.length - 1];
+  const params = { patientId: String(patient._id), followUpId: String(fu._id), itemId: String(fu.recetaItems[0]._id) };
+
+  // …y la enfermera lo pone atendiendo en Central (Shiluv).
+  ok(await H.runController(records.administerSerum,
+    H.mockReq(central, enfermera._id, {}, { role: 'enfermero', params })));
+  const despues = await ClinicalRecord.findOne({ patient: patient._id }).lean();
+  assert.equal(despues.followUps.at(-1).recetaItems[0].administrations.length, 1, 'quedó registrada la dosis');
+  assert.equal(String(despues.clinic), String(dermazen), 'la ficha sigue recordando dónde se abrió');
+
+  const req = H.mockReq(central, enfermera._id, {}, { role: 'enfermero', params });
+  await assert.doesNotReject(() => require('../services/serumSubstitutes').opciones(req), 'los reemplazos de ampolla encuentran la ficha');
+  await assert.doesNotReject(() => require('../services/careApplications').options(req), 'las opciones de aplicación encuentran la ficha');
+});

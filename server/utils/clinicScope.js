@@ -66,8 +66,10 @@ const veTodasLasEmpresas = (req) => ['call_center', 'marketing'].includes(req.ro
  * `User.getRoleForClinic` y `User.enSucursal`—: cámbialos juntos.
  */
 const sucursalesVisibles = (req) => {
-  // El CRM es de TODAS las empresas: call center y marketing agendan para cualquiera.
-  if (veTodasLasEmpresas(req)) return null;
+  // Call center y marketing ya NO ven todas las empresas en los LISTADOS (dic-2026): la
+  // agenda, su resumen y los reportes son de la empresa activa, como para el super
+  // admin. Para mirar otra empresa se cambia en el menú lateral. Lo que sí conservan
+  // es ACTUAR en cualquiera desde el CRM (ver `sucursalesAlcanzables`).
   if (veTodaLaOrganizacion(req) || req.user?.worksInAllClinics) {
     // Las agendas son POR EMPRESA (oct-2026): «toda la organización» es toda la
     // empresa de la sucursal activa. Sin mapa de empresas, como antes: todas.
@@ -77,10 +79,21 @@ const sucursalesVisibles = (req) => {
   return (req.user?.clinics || []).map((c) => c.clinic);
 };
 
-/** ¿Llega esta persona a esta sucursal concreta? */
+/**
+ * LAS SUCURSALES SOBRE LAS QUE PUEDE ACTUAR (dic-2026). `null` = todas.
+ *
+ * Distinto de `sucursalesVisibles`, que es lo que se LISTA. Call center y marketing
+ * agendan desde el chat en cualquier empresa (el CRM es de todas) y luego abren,
+ * editan o eliminan esa cita por su id desde el chat: eso tiene que seguir
+ * encontrándola aunque su agenda solo liste la empresa activa. Para el resto de
+ * roles es lo mismo que `sucursalesVisibles`.
+ */
+const sucursalesAlcanzables = (req) => (veTodasLasEmpresas(req) ? null : sucursalesVisibles(req));
+
+/** ¿Llega esta persona a esta sucursal concreta? (para actuar; ver `sucursalesAlcanzables`) */
 const alcanzaSucursal = (req, clinicId) => {
-  const visibles = sucursalesVisibles(req);
-  return visibles === null || visibles.some((c) => String(c) === String(clinicId));
+  const alcance = sucursalesAlcanzables(req);
+  return alcance === null || alcance.some((c) => String(c) === String(clinicId));
 };
 
 /**
@@ -183,6 +196,7 @@ module.exports = {
   veTodaLaOrganizacion,
   veTodasLasEmpresas,
   sucursalesVisibles,
+  sucursalesAlcanzables,
   alcanzaSucursal,
   sucursalPedida,
   validarSucursalDestino,

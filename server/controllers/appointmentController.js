@@ -56,6 +56,7 @@ const {
 } = require('../utils/odontologiaCompartida');
 const {
   sucursalesVisibles,
+  sucursalesAlcanzables,
   alcanzaSucursal,
   validarSucursalDestino,
 } = require('../utils/clinicScope');
@@ -218,7 +219,8 @@ const toMinutes = (hhmm) => {
  * acabaría en la sede equivocada.
  */
 const filtroSucursalCita = (req) => {
-  const visibles = sucursalesVisibles(req);
+  // Una cita CONCRETA (por id): lo que la persona alcanza, no solo lo que lista su agenda.
+  const visibles = sucursalesAlcanzables(req);
   if (visibles === null) return {};
   return { clinic: { $in: [req.clinicId, ...visibles] } };
 };
@@ -704,7 +706,7 @@ exports.getAppointment = async (req, res) => {
      * devolvía 404. Tenía que salir a la agenda a cerrarla, donde sí funcionaba.
      */
     const apptClinicId = String(appointment.clinic?._id || appointment.clinic);
-    const visibles = sucursalesVisibles(req);
+    const visibles = sucursalesAlcanzables(req);
     let canAccess = visibles === null || visibles.some((c) => String(c) === apptClinicId);
     if (!canAccess) return res.status(404).json({ message: 'Cita no encontrada' });
     // Con sus sesiones prepagadas: el cobro no precarga lo que ya está pagado.

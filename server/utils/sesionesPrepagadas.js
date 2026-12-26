@@ -522,6 +522,7 @@ async function paquetesDelPaciente(patientId, sucursales) {
       sale: p.sale,
       originReceipt: receipts.get(idDe(p.sale)) || null,
       clinic: p.clinic?.name || '',
+      clinicId: p.clinic?._id || p.clinic || null,
       createdAt: p.createdAt,
       status: p.status,
       quantity: p.quantity,

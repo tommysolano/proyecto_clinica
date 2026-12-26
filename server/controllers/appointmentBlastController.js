@@ -23,7 +23,7 @@ const AppointmentBlast = require('../models/AppointmentBlast');
 const Appointment = require('../models/Appointment');
 const Workflow = require('../models/Workflow');
 const WorkflowEnrollment = require('../models/WorkflowEnrollment');
-const { sucursalesVisibles } = require('../utils/clinicScope');
+const { sucursalesAlcanzables } = require('../utils/clinicScope');
 const { parseLocalDate } = require('../utils/appointmentDate');
 const { resolveCallCenterClinicId } = require('../utils/callCenterClinic');
 const { canReq } = require('../utils/permissions');
@@ -44,7 +44,8 @@ const HHMM_RE = /^\d{1,2}:\d{2}$/;
 function buildAppointmentQuery(req, filters = {}) {
   const query = {};
 
-  const visibles = sucursalesVisibles(req); // null = todas
+  // Envío masivo del CRM (de todas las empresas): lo que la persona alcanza (dic-2026).
+  const visibles = sucursalesAlcanzables(req); // null = todas
   const pedidas = (Array.isArray(filters.clinics) ? filters.clinics : [])
     .filter((c) => mongoose.isValidObjectId(c))
     .map(String);

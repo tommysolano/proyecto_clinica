@@ -70,3 +70,37 @@ test('el script enlaza las ventas viejas sin paciente a su paciente', async () =
   assert.equal(String((await Sale.findById(v1.insertedId).lean()).patient), String(p._id));
   assert.equal((await Sale.findById(v2.insertedId).lean()).patient, null);
 });
+
+test('a nombre de otra persona (dic-2026): la venta es del paciente elegido aunque la cédula sea de otro paciente', async () => {
+  const { clinicId, userId } = await H.seedClinic();
+  const hijo = await Patient.create({ clinic: clinicId, firstName: 'Leo', lastName: 'Paz', cedula: '0911111111', phone: '0990000003' });
+  const mama = await Patient.create({ clinic: clinicId, firstName: 'Ana', lastName: 'Paz', cedula: '0102030405', phone: '0990000001' });
+  const prod = await H.makeProduct(clinicId, { name: 'Crema', stock: 5, price: 10 });
+  // La mamá paga y pide la factura a su nombre (su RUC); la venta es del hijo.
+  const r = await H.runController(sales.createSale, H.mockReq(clinicId, userId, {
+    items: [{ product: String(prod._id), quantity: 1 }], paymentMethod: 'efectivo',
+    patient: String(hijo._id), clientName: 'ANA PAZ', clientCedula: '0102030405001',
+  }));
+  assert.equal(r.statusCode, 201, JSON.stringify(r.payload));
+  assert.equal(String(r.payload.patient?._id || r.payload.patient), String(hijo._id), 'no se reemplaza por la dueña de la cédula');
+  assert.equal(r.payload.clientCedula, '0102030405001');
+
+  const patients = require('../controllers/patientController');
+  const enFichaHijo = await H.runController(patients.getPatientInvoices,
+    H.mockReq(clinicId, userId, {}, { role: 'admin', params: { id: String(hijo._id) } }));
+  const venta = enFichaHijo.payload.find((v) => String(v._id) === String(r.payload._id));
+  assert.ok(venta, 'sale en la ficha del hijo');
+  assert.equal(venta.aNombreDeOtro, true, 'marcada «A nombre de» la mamá');
+  const enFichaMama = await H.runController(patients.getPatientInvoices,
+    H.mockReq(clinicId, userId, {}, { role: 'admin', params: { id: String(mama._id) } }));
+  assert.ok(!enFichaMama.payload.some((v) => String(v._id) === String(r.payload._id)), 'no es una venta de la mamá');
+
+  // A su propio nombre (RUC = su cédula + 001) no se marca.
+  const propia = await H.runController(sales.createSale, H.mockReq(clinicId, userId, {
+    items: [{ product: String(prod._id), quantity: 1 }], paymentMethod: 'efectivo',
+    patient: String(mama._id), clientName: 'ANA PAZ', clientCedula: '0102030405001',
+  }));
+  const fichaMama = await H.runController(patients.getPatientInvoices,
+    H.mockReq(clinicId, userId, {}, { role: 'admin', params: { id: String(mama._id) } }));
+  assert.equal(fichaMama.payload.find((v) => String(v._id) === String(propia.payload._id)).aNombreDeOtro, false);
+});

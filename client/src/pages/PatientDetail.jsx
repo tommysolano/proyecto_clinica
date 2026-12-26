@@ -4309,7 +4309,10 @@ function SeguimientosTab({ patientId, appointmentId, comoTerapeuta = false, cita
                 {purchases.map((p) => (
                   <div key={p._id} className="border border-slate-200 rounded-lg p-2 text-xs">
                     <div className="flex items-center justify-between">
-                      <span className="font-medium text-slate-700">{fmtDate(p.date)} · {p.saleNumber}</span>
+                      <span className="font-medium text-slate-700">
+                        {fmtDate(p.date)} · {p.saleNumber}{p.clinic ? <span className="font-normal text-slate-400"> · {p.clinic}</span> : null}
+                        <EmpresaTag fila={p} />
+                      </span>
                       <span className="font-mono text-emerald-700">${Number(p.total).toFixed(2)}</span>
                     </div>
                     <div className="text-slate-600 mt-0.5">
@@ -5411,6 +5414,30 @@ function AplicacionesEnfermeria({ lista }) {
 const TIPO_SALDO = { ANTICIPO: 'Abono', APLICACION: 'Usado', REVERSO: 'Anulación' };
 
 /**
+ * EN QUÉ EMPRESA (dic-2026): la facturación del paciente se ve desde todas las empresas,
+ * pero lo de otra empresa lleva su nombre: allí se facturó y solo allí se usa o se cobra.
+ */
+function EmpresaTag({ fila }) {
+  if (!fila?.otraEmpresa || !fila.company) return null;
+  return (
+    <span className="inline-block ml-1 px-1.5 py-px rounded bg-amber-100 text-amber-800 text-[10px] font-semibold align-middle">
+      {fila.company}
+    </span>
+  );
+}
+
+/** Lo que el paciente tiene a favor en OTRAS empresas: se ve, pero se usa allá. */
+function SaldoOtrasEmpresas({ porEmpresa }) {
+  const otras = (porEmpresa || []).filter((e) => !e.actual);
+  if (!otras.length) return null;
+  return (
+    <p className="m-0 text-[11px] text-amber-800">
+      En otras empresas: {otras.map((e) => `${e.company || 'otra empresa'} $${Number(e.saldo).toFixed(2)}`).join(' · ')}. Solo se puede usar al cobrar en esa empresa.
+    </p>
+  );
+}
+
+/**
  * SALDO A FAVOR (oct-2026): lo que el paciente pagó de más (o dejó de anticipo)
  * y todavía no usó. Se ve en la cabecera de la ficha para quien cobra y para
  * contabilidad; al tocarlo, de dónde salió cada peso.
@@ -5420,7 +5447,7 @@ function SaldoAFavorChip({ patientId }) {
   const [abierto, setAbierto] = useState(false);
   useEffect(() => {
     let vivo = true;
-    const refresh = () => api.get(`/patients/${patientId}/saldo-a-favor`)
+    const refresh = () => api.get(`/patients/${patientId}/saldo-a-favor`, { params: { todas: 1 } })
       .then((r) => { if (vivo) setDatos(r.data); })
       .catch(() => { if (vivo) setDatos(null); });
     refresh();
@@ -5428,6 +5455,7 @@ function SaldoAFavorChip({ patientId }) {
     return () => { vivo = false; window.removeEventListener('focus', refresh); };
   }, [patientId]);
   if (!datos || (!(datos.saldo > 0.005) && !(datos.movimientos || []).length)) return null;
+  const otras = (datos.porEmpresa || []).filter((e) => !e.actual);
   return (
     <>
       <button
@@ -5438,11 +5466,13 @@ function SaldoAFavorChip({ patientId }) {
         }`}
       >
         Saldo a favor: ${Number(datos.saldo || 0).toFixed(2)}
+        {otras.length > 0 && <span className="font-normal text-amber-700"> · +{otras.length === 1 ? otras[0].company || 'otra empresa' : `${otras.length} empresas`}</span>}
       </button>
       <Modal isOpen={abierto} onClose={() => setAbierto(false)} title="Saldo a favor del paciente" size="md">
         <p className="m-0 mb-3 text-sm text-slate-700">
-          Disponible: <b>${Number(datos.saldo || 0).toFixed(2)}</b>. Se usa al cobrar con la forma de pago «Saldo a favor».
+          Disponible en esta empresa: <b>${Number(datos.saldo || 0).toFixed(2)}</b>. Se usa al cobrar con la forma de pago «Saldo a favor».
         </p>
+        <div className="mb-3"><SaldoOtrasEmpresas porEmpresa={datos.porEmpresa} /></div>
         <ul className="m-0 p-0 list-none divide-y divide-slate-100 border border-slate-200 rounded-xl">
           {(datos.movimientos || []).map((m) => (
             <li key={m._id} className="flex items-center justify-between gap-3 px-3 py-2 text-xs">
@@ -5451,6 +5481,7 @@ function SaldoAFavorChip({ patientId }) {
                 <span className="text-slate-500"> · {fmtDateTime(m.date)}</span>
                 <span className="block text-slate-500 truncate">
                   {m.description}{m.clinic?.name ? ` · ${m.clinic.name}` : ''}{m.createdBy?.name ? ` · ${m.createdBy.name}` : ''}
+                  <EmpresaTag fila={m} />
                 </span>
               </span>
               <span className={`shrink-0 font-mono font-semibold ${m.amount >= 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
@@ -7995,7 +8026,8 @@ function CitasTab({ patientId }) {
 
 // ─────────────────── Facturas ───────────────────
 /**
- * FACTURAS DEL PACIENTE (oct-2026). Sus ventas de TODAS las sucursales de la empresa
+ * FACTURAS DEL PACIENTE (oct-2026). Sus ventas de TODAS las sucursales y, desde dic-2026,
+ * de todas las EMPRESAS, con el nombre de la empresa cuando no es la activa
  * (`GET /patients/:id/facturas`), cada una con su factura electrónica y su PDF; las que
  * no se facturaron también salen («Sin factura»). Arriba, las SESIONES PREPAGADAS: lo
  * que dejó pagado para citas futuras y en qué cita se usó cada sesión.
@@ -8020,7 +8052,7 @@ function FacturasTab({ patientId }) {
           api.get(`/patients/${patientId}/facturas`),
           api.get(`/patients/${patientId}/prepaid`).catch(() => ({ data: [] })),
           // Solo caja, administración y contabilidad lo leen; al resto no se le muestra.
-          api.get(`/patients/${patientId}/saldo-a-favor`).catch(() => ({ data: null })),
+          api.get(`/patients/${patientId}/saldo-a-favor`, { params: { todas: 1 } }).catch(() => ({ data: null })),
         ]);
         if (!vivo) return;
         setVentas(Array.isArray(f.data) ? f.data : []);
@@ -8037,7 +8069,8 @@ function FacturasTab({ patientId }) {
 
   const verPdf = async (invoiceId) => {
     try {
-      const res = await api.get(`/invoices/${invoiceId}/pdf`, { responseType: 'blob' });
+      // `patient`: las facturas del paciente de OTRA empresa también se abren desde su ficha.
+      const res = await api.get(`/invoices/${invoiceId}/pdf`, { responseType: 'blob', params: { patient: patientId } });
       const url = URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
       window.open(url, '_blank');
     } catch (err) {
@@ -8049,15 +8082,16 @@ function FacturasTab({ patientId }) {
 
   return (
     <div className="space-y-5">
-      {saldo && (saldo.saldo > 0.005 || (saldo.movimientos || []).length > 0) && (
+      {saldo && (saldo.saldo > 0.005 || (saldo.movimientos || []).length > 0 || (saldo.porEmpresa || []).length > 0) && (
         <section className={`rounded-xl border overflow-hidden ${saldo.saldo > 0.005 ? 'border-sky-200 bg-sky-50/60' : 'border-slate-200 bg-white'}`}>
           <header className="px-4 py-2.5 flex flex-wrap items-baseline justify-between gap-2">
             <h3 className="text-sm font-semibold text-sky-900 m-0">
               Saldo a favor: <span className="font-mono">${Number(saldo.saldo || 0).toFixed(2)}</span>
             </h3>
             <p className="text-[11px] text-sky-800 m-0">
-              Lo que pagó de más. Se descuenta al cobrar con la forma de pago «Saldo a favor», en cualquier sucursal.
+              Lo que pagó de más en esta empresa. Se descuenta al cobrar con la forma de pago «Saldo a favor», en cualquiera de sus sucursales.
             </p>
+            <div className="w-full"><SaldoOtrasEmpresas porEmpresa={saldo.porEmpresa} /></div>
           </header>
           <ul className="m-0 p-0 list-none divide-y divide-slate-100 bg-white border-t border-sky-100">
             {(saldo.movimientos || []).slice(0, 10).map((m) => (
@@ -8065,6 +8099,7 @@ function FacturasTab({ patientId }) {
                 <span className="min-w-0">
                   <span className="font-medium text-slate-800">{TIPO_SALDO[m.type] || m.type}</span>
                   <span className="text-slate-500"> · {fmtDateTime(m.date)}{m.clinic?.name ? ` · ${m.clinic.name}` : ''}</span>
+                  <EmpresaTag fila={m} />
                   <span className="block text-slate-500 truncate">{m.description}</span>
                 </span>
                 <span className={`shrink-0 font-mono font-semibold ${m.amount >= 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
@@ -8108,6 +8143,8 @@ function FacturasTab({ patientId }) {
                     </td>
                     <td data-cell="detalle" className="md:px-4 py-2.5 text-xs text-slate-600">
                       {p.saleNumber || 'Venta'} · {fmtDate(p.createdAt)}{p.clinic ? ` · ${p.clinic}` : ''}
+                      <EmpresaTag fila={p} />
+                      {p.otraEmpresa && p.quedan > 0 && <span className="block text-[11px] text-amber-700">Se usan en citas de {p.company || 'esa empresa'}</span>}
                       {p.originReceipt && <PrepaidReceipt reference={{ ...p.originReceipt, cedidoPor: p.cedidoPor }} onOpen={verPdf} />}
                     </td>
                     <td data-cell="detalle" className="md:px-4 py-2.5 text-center text-slate-700">
@@ -8124,7 +8161,7 @@ function FacturasTab({ patientId }) {
                       </span>
                     </td>
                     <td data-cell="acciones" className="md:px-4 py-2.5 text-right">
-                      {puedeCeder && p.status === 'activo' && p.quedan > 0 && (
+                      {puedeCeder && !p.otraEmpresa && p.status === 'activo' && p.quedan > 0 && (
                         <button
                           type="button"
                           onClick={() => setCediendo(p)}
@@ -8200,6 +8237,9 @@ function FacturasTab({ patientId }) {
                 <td data-cell="hora" className="md:px-4 py-2.5 text-slate-600 whitespace-nowrap">
                   {fmtDate(v.date)}
                   {v.clinic && <span className="block text-[11px] text-slate-400">{v.clinic}</span>}
+                  {v.otraEmpresa && v.company && (
+                    <span className="block mt-0.5"><EmpresaTag fila={v} /></span>
+                  )}
                 </td>
                 <td data-cell="principal" className="md:px-4 py-2.5 text-slate-700">
                   {v.invoice
@@ -8207,6 +8247,9 @@ function FacturasTab({ patientId }) {
                     : <span className="text-xs text-slate-400">Sin factura</span>}
                   <span className="block text-[11px] text-slate-400">{v.saleNumber}</span>
                   {v.shared && <span className="block text-[11px] text-sky-700">Factura compartida · a nombre de {v.clientName}</span>}
+                  {!v.shared && v.aNombreDeOtro && (
+                    <span className="block text-[11px] text-sky-700">A nombre de {v.clientName}{v.clientCedula ? ` · ${v.clientCedula}` : ''}</span>
+                  )}
                 </td>
                 <td data-cell="detalle" className="md:px-4 py-2.5 text-xs text-slate-600">
                   {(v.sessionCoverage || []).map((p) => <span key={p.packageId} className="block text-indigo-700">
