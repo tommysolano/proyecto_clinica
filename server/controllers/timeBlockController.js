@@ -1,5 +1,5 @@
 const TimeBlock = require('../models/TimeBlock');
-const { sucursalesVisibles, alcanzaSucursal, validarSucursalDestino } = require('../utils/clinicScope');
+const { sucursalesAlcanzables, sucursalesDeEmpresaPedida, alcanzaSucursal, validarSucursalDestino } = require('../utils/clinicScope');
 const { emitToClinic, emitToCallCenter } = require('../realtime');
 
 /**
@@ -54,10 +54,11 @@ const endOfLocalDay = (value) => {
 function resuelveClinicas(req) {
   const param = req.query.clinic;
   if (!param || param === req.clinicId) return [req.clinicId];
-  if (param === 'all') {
-    const visibles = sucursalesVisibles(req);
-    return visibles === null ? null : visibles;
-  }
+  // El mismo alcance que la agenda: para call center y marketing, todas las empresas.
+  const alcance = sucursalesAlcanzables(req);
+  if (param === 'all') return alcance;
+  const deEmpresa = sucursalesDeEmpresaPedida(param, alcance); // `company:<id>`
+  if (deEmpresa) return deEmpresa;
   return alcanzaSucursal(req, param) ? [param] : [req.clinicId];
 }
 

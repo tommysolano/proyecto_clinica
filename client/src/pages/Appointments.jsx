@@ -69,12 +69,13 @@ import SearchableSelect from '../components/SearchableSelect';
 // «Quién atiende» + enfermería + el suero, en un solo bloque compartido con el
 // alta de paciente (Pacientes → «Agendar cita para este paciente»).
 import { CAMPOS_QUIEN_ATIENDE, pasosDeAtencion } from '../components/QuienAtiende';
-import { doctorOptionLabel, roleSatisfies, ROLE_LABELS, ROLES_TODA_LA_ORG, ROLES_VEN_CORREO } from '../utils/roles';
+import { doctorOptionLabel, roleSatisfies, ROLE_LABELS, ROLES_TODA_LA_ORG, ROLES_TODAS_LAS_EMPRESAS, ROLES_VEN_CORREO } from '../utils/roles';
 import CompanyClinicSelect, { ClinicOptionsByCompany } from '../components/CompanyClinicSelect';
 import ResumenEstadosAgenda from '../components/ResumenEstadosAgenda';
 import SesionesPrepagadasBadge from '../components/SesionesPrepagadasBadge';
 import { estadosVacios } from '../utils/agendaResumen';
 import { matchesAppointmentServices } from '../utils/appointmentServiceFilter';
+import { clinicWithCompany, companiesOf, matchesClinicFilter } from '../utils/companies';
 
 // 6 estados soportados por el backend.
 const statusColors = {
@@ -138,10 +139,7 @@ function filtrarEnCliente(lista, filter, catalog = []) {
           || (apt.turns || []).some((t) => idDe(t.user) === String(filter.doctor));
         if (!loAtiende) return false;
       }
-      if (filter.clinic) {
-        const c = apt.clinic?._id || apt.clinic;
-        if (String(c) !== String(filter.clinic)) return false;
-      }
+      if (!matchesClinicFilter(apt.clinic, filter.clinic)) return false;
       if (filter.timeFrom && apt.startTime && apt.startTime < filter.timeFrom) return false;
       if (filter.timeTo && apt.startTime && apt.startTime > filter.timeTo) return false;
       /**
@@ -721,6 +719,9 @@ export default function Appointments() {
   // vea de un vistazo dónde NO se puede citar (y por qué).
   const [bloquesDia, setBloquesDia] = useState([]);
   const [doctors, setDoctors] = useState([]);
+  // Los del FILTRO de call center y marketing: de todas las empresas. Aparte de
+  // `doctors`, que es el personal que se puede asignar a una cita.
+  const [doctoresDeTodas, setDoctoresDeTodas] = useState([]);
   // Enfermeros de la sucursal, para poder nombrar un turno de enfermería en vez
   // de dejarlo abierto a todos.
   const [nurses, setNurses] = useState([]);
@@ -738,12 +739,13 @@ export default function Appointments() {
   const [clinicasFiltro, setClinicasFiltro] = useState([]);
   /**
    * El FILTRO de la agenda: las agendas son por empresa (oct-2026), así que solo se
-   * ofrecen las sucursales de la empresa activa. Desde dic-2026 también para call
-   * center y marketing, como el super admin: para mirar otra empresa se cambia en el
-   * menú lateral. Agendar sí puede ir a otra empresa (`appointmentClinics`).
+   * ofrecen las sucursales de la empresa activa; para mirar otra se cambia en el menú.
+   * CALL CENTER Y MARKETING NO (27-12-2026): atienden a todas las empresas a la vez, ven
+   * todas las citas sin depender del menú y acotan aquí por empresa o por sucursal.
    */
+  const veTodasLasEmpresas = ROLES_TODAS_LAS_EMPRESAS.includes(role);
   const empresaActiva = String(activeClinic?.company?._id || activeClinic?.company || '');
-  const sucursalesDelFiltro = !empresaActiva
+  const sucursalesDelFiltro = veTodasLasEmpresas || !empresaActiva
     ? clinicasFiltro
     : clinicasFiltro.filter((c) => String(c.company?._id || c.company || '') === empresaActiva);
   const appointmentClinics = (
@@ -1036,7 +1038,7 @@ export default function Appointments() {
       const lastBlockDay = view === 'calendar'
         ? toYmd(new Date(calMonth.getFullYear(), calMonth.getMonth() + 1, 0)) : listDay;
       if (!isNurse) {
-        api.get('/time-blocks', { params: { startDate: firstBlockDay, endDate: lastBlockDay, clinic: 'all' } })
+        api.get('/time-blocks', { params: { startDate: firstBlockDay, endDate: lastBlockDay, clinic: (veTodasLasEmpresas && filter.clinic) || 'all' } })
           .then((res) => { if (miTurno === peticionRef.current) setBloquesDia(res.data || []); })
           .catch(() => { if (miTurno === peticionRef.current) setBloquesDia([]); });
       } else {
@@ -1105,7 +1107,15 @@ export default function Appointments() {
     } catch {
       // silent
     }
+    if (!veTodasLasEmpresas) return;
+    try {
+      const res = await api.get('/users/doctors', { params: { clinic: 'all' } });
+      setDoctoresDeTodas(res.data || []);
+    } catch {
+      // Sin ellos, el filtro ofrece los de la sucursal activa.
+    }
   };
+  const doctoresDelFiltro = veTodasLasEmpresas && doctoresDeTodas.length ? doctoresDeTodas : doctors;
 
   /**
    * SUCURSALES PARA EL FILTRO.
@@ -1117,9 +1127,8 @@ export default function Appointments() {
    * queda con las suyas, como hasta ahora.
    */
   const fetchClinicasFiltro = async () => {
-    // Marketing también (dic-2026): su agenda es la de toda la empresa activa (el servidor lo
-    // trata como «toda la organización»), así que el filtro ofrece todas sus sucursales, no
-    // solo las asignadas; si no, veía las citas de Extensión y no podía filtrarlas.
+    // Marketing también (dic-2026): su agenda, como la del call center, es la de todas las
+    // empresas, así que el filtro ofrece todas las sucursales y no solo las asignadas.
     if (!veTodaLaOrg && !isMarketing) { setClinicasFiltro(clinics || []); return; }
     try {
       const res = await api.get('/clinics', { params: { scope: 'names' } });
@@ -1183,12 +1192,11 @@ export default function Appointments() {
   }, [activeClinic?._id]);
 
   /**
-   * UNA SUCURSAL DE OTRA EMPRESA NO SE QUEDA EN EL FILTRO (dic-2026). Call center y
-   * marketing no reciben la sede activa al cambiar de empresa (arrancan en «Todas»), así
-   * que una sucursal elegida antes en otra empresa seguiría filtrando —y el servidor se la
-   * daría, porque desde el CRM actúan en todas—: la agenda de Dermazen enseñaría Central.
+   * UNA SUCURSAL DE OTRA EMPRESA NO SE QUEDA EN EL FILTRO (dic-2026) al cambiar de empresa
+   * en el menú. A call center y marketing no les aplica: su filtro es de todas.
    */
   useEffect(() => {
+    if (veTodasLasEmpresas) return;
     if (!filter.clinic || !empresaActiva || !clinicasFiltro.length) return;
     if (!sucursalesDelFiltro.some((c) => String(c._id) === String(filter.clinic))) {
       setFilter((f) => ({ ...f, clinic: '' }));
@@ -1216,12 +1224,27 @@ export default function Appointments() {
        * listado viejo el usuario veía «Dermatitis» en el filtro y la agenda no
        * encontraba ni una cita.
        */
-      const res = await api.get('/appointment-service-items');
+      const res = await api.get('/appointment-service-items', veTodasLasEmpresas ? { params: { clinic: 'all' } } : undefined);
       setServices(Array.isArray(res.data) ? res.data : []);
     } catch {
       // silent
     }
   };
+
+  /**
+   * Lo que ofrece el filtro de servicio. A call center y marketing, SIEMPRE los servicios de
+   * todas las empresas (27-12-2026, a petición suya), sin depender de la empresa del menú ni
+   * de la del filtro. El mismo nombre sale una sola vez y filtra las citas de todas.
+   */
+  const serviciosDelFiltro = useMemo(() => {
+    if (!veTodasLasEmpresas) return services;
+    const vistos = new Set();
+    return services.filter((s) => {
+      if (vistos.has(s.name)) return false;
+      vistos.add(s.name);
+      return true;
+    });
+  }, [veTodasLasEmpresas, services]);
 
   useEffect(() => {
     fetchDoctors();
@@ -2018,7 +2041,7 @@ export default function Appointments() {
     const serviciosElegidos = (filter.services || [])
       .map((sid) => services.find((p) => String(p._id) === String(sid))?.name)
       .filter(Boolean);
-    const doctorElegido = doctors.find((d) => String(d._id) === String(filter.doctor));
+    const doctorElegido = doctoresDelFiltro.find((d) => String(d._id) === String(filter.doctor));
     // El desplegable de estado y la burbuja nunca están los dos puestos: la
     // burbuja solo dice Estado cuando es el filtro real de lo que se baja.
     const estadoDelFiltro = filter.status || (view === 'list' ? burbujaEstado : '');
@@ -2579,8 +2602,13 @@ export default function Appointments() {
       });
     }
     r.sucursales = [...sedes.values()];
+    // Con varias empresas mezcladas, cada fila dice de cuál es.
+    if (veTodasLasEmpresas && companiesOf(clinicasFiltro).length > 1) {
+      const empresaDe = new Map(clinicasFiltro.map((c) => [String(c._id), c.company?.name || '']));
+      r.sucursales.forEach((s) => { s.empresa = empresaDe.get(s.id) || ''; });
+    }
     return r;
-  }, [view, calResumen, citasFiltradas]);
+  }, [view, calResumen, citasFiltradas, veTodasLasEmpresas, clinicasFiltro]);
 
   // Celdas del mes (con relleno para alinear a lunes). null = celda vacía.
   const calendarCells = useMemo(() => {
@@ -2879,7 +2907,7 @@ export default function Appointments() {
                     chips quitan. Cada uno con SU color de catálogo, igual que
                     en la lista del propio autocomplete. */}
                 <ProductAutocomplete
-                  products={services}
+                  products={serviciosDelFiltro}
                   value=""
                   onSelect={(p) => {
                     if (p && !filter.services.some((sid) => String(sid) === String(p._id))) {
@@ -2921,7 +2949,7 @@ export default function Appointments() {
               </div>
             )}
             <div className="flex flex-col gap-1.5">
-              <ProductAutocomplete products={services} value="" placeholder="Excluir servicios de las citas…" onSelect={(service) => {
+              <ProductAutocomplete products={serviciosDelFiltro} value="" placeholder="Excluir servicios de las citas…" onSelect={(service) => {
                 if (!service || filter.excludedServices.some((id) => String(id) === String(service._id))) return;
                 setFilter({ ...filter, excludedServices: [...filter.excludedServices, service._id], services: filter.services.filter((id) => String(id) !== String(service._id)) });
               }} />
@@ -2939,7 +2967,7 @@ export default function Appointments() {
                  CON BUSCADOR (oct-2026): con treinta doctores se tarda menos
                  escribiendo el apellido que bajando la lista. */
               <SearchableSelect
-                options={doctors}
+                options={doctoresDelFiltro}
                 value={filter.doctor}
                 onChange={(v) => setFilter({ ...filter, doctor: v })}
                 getLabel={doctorOptionLabel}
@@ -2956,8 +2984,8 @@ export default function Appointments() {
                 onChange={(e) => setFilter({ ...filter, clinic: e.target.value })}
                 className="px-3 py-2 border border-slate-200 rounded-xl text-sm bg-slate-50/50"
               >
-                <option value="">Todas las sucursales</option>
-                <ClinicOptionsByCompany clinics={sucursalesDelFiltro} />
+                <option value="">{veTodasLasEmpresas ? 'Todas las empresas' : 'Todas las sucursales'}</option>
+                <ClinicOptionsByCompany clinics={sucursalesDelFiltro} conEmpresas={veTodasLasEmpresas} />
               </select>
             )}
             {/* Filtros por hora: solo tienen sentido en la lista (un día).
@@ -3827,9 +3855,9 @@ export default function Appointments() {
                               Nuevo
                             </span>
                           )}
-                          {clinics.length > 1 && apt.clinic && (
+                          {(clinics.length > 1 || veTodasLasEmpresas) && apt.clinic && (
                             <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-100 text-indigo-700">
-                              {apt.clinic.nombreComercial || apt.clinic.name}
+                              {veTodasLasEmpresas ? clinicWithCompany(apt.clinic) : (apt.clinic.nombreComercial || apt.clinic.name)}
                             </span>
                           )}
                         </div>
@@ -4557,7 +4585,8 @@ export default function Appointments() {
             date={form.date}
             startTime={form.startTime}
             excludeId={editing}
-            clinicId={form.clinic || activeClinic?._id}
+            clinicId={form.clinic || (veTodasLasEmpresas && showClinicSelector ? '' : activeClinic?._id)}
+            exigeSucursal={veTodasLasEmpresas && showClinicSelector}
             // Con el servicio elegido, el panel también avisa de las citas que
             // empiezan DENTRO de lo que va a durar esta.
             serviceItemId={form.serviceItem?._id || null}

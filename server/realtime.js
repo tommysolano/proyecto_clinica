@@ -86,7 +86,11 @@ function init(httpServer) {
      * demás solo le trae eventos —y avisos de campana— de citas que no verá.
      * Cambia de sede en el header, el socket se reconecta y salta de sala.
      */
-    if (user.worksInAllClinics && role !== 'enfermero') {
+    // Call center y marketing miran la agenda de TODAS las empresas (dic-2026): sin las
+    // salas de las demás, la cita nueva de otra empresa no aparecía hasta recargar. Solo
+    // la sala de la sucursal; la de rol lleva avisos dirigidos al personal de esa sede.
+    const agendaDeTodas = require('./utils/clinicScope').veTodasLasEmpresas({ role });
+    if ((user.worksInAllClinics || agendaDeTodas) && role !== 'enfermero') {
       require('./models/Clinic')
         .find({ active: { $ne: false } })
         .select('_id')
@@ -95,7 +99,7 @@ function init(httpServer) {
           sedes.forEach((c) => {
             if (String(c._id) === String(clinicId)) return; // ya está dentro
             socket.join(`clinic:${c._id}`);
-            if (role) socket.join(`clinic:${c._id}:role:${role}`);
+            if (role && user.worksInAllClinics) socket.join(`clinic:${c._id}:role:${role}`);
           });
         })
         .catch(() => {}); // sin esto sigue viendo su sede: no es motivo para tirar el socket

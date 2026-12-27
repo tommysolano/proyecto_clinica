@@ -24,6 +24,9 @@ import api from '../api/axios';
  *  - clinicId?: limita la consulta a esa clínica (útil cuando el usuario tiene varias)
  *  - serviceItemId?: el servicio que se está agendando. Si dura 40 min, también
  *    chocan las citas que empiezan DENTRO de esos 40 minutos.
+ *  - exigeSucursal?: sin `clinicId` no consulta nada y pide elegirla. Para quien agenda en
+ *    varias empresas: enseñar mientras tanto la sucursal activa hacía creer que ese era
+ *    el horario del sitio donde se iba a agendar.
  *  - compact?: estilo compacto (sin border-l ni sticky), pensado para modales angostos
  */
 
@@ -202,13 +205,13 @@ function FiltroServicio({ value, onChange, servicios, small }) {
   );
 }
 
-export default function SameSlotPanel({ date, startTime, excludeId, clinicId, serviceItemId, compact = false }) {
+export default function SameSlotPanel({ date, startTime, excludeId, clinicId, serviceItemId, exigeSucursal = false, compact = false }) {
   // Lo cargado se guarda CON la clave a la que pertenece (fecha + sucursal). De
   // ahí se deriva todo: qué citas valen y si todavía se está cargando. Así no
   // hace falta vaciar ni encender un `loading` desde el efecto —cada setState
   // ahí encadena un render de más— y nunca se enseña un instante la lista del
   // día anterior como si fuera la de hoy.
-  const [dia, setDia] = useState({ clave: null, items: [] });
+  const [dia, setDia] = useState({ clave: null, items: [], bloqueos: [] });
   const [duracionPorServicio, setDuracionPorServicio] = useState(() => new Map());
   const [filtro, setFiltro] = useState('');
 
@@ -234,17 +237,20 @@ export default function SameSlotPanel({ date, startTime, excludeId, clinicId, se
    * pedía en cada cambio de hora —una petición por tecla— y aun así traía menos
    * información de la necesaria.
    */
-  const clave = date ? `${date}|${clinicId || ''}` : null;
+  const faltaSucursal = exigeSucursal && !clinicId;
+  const clave = date && !faltaSucursal ? `${date}|${clinicId || ''}` : null;
 
   useEffect(() => {
-    if (!date) return undefined;
+    if (!clave) return undefined;
     let cancel = false;
     const params = { startDate: date, endDate: date };
     if (clinicId) params.clinic = clinicId;
-    api
-      .get('/appointments', { params })
-      .then((r) => { if (!cancel) setDia({ clave, items: Array.isArray(r.data) ? r.data : [] }); })
-      .catch(() => { if (!cancel) setDia({ clave, items: [] }); });
+    // Los bloqueos del mismo día y sucursal: el horario puede no tener citas y aun así
+    // estar cerrado por administración, y eso solo se sabía al guardar.
+    Promise.all([
+      api.get('/appointments', { params }).then((r) => (Array.isArray(r.data) ? r.data : [])).catch(() => []),
+      api.get('/time-blocks', { params }).then((r) => (Array.isArray(r.data) ? r.data : [])).catch(() => []),
+    ]).then(([items, bloqueos]) => { if (!cancel) setDia({ clave, items, bloqueos }); });
     return () => { cancel = true; };
   }, [date, clinicId, clave]);
 
@@ -254,6 +260,18 @@ export default function SameSlotPanel({ date, startTime, excludeId, clinicId, se
 
   const minutoConsultado = aMinutos(startTime);
   const duracionNueva = duracionPorServicio.get(String(serviceItemId || '')) || 0;
+
+  const bloqueos = useMemo(() => {
+    if (!cargado || minutoConsultado === null) return [];
+    return dia.bloqueos.filter((b) => {
+      const ini = aMinutos(b.startTime);
+      const fin = aMinutos(b.endTime);
+      if (b.allDay || ini === null || fin === null) return true;
+      return seSolapan(ini, fin - ini, minutoConsultado, duracionNueva);
+    });
+  }, [cargado, dia.bloqueos, minutoConsultado, duracionNueva]);
+  // Sin servicio, doctor ni consultorio declarados, el bloqueo cierra la sucursal entera.
+  const cerrado = bloqueos.some((b) => !b.service && !b.doctor && !b.room);
 
   // Las que de verdad ocupan este momento.
   const ocupan = useMemo(() => {
@@ -325,8 +343,15 @@ export default function SameSlotPanel({ date, startTime, excludeId, clinicId, se
     return `${da}/${mo}/${y}`;
   };
 
-  const sinSeleccion = !date || !startTime;
+  const sinSeleccion = !date || !startTime || faltaSucursal;
   const cuerpo = (small) => {
+    if (faltaSucursal) {
+      return (
+        <p className={`${small ? 'text-[11px] py-3' : 'text-xs py-6'} text-amber-700 text-center`}>
+          Elige primero la empresa y la sucursal para ver su disponibilidad
+        </p>
+      );
+    }
     if (sinSeleccion) {
       return (
         <p className={`${small ? 'text-[11px]' : 'text-xs'} text-slate-400 text-center ${small ? 'py-3' : 'py-6'}`}>
@@ -363,16 +388,33 @@ export default function SameSlotPanel({ date, startTime, excludeId, clinicId, se
       </div>
     );
 
+    const avisoBloqueos = bloqueos.length > 0 && (
+      <ul className={`m-0 mb-2 p-0 list-none ${small ? 'space-y-1 text-[11px]' : 'space-y-2 text-xs'}`}>
+        {bloqueos.map((b) => (
+          <li key={b._id} className="border border-rose-200 bg-rose-50 text-rose-700 rounded-lg px-2 py-1.5">
+            <b>Horario bloqueado · {b.allDay || !b.startTime ? 'Todo el día' : `${b.startTime} – ${b.endTime || ''}`}</b>
+            {b.service?.name && <> · Solo «{b.service.name}»</>}
+            {b.doctor?.name && <> · Dr. {b.doctor.name}</>}
+            {b.room?.name && <> · {b.room.name}</>}
+            {b.reason && <> — {b.reason}</>}
+          </li>
+        ))}
+      </ul>
+    );
+
     if (lista.length === 0) {
       return (
         <>
-          <Vacio small={small} filtrado={!!filtro && ocupan.length > 0} />
+          {avisoBloqueos}
+          {/* Con la sucursal cerrada no se dice «Horario libre». */}
+          {!cerrado && <Vacio small={small} filtrado={!!filtro && ocupan.length > 0} />}
           {alrededor}
         </>
       );
     }
     return (
       <>
+        {avisoBloqueos}
         <p className={`${small ? 'text-[10px]' : 'text-[11px]'} text-amber-700 font-semibold uppercase mb-1`}>
           {lista.length} cita{lista.length === 1 ? '' : 's'} en este horario
         </p>

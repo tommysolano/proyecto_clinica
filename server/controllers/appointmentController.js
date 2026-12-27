@@ -57,6 +57,8 @@ const {
 const {
   sucursalesVisibles,
   sucursalesAlcanzables,
+  sucursalesDeEmpresaPedida,
+  veTodasLasEmpresas,
   alcanzaSucursal,
   validarSucursalDestino,
 } = require('../utils/clinicScope');
@@ -312,18 +314,19 @@ async function construirQueryAgenda(req, {
   origin,
   q,
   clinic: clinicParam,
-}) {
+}, { alcance = sucursalesAlcanzables } = {}) {
   // Conjunto de sucursales a consultar:
   //  - `clinic=all` → VISTA UNIFICADA: todas las sucursales a las que el usuario
   //    tiene acceso (superadmin = todas). Así ninguna cita queda "escondida" por
   //    la sucursal activa (p.ej. una cita creada con "sucursal destino" distinta).
   //  - `clinic=<id>` (distinto al activo, con acceso) → esa sucursal (call center
   //    agendando para otra sede).
+  //  - `clinic=company:<id>` → todas las sucursales de esa empresa.
   //  - por defecto → la sucursal activa del usuario.
   /**
    * QUIÉN VE LA AGENDA DE TODAS LAS SUCURSALES (`sedesVisibles === null`).
    *
-   * Sale de `sucursalesVisibles`, la MISMA función que usa `filtroSucursalCita`
+   * Sale de `sucursalesAlcanzables`, la MISMA función que usa `filtroSucursalCita`
    * para las escrituras: leer y escribir tienen que responder igual, o la cita
    * se ve en la lista y ningún botón la encuentra. Son dos motivos:
    *
@@ -337,11 +340,22 @@ async function construirQueryAgenda(req, {
    *
    * Al resto —un doctor o un enfermero de una sola sede— no le cambia nada:
    * sigue viendo las sucursales que tiene asignadas.
+   *
+   * Para call center y marketing son TODAS LAS EMPRESAS, sea cual sea la del menú
+   * lateral (27-12-2026).
    */
-  const sedesVisibles = sucursalesVisibles(req);
+  const convValida = conversation && mongoose.Types.ObjectId.isValid(String(conversation));
+  // LAS CITAS DE UN CHAT salen completas para quien usa la bandeja, sean de la empresa que
+  // sean: el chat y el paciente son de todas. Ver no es editar: `getAppointments` marca
+  // las que esta persona no puede tocar.
+  const deUnChat = convValida && ['admin', 'administrador', 'call_center', 'marketing'].includes(req.role);
+  const sedesVisibles = deUnChat ? null : alcance(req);
+  const deEmpresa = sucursalesDeEmpresaPedida(clinicParam, sedesVisibles);
   let clinicScope; // valor para query.clinic; null = sin filtro (todas)
   if (clinicParam === 'all') {
     clinicScope = sedesVisibles === null ? null : { $in: sedesVisibles };
+  } else if (deEmpresa) {
+    clinicScope = { $in: deEmpresa };
   } else if (clinicParam && String(clinicParam) !== String(req.clinicId)) {
     clinicScope = alcanzaSucursal(req, clinicParam) ? clinicParam : req.clinicId;
   } else {
@@ -405,8 +419,8 @@ async function construirQueryAgenda(req, {
      * y cualquiera de ellas casa.
      */
     const servicios = String(service).split(',').map((s) => s.trim()).filter(Boolean);
-    const nombres = await AppointmentServiceItem.find({ _id: { $in: servicios } }).select('name').lean();
-    Object.assign(query, require('../utils/agendaServiceFilter').agendaServiceFilter(servicios, nombres).query);
+    const nombres = await serviciosDelFiltro(req, servicios);
+    Object.assign(query, require('../utils/agendaServiceFilter').agendaServiceFilter([...servicios, ...nombres], nombres).query);
   }
   if (excludeService) {
     const excluded = [...new Set(String(excludeService).split(',').map((s) => s.trim()).filter(Boolean))];
@@ -414,8 +428,8 @@ async function construirQueryAgenda(req, {
       throw Object.assign(new Error('Los servicios excluidos no son válidos.'), { status: 400 });
     }
     if (excluded.length) {
-      const catalog = await AppointmentServiceItem.find({ _id: { $in: excluded } }).select('name').lean();
-      const selection = require('../utils/agendaServiceFilter').agendaServiceFilter(excluded, catalog);
+      const catalog = await serviciosDelFiltro(req, excluded);
+      const selection = require('../utils/agendaServiceFilter').agendaServiceFilter([...excluded, ...catalog], catalog);
       query.$and = [...(query.$and || []), { $nor: selection.query.$or }];
     }
   }
@@ -427,7 +441,6 @@ async function construirQueryAgenda(req, {
    * panel del chat tiene que enseñar las dos para poder editarlas o
    * reagendarlas sin salir de la conversación.
    */
-  const convValida = conversation && mongoose.Types.ObjectId.isValid(String(conversation));
   if (convValida && patient) {
     query.$and = [...(query.$and || []), { $or: [{ patient }, { conversation }] }];
   } else if (convValida) {
@@ -520,7 +533,21 @@ async function construirQueryAgenda(req, {
   return query;
 }
 
-exports.buildAgendaQuery = construirQueryAgenda;
+/**
+ * Para los REPORTES (Analíticas por programa): los mismos filtros, pero con el alcance de
+ * los reportes, que es la empresa activa también para marketing.
+ */
+exports.buildAgendaQuery = (req, params) => construirQueryAgenda(req, params, { alcance: sucursalesVisibles });
+
+/**
+ * Los servicios por los que se filtra. Cada empresa tiene SU copia del catálogo, con ids
+ * propios: en la agenda de todas las empresas, «Consulta» son las de todas.
+ */
+async function serviciosDelFiltro(req, ids) {
+  const elegidos = await AppointmentServiceItem.find({ _id: { $in: ids } }).select('name').lean();
+  if (!veTodasLasEmpresas(req) || !elegidos.length) return elegidos;
+  return AppointmentServiceItem.find({ name: { $in: elegidos.map((s) => s.name) } }).select('name').lean();
+}
 
 exports.getAppointments = async (req, res) => {
   try {
@@ -534,7 +561,7 @@ exports.getAppointments = async (req, res) => {
       .populate('serviceItem', POPULATE_SERVICE_ITEM)
       .populate('turns.user', POPULATE_DOCTOR)
       .populate('room', 'name code')
-      .populate('clinic', 'name nombreComercial')
+      .populate({ path: 'clinic', select: 'name nombreComercial company', populate: { path: 'company', select: 'name' } })
       .populate('services.product', 'name code salePrice category nursingService')
       .populate('chargeRegisteredBy', 'name')
       .sort({ date: 1, startTime: 1 });
@@ -570,6 +597,8 @@ exports.getAppointments = async (req, res) => {
       if (conCobros[i].cobro) c.cobro = conCobros[i].cobro;
       if (conCobros[i].coberturaSesiones) c.coberturaSesiones = conCobros[i].coberturaSesiones;
       if (conCobros[i].coberturaDisponible) c.coberturaDisponible = conCobros[i].coberturaDisponible;
+      // El chat enseña también las de otras empresas: las que no puede tocar, solo lectura.
+      if (req.query.conversation) c.soloLectura = !alcanzaSucursal(req, c.clinic?._id || c.clinic);
     });
     res.json(citas);
   } catch (error) {

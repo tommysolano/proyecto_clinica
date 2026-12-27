@@ -72,7 +72,7 @@ import TimeSlotInput from '../components/TimeSlotInput';
 import ServiceItemPicker from '../components/ServiceItemPicker';
 import DerivacionesPendientes from '../components/DerivacionesPendientes';
 import CompanyClinicSelect from '../components/CompanyClinicSelect';
-import { sameCompany } from '../utils/companies';
+import { clinicWithCompany, sameCompany } from '../utils/companies';
 import TagEditor from '../components/TagEditor';
 import SuggestInput from '../components/SuggestInput';
 import WhatsappButtons from '../components/WhatsappButtons';
@@ -5561,7 +5561,9 @@ const SidePanel = memo(function SidePanel({ conv, agents = [], meId, onUpdated, 
    * este chat para otra persona (la madre que pide hora para el niño). Antes solo
    * salían las del paciente, así que la cita del niño no se podía ni ver ni
    * reagendar desde la conversación en la que se pidió.
-   * clinic=all: el chat es global, la cita puede ser de cualquier sucursal.
+   * clinic=all: el chat es global, la cita puede ser de cualquier sucursal y EMPRESA
+   * (el servidor las da todas al pedirlas por `conversation`). `soloLectura` = es de una
+   * empresa en la que esta persona no trabaja: se ve, no se edita.
    */
   const citasConvId = usePanelReadyId(conv._id);
   const appts = apptsOf.id && apptsOf.id === citasConvId ? apptsOf.list : [];
@@ -5803,7 +5805,7 @@ const SidePanel = memo(function SidePanel({ conv, agents = [], meId, onUpdated, 
                   ultima.serviceItem?.name
                   || ultima.serviceName
                   || (ultima.services || []).map((s) => s.name).filter(Boolean).join(', ');
-                const sede = ultima.clinic?.nombreComercial || ultima.clinic?.name || '';
+                const sede = clinicWithCompany(ultima.clinic);
                 const estado = {
                   pendiente: 'agendada',
                   confirmada: 'agendada',
@@ -5832,7 +5834,6 @@ const SidePanel = memo(function SidePanel({ conv, agents = [], meId, onUpdated, 
               <ul className="space-y-1 max-h-44 overflow-y-auto pr-1">
               {appts
                 .sort((a, b) => new Date(b.date) - new Date(a.date))
-                .slice(0, 10)
                 .map((a) => {
                   const dt = new Date(a.date);
                   const dd = String(dt.getDate()).padStart(2, '0');
@@ -5840,11 +5841,16 @@ const SidePanel = memo(function SidePanel({ conv, agents = [], meId, onUpdated, 
                   // Una cita ya atendida/cobrada no se edita desde el chat: lo
                   // que se puede corregir de ella (servicio y valor) tiene su
                   // propio modal en la agenda.
-                  const canEdit = puedeEditarCita && !['completada', 'asistida'].includes(a.status);
+                  const canEdit = puedeEditarCita && !a.soloLectura && !['completada', 'asistida'].includes(a.status);
                   return (
                     <li key={a._id} className="text-xs text-slate-600 flex items-center justify-between gap-1 bg-slate-50 rounded px-2 py-1">
                       <span className="min-w-0">
                         {dd}/{mm}/{dt.getFullYear()} · {a.startTime}
+                        {a.clinic && (
+                          <span className="block text-[10px] text-indigo-700 truncate" title={clinicWithCompany(a.clinic)}>
+                            {clinicWithCompany(a.clinic)}
+                          </span>
+                        )}
                         {/* Agendada desde este chat para OTRA persona. */}
                         {paraOtro(a) && (
                           <span className="block text-[10px] text-violet-700 truncate" title={`Cita de ${nombreDe(a)}, agendada desde este chat`}>
@@ -7432,6 +7438,7 @@ function EditApptModal({ appt, onClose, onSaved }) {
           date={date}
           startTime={startTime}
           clinicId={clinicId}
+          exigeSucursal={!unaSolaSede}
           serviceItemId={serviceItem?._id || null}
           compact
         />
@@ -8042,6 +8049,9 @@ function AgregarYAgendarModal({ conv, onClose, onDone }) {
    * cae a las suyas y todo sigue funcionando como antes.
    */
   const [sedes, setSedes] = useState(clinics || []);
+  // Hasta que llega la lista no se sabe si hay una sola sede: rellenarla antes dejaba puesta
+  // la del asesor (que suele tener UNA) sin que nadie la hubiera elegido.
+  const [sedesListas, setSedesListas] = useState(false);
   useEffect(() => {
     let vivo = true;
     api.get('/clinics', { params: { scope: 'names' } })
@@ -8049,7 +8059,8 @@ function AgregarYAgendarModal({ conv, onClose, onDone }) {
         const lista = (r.data || []).filter((c) => c.active !== false);
         if (vivo && lista.length) setSedes(lista);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => { if (vivo) setSedesListas(true); });
     return () => { vivo = false; };
   }, []);
 
@@ -8058,13 +8069,13 @@ function AgregarYAgendarModal({ conv, onClose, onDone }) {
   // y el selector ni se enseña. Va en efecto porque la lista puede llegar
   // después, y también alcanza a las citas que se añadan más tarde.
   useEffect(() => {
-    if (!unaSolaSede) return;
+    if (!sedesListas || !unaSolaSede) return;
     const sede = sedes[0]?._id || activeClinic?._id || conv.clinic || '';
     setItems((prev) => (prev.every((it) => it.clinicId)
       ? prev
       : prev.map((it) => (it.clinicId ? it : { ...it, clinicId: sede }))));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [unaSolaSede, sedes, items.length]);
+  }, [sedesListas, unaSolaSede, sedes, items.length]);
   const [saving, setSaving] = useState(false);
   // «Ya hay un paciente con ese nombre y otro teléfono»: { info, resolve }
   // mientras se pregunta qué hacer (ver CoincidenciaNombreModal).
@@ -8511,6 +8522,7 @@ function AgregarYAgendarModal({ conv, onClose, onDone }) {
                     date={it.date}
                     startTime={it.startTime}
                     clinicId={it.clinicId}
+                    exigeSucursal
                     // Con el servicio elegido, el panel también avisa de las citas
                     // que empiezan DENTRO de lo que va a durar esta.
                     serviceItemId={it.serviceItem?._id || null}

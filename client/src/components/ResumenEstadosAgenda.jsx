@@ -10,7 +10,7 @@ import { ESTADOS_RESUMEN } from '../utils/agendaResumen';
  * y canceladas; con «Por sucursal» el mismo desglose sede por sede. Respeta los
  * filtros de la agenda: cuenta lo mismo que se está mirando.
  *
- * `resumen` = { total, estados: {pendiente…}, sucursales: [{ id, nombre, total, pendiente… }] }
+ * `resumen` = { total, estados: {pendiente…}, sucursales: [{ id, nombre, empresa?, total, pendiente… }] }
  */
 const CLAVE_ABIERTO = 'agenda.resumenPorSucursal';
 const leerAbierto = () => {
@@ -75,7 +75,12 @@ export default function ResumenEstadosAgenda({ resumen, titulo, cargando = false
             <tbody>
               {sucursales.map((s) => (
                 <tr key={s.id} className="border-t border-slate-100">
-                  <td className="px-2 py-1.5 text-slate-800 font-medium whitespace-nowrap">{s.nombre}</td>
+                  <td className="px-2 py-1.5 text-slate-800 font-medium whitespace-nowrap">
+                    {s.nombre}
+                    {s.empresa && s.empresa !== s.nombre && (
+                      <span className="ml-1.5 font-normal text-slate-400">{s.empresa}</span>
+                    )}
+                  </td>
                   <td className="px-2 py-1.5 text-right font-bold text-slate-800">{s.total}</td>
                   {ESTADOS_RESUMEN.map(([k, , texto]) => (
                     <td key={k} className={`px-2 py-1.5 text-right ${s[k] ? texto : 'text-slate-300'}`}>{s[k] || 0}</td>

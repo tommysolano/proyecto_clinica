@@ -52,14 +52,14 @@ async function seed() {
 
 const req = (clinicId, user, role, extra = {}) => ({ clinicId: String(clinicId), user, role, query: {}, ...extra });
 
-test('la agenda es la de la empresa ACTIVA, también para el CRM; el CRM actúa en todas', async () => {
+test('los reportes son de la empresa ACTIVA para todos; el CRM ve la agenda y actúa en todas', async () => {
   const { a1, a2, b1, admin, asesor } = await seed();
   assert.deepEqual(ids(sucursalesVisibles(req(a1._id, admin, 'admin'))), ids([a1._id, a2._id]));
-  // Dic-2026: call center y marketing LISTAN solo la empresa activa (como el super admin)…
+  // Reportes, ventas y cobros: solo la empresa activa, también para call center y marketing…
   for (const role of ['call_center', 'marketing']) {
     assert.deepEqual(ids(sucursalesVisibles(req(a1._id, asesor, role))), ids([a1._id, a2._id]), `${role}: lista su empresa activa`);
     assert.deepEqual(ids(sucursalesVisibles(req(b1._id, asesor, role))), ids([b1._id]), `${role}: al cambiar de empresa, la otra`);
-    // …pero ACTÚAN en cualquiera: la cita que agendaron desde el chat en otra empresa se sigue abriendo.
+    // …pero su AGENDA y lo que pueden tocar es de todas.
     assert.equal(sucursalesAlcanzables(req(a1._id, asesor, role)), null, `${role}: actúa en todas`);
     assert.equal(alcanzaSucursal(req(a1._id, asesor, role), b1._id), true);
   }
@@ -182,8 +182,8 @@ test('al arrancar: sin empresas se crea la principal y se le asigna todo', async
   assert.equal(r.company, String(principal._id));
 });
 
-test('agenda del call center (dic-2026): lista su empresa activa y abre por id la cita de otra empresa', async () => {
-  const { a1, a2, b1, asesor } = await seed();
+test('agenda del call center (27-12-2026): lista TODAS las empresas, filtra por una y abre por id', async () => {
+  const { shiluv, otra, a1, a2, b1, asesor } = await seed();
   const appointments = require('../controllers/appointmentController');
   const Patient = require('../models/Patient');
   require('../models/Referral'); require('../models/Treatment'); // los popula getAppointment
@@ -193,14 +193,96 @@ test('agenda del call center (dic-2026): lista su empresa activa y abre por id l
   const [, , enNorte] = await Appointment.create([a1, a2, b1].map((clinic) => ({ clinic: clinic._id, patient: patient._id, date: hoy, startTime: '10:00' })));
 
   for (const role of ['call_center', 'marketing']) {
-    const lista = ok(await H.runController(appointments.getAppointments, H.mockReq(String(a1._id), asesor._id, {},
-      { role, query: { clinic: 'all', startDate: dia, endDate: dia } })));
-    const filas = Array.isArray(lista) ? lista : lista.appointments || lista.items || [];
-    assert.deepEqual(ids(filas.map((c) => c.clinic?._id || c.clinic)), ids([a1._id, a2._id]), `${role}: «Todas las sucursales» = las de su empresa`);
+    const sedes = async (clinic, activa = a1) => ids(ok(await H.runController(appointments.getAppointments,
+      H.mockReq(String(activa._id), asesor._id, {}, { role, query: { clinic, startDate: dia, endDate: dia } })))
+      .map((c) => c.clinic._id));
+    assert.deepEqual(await sedes('all'), ids([a1._id, a2._id, b1._id]), `${role}: todas las empresas`);
+    assert.deepEqual(await sedes('all', b1), ids([a1._id, a2._id, b1._id]), `${role}: da igual la del menú`);
+    assert.deepEqual(await sedes(`company:${shiluv._id}`), ids([a1._id, a2._id]), `${role}: solo Shiluv`);
+    assert.deepEqual(await sedes(`company:${otra._id}`), ids([b1._id]), `${role}: solo la otra`);
+    assert.deepEqual(await sedes(String(b1._id)), ids([b1._id]), `${role}: una sucursal de otra empresa`);
+    assert.deepEqual(await sedes('company:nada'), [], `${role}: una empresa que no existe no abre nada`);
+    // El calendario cuenta lo mismo que la lista.
+    const mes = ok(await H.runController(appointments.getCalendarSummary, H.mockReq(String(a1._id), asesor._id, {},
+      { role, query: { clinic: `company:${otra._id}`, startDate: dia, endDate: dia } })));
+    assert.deepEqual(mes.map((d) => [d.total, Object.keys(d.sucursales)]), [[1, [String(b1._id)]]]);
 
     // La cita que agendó desde el chat en la otra empresa se sigue abriendo por su id.
     const una = await H.runController(appointments.getAppointment, H.mockReq(String(a1._id), asesor._id, {},
       { role, params: { id: String(enNorte._id) } }));
     assert.equal(una.statusCode < 400, true, `${role}: abre la cita de otra empresa ${una.statusCode} ${JSON.stringify(una.payload)}`);
   }
+});
+
+const paciente = async (clinic) => (await require('../models/Patient').create({ clinic: clinic._id, firstName: 'ANA', lastName: 'PAZ' }))._id;
+
+test('agenda de administración: sigue siendo la de su empresa, también pidiendo otra', async () => {
+  const { shiluv, otra, a1, a2, b1, admin } = await seed();
+  const appointments = require('../controllers/appointmentController');
+  const patient = await paciente(a1);
+  await Appointment.create([a1, a2, b1].map((c) => ({ clinic: c._id, patient, date: new Date(), startTime: '10:00' })));
+  const sedes = async (clinic) => ids(ok(await H.runController(appointments.getAppointments,
+    H.mockReq(String(a1._id), admin._id, {}, { role: 'admin', query: { clinic } }))).map((c) => c.clinic._id));
+  assert.deepEqual(await sedes('all'), ids([a1._id, a2._id]));
+  assert.deepEqual(await sedes(`company:${shiluv._id}`), ids([a1._id, a2._id]));
+  assert.deepEqual(await sedes(`company:${otra._id}`), []);
+  assert.deepEqual(await sedes(String(b1._id)), ids([a1._id]), 'una sucursal ajena cae a la activa');
+  // Analíticas de marketing: la empresa activa, aunque su agenda sea la de todas.
+  const q = await appointments.buildAgendaQuery(req(a1._id, admin, 'marketing'), { clinic: 'all' });
+  assert.deepEqual(ids(q.clinic.$in), ids([a1._id, a2._id]));
+});
+
+test('citas del chat: las de todas las empresas; administración ve las ajenas sin poder editarlas', async () => {
+  const { a1, b1, admin, asesor } = await seed();
+  const appointments = require('../controllers/appointmentController');
+  const patient = await paciente(a1);
+  const otraPersona = await paciente(a1);
+  const conversation = new ObjectId();
+  await Appointment.create([
+    { clinic: a1._id, patient, date: new Date(), startTime: '10:00' },
+    { clinic: b1._id, patient, date: new Date(), startTime: '11:00' },
+    { clinic: b1._id, patient: otraPersona, conversation, date: new Date(), startTime: '12:00' }, // para otra persona
+    { clinic: b1._id, patient: otraPersona, date: new Date(), startTime: '13:00' }, // de otro: no sale
+  ]);
+  const pedir = async (user, role) => ok(await H.runController(appointments.getAppointments, H.mockReq(String(a1._id), user._id, {},
+    { role, query: { clinic: 'all', patient: String(patient), conversation: String(conversation) } })))
+    .map((c) => [c.startTime, c.clinic.company.name, c.soloLectura]);
+  for (const role of ['call_center', 'marketing']) {
+    assert.deepEqual(await pedir(asesor, role), [['10:00', 'Shiluv', false], ['11:00', 'Otra', false], ['12:00', 'Otra', false]]);
+  }
+  assert.deepEqual(await pedir(admin, 'admin'), [['10:00', 'Shiluv', false], ['11:00', 'Otra', true], ['12:00', 'Otra', true]]);
+  // Fuera de la bandeja no se abre nada: un cajero sigue en su empresa.
+  assert.deepEqual((await pedir(admin, 'cajero')).map((c) => c[0]), ['10:00']);
+});
+
+test('bloqueos, servicios y doctores del filtro: de todas las empresas solo para el CRM', async () => {
+  const { otra, a1, b1, admin, asesor } = await seed();
+  const TimeBlock = require('../models/TimeBlock');
+  const blocks = require('../controllers/timeBlockController');
+  const users = require('../controllers/userController');
+  const appointments = require('../controllers/appointmentController');
+  await TimeBlock.create([a1, b1].map((c) => ({ clinic: c._id, startDate: new Date(), endDate: new Date(), allDay: true })));
+  const llamar = async (fn, user, role, query) => ok(await H.runController(fn, H.mockReq(String(a1._id), user._id, {}, { role, query })));
+  const bloq = async (user, role, clinic) => ids((await llamar(blocks.list, user, role, { clinic })).map((b) => b.clinic._id));
+  assert.deepEqual(await bloq(asesor, 'marketing', 'all'), ids([a1._id, b1._id]));
+  assert.deepEqual(await bloq(asesor, 'marketing', `company:${otra._id}`), ids([b1._id]));
+  assert.deepEqual(await bloq(admin, 'admin', 'all'), ids([a1._id]));
+  assert.deepEqual(await bloq(admin, 'admin', `company:${otra._id}`), []);
+
+  await User.create({ name: 'DocNorte', email: 'dn@t.com', password: 'secreto123', clinics: [{ clinic: b1._id, role: 'doctor' }] });
+  const docs = async (user, role) => (await llamar(users.getDoctors, user, role, { clinic: 'all' })).map((d) => d.name);
+  assert.deepEqual(await docs(asesor, 'call_center'), ['DocNorte', 'Rotativo']);
+
+  // «Consulta» existe en las dos empresas con ids distintos: filtrar por una trae las dos.
+  await Product.collection.insertMany([a1, b1].map((c) => (
+    { clinic: c._id, code: 'S1', name: 'Consulta', category: 'servicio', active: true, unlimited: true })));
+  await sincronizarServiciosInventario({ force: true });
+  const catalogo = await llamar(serviceItems.list, asesor, 'call_center', { clinic: 'all' });
+  assert.equal(catalogo.length, 2);
+  assert.equal((await llamar(serviceItems.list, admin, 'admin', { clinic: 'all' })).length, 1);
+  await Appointment.create(catalogo.map((s, i) => ({ clinic: [a1, b1].find((c) => String(c.company) === String(s.company))._id,
+    patient: new ObjectId(), date: new Date(), startTime: `1${i}:00`, additionalServices: [{ serviceItem: s._id, name: s.name }] })));
+  const citas = (query) => llamar(appointments.getAppointments, asesor, 'call_center', { clinic: 'all', ...query });
+  assert.equal((await citas({ service: String(catalogo[0]._id) })).length, 2);
+  assert.equal((await citas({ excludeService: String(catalogo[0]._id) })).length, 0);
 });

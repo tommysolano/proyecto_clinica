@@ -11,7 +11,7 @@
  * cita de otra sede y la escritura la buscaba solo en la activa. Fuente única.
  */
 const mongoose = require('mongoose');
-const { ensureCompanyCache, companyOfClinicSync, sisterClinicsSync, userCompanyIds } = require('./companies');
+const { ensureCompanyCache, companyOfClinicSync, sisterClinicsSync, clinicsOfCompanySync, userCompanyIds } = require('./companies');
 
 /**
  * ¿VE (Y OPERA) TODA LA ORGANIZACIÓN?
@@ -66,10 +66,9 @@ const veTodasLasEmpresas = (req) => ['call_center', 'marketing'].includes(req.ro
  * `User.getRoleForClinic` y `User.enSucursal`—: cámbialos juntos.
  */
 const sucursalesVisibles = (req) => {
-  // Call center y marketing ya NO ven todas las empresas en los LISTADOS (dic-2026): la
-  // agenda, su resumen y los reportes son de la empresa activa, como para el super
-  // admin. Para mirar otra empresa se cambia en el menú lateral. Lo que sí conservan
-  // es ACTUAR en cualquiera desde el CRM (ver `sucursalesAlcanzables`).
+  // Es la empresa ACTIVA para todos, también para call center y marketing: reportes,
+  // ventas y cobros. Su AGENDA y sus bloqueos no salen de aquí sino de
+  // `sucursalesAlcanzables`, que para ellos son todas las empresas.
   if (veTodaLaOrganizacion(req) || req.user?.worksInAllClinics) {
     // Las agendas son POR EMPRESA (oct-2026): «toda la organización» es toda la
     // empresa de la sucursal activa. Sin mapa de empresas, como antes: todas.
@@ -80,15 +79,31 @@ const sucursalesVisibles = (req) => {
 };
 
 /**
- * LAS SUCURSALES SOBRE LAS QUE PUEDE ACTUAR (dic-2026). `null` = todas.
+ * LAS SUCURSALES CUYA AGENDA VE Y SOBRE LAS QUE PUEDE ACTUAR (dic-2026). `null` = todas.
  *
- * Distinto de `sucursalesVisibles`, que es lo que se LISTA. Call center y marketing
- * agendan desde el chat en cualquier empresa (el CRM es de todas) y luego abren,
- * editan o eliminan esa cita por su id desde el chat: eso tiene que seguir
- * encontrándola aunque su agenda solo liste la empresa activa. Para el resto de
- * roles es lo mismo que `sucursalesVisibles`.
+ * Call center y marketing agendan en cualquier empresa (el CRM es de todas), así que
+ * también LISTAN las citas y los bloqueos de todas: tener que cambiar de empresa en el
+ * menú para mirar cada agenda les hacía perder tiempo (27-12-2026). Para acotar a una
+ * empresa está el filtro (`clinic=company:<id>`, ver `sucursalesDeEmpresaPedida`).
+ * Para el resto de roles es lo mismo que `sucursalesVisibles`.
  */
 const sucursalesAlcanzables = (req) => (veTodasLasEmpresas(req) ? null : sucursalesVisibles(req));
+
+/**
+ * FILTRO POR EMPRESA de la agenda: `clinic=company:<id>`. Devuelve las sucursales de esa
+ * empresa (también las dadas de baja: su historial sigue siendo de ella) recortadas a
+ * `alcance`, o `undefined` si el parámetro no pide una empresa. Una empresa a la que no
+ * se llega da una lista vacía: ninguna cita, nunca las de otra.
+ */
+const sucursalesDeEmpresaPedida = (param, alcance) => {
+  const pedido = String(param || '');
+  if (!pedido.startsWith('company:')) return undefined;
+  const suyas = clinicsOfCompanySync(pedido.slice('company:'.length), { includeInactive: true });
+  const permitidas = alcance === null ? null : new Set(alcance.map(String));
+  return suyas
+    .filter((id) => !permitidas || permitidas.has(id))
+    .map((id) => new mongoose.Types.ObjectId(id));
+};
 
 /** ¿Llega esta persona a esta sucursal concreta? (para actuar; ver `sucursalesAlcanzables`) */
 const alcanzaSucursal = (req, clinicId) => {
@@ -197,6 +212,7 @@ module.exports = {
   veTodasLasEmpresas,
   sucursalesVisibles,
   sucursalesAlcanzables,
+  sucursalesDeEmpresaPedida,
   alcanzaSucursal,
   sucursalPedida,
   validarSucursalDestino,

@@ -83,16 +83,20 @@ export default function CompanyClinicSelect({
 
 /**
  * Opciones de un filtro de sucursal agrupadas por empresa (<optgroup>) cuando hay más
- * de una; con una sola empresa, la lista de siempre.
+ * de una; con una sola empresa, la lista de siempre. `conEmpresas` añade a cada grupo la
+ * opción de la empresa entera, con el valor `company:<id>`.
  */
-export function ClinicOptionsByCompany({ clinics }) {
+export function ClinicOptionsByCompany({ clinics, conEmpresas = false }) {
   const empresas = companiesOf(clinics);
   const opcion = (c) => <option key={c._id} value={c._id}>{c.nombreComercial || c.name}</option>;
   if (empresas.length <= 1) return <>{(empresas[0]?.clinics || []).map(opcion)}</>;
   return (
     <>
       {empresas.map((e) => (
-        <optgroup key={e._id} label={e.name}>{e.clinics.map(opcion)}</optgroup>
+        <optgroup key={e._id} label={e.name}>
+          {conEmpresas && e._id && <option value={`company:${e._id}`}>Todo {e.name}</option>}
+          {e.clinics.map(opcion)}
+        </optgroup>
       ))}
     </>
   );

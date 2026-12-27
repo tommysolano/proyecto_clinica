@@ -2,7 +2,7 @@ const bcrypt = require('bcryptjs');
 const multer = require('multer');
 const User = require('../models/User');
 const { VALID_ROLES, DOCTOR_LIKE_ROLES } = require('../constants/roles');
-const { sucursalPedida } = require('../utils/clinicScope');
+const { sucursalPedida, veTodasLasEmpresas } = require('../utils/clinicScope');
 const { coversClinic, roleForCoveredClinic } = require('../utils/companies');
 const { recommendersForClinic } = require('../services/purchaseRecommenders');
 const { encrypt: encryptSecret } = require('../modules/invoicing/ec/crypto');
@@ -656,6 +656,18 @@ exports.getSchedulers = async (req, res) => {
 
 exports.getDoctors = async (req, res) => {
   try {
+    // El filtro por doctor de la agenda de call center y marketing, que es la de todas
+    // las empresas (dic-2026): los médicos de cualquier sucursal.
+    if (req.query.clinic === 'all' && veTodasLasEmpresas(req)) {
+      const todos = await User.find({ active: true, 'clinics.role': { $in: DOCTOR_LIKE_ROLES } })
+        .select('name specialty clinics')
+        .sort({ name: 1 })
+        .lean();
+      return res.json(todos.map(({ clinics, ...d }) => ({
+        ...d,
+        roleInClinic: clinics.find((c) => DOCTOR_LIKE_ROLES.includes(c.role))?.role || null,
+      })));
+    }
     // Ver `getNurses`: `?clinic=<id>` para el personal de otra sucursal.
     const clinicId = sucursalPedida(req);
     const doctors = await User.find({

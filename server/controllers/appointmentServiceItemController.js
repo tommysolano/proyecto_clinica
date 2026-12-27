@@ -3,6 +3,7 @@ const { emitToClinic } = require('../realtime');
 const { saneaSueroPlano } = require('../utils/suero');
 const { sincronizarServiciosInventario } = require('../utils/serviciosInventario');
 const { companyOfClinic } = require('../utils/companies');
+const { veTodasLasEmpresas } = require('../utils/clinicScope');
 
 /**
  * Catálogo de servicios de agenda: uno por EMPRESA (oct-2026), compartido por
@@ -35,7 +36,11 @@ exports.list = async (req, res) => {
     // Cada empresa ofrece SU catálogo: el de la sucursal donde se agenda (`?clinic=`,
     // el call center agenda en otra empresa) o el de la activa. Con `all` se leen
     // citas ya agendadas, que pueden ser de cualquier empresa: van todos.
-    const company = await companyOfClinic(req.query.clinic || req.clinicId);
+    // `clinic=all`: los de todas las empresas, para el filtro de la agenda de call
+    // center y marketing (dic-2026).
+    const deTodas = req.query.clinic === 'all' && veTodasLasEmpresas(req);
+    const pedida = req.query.clinic === 'all' ? null : req.query.clinic;
+    const company = deTodas ? null : await companyOfClinic(pedida || req.clinicId);
     const filtro = req.query.all ? {} : { active: true, product: { $ne: null }, ...(company ? { company } : {}) };
     const items = await AppointmentServiceItem.find(filtro)
       // Solo lo que se usa en pantalla: son cerca de mil y el servidor no

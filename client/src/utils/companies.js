@@ -14,6 +14,24 @@ export function sameCompany(clinics, a, b) {
   return companyKey(find(a)) === companyKey(find(b));
 }
 
+/**
+ * «SHILUV CIA. LTDA. · Central»: la sucursal con su empresa, para las pantallas que
+ * mezclan varias. Si se llaman igual (Dermazen · Dermazen) va una sola vez.
+ */
+export function clinicWithCompany(clinic) {
+  const sede = clinic?.nombreComercial || clinic?.name || '';
+  const empresa = clinic?.company?.name || '';
+  return !empresa || empresa === sede ? sede : `${empresa} · ${sede}`;
+}
+
+/** ¿La sucursal cumple el filtro? `filtro` = '' (todas), id de sucursal o `company:<id>`. */
+export function matchesClinicFilter(clinic, filtro) {
+  if (!filtro) return true;
+  const pedido = String(filtro);
+  if (pedido.startsWith('company:')) return companyKey(clinic) === pedido.slice('company:'.length);
+  return String(clinic?._id || clinic || '') === pedido;
+}
+
 /** Las sucursales activas agrupadas por empresa: [{ _id, name, clinics }]. */
 export function companiesOf(clinics) {
   const map = new Map();
