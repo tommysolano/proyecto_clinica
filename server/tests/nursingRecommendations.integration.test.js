@@ -28,24 +28,24 @@ async function seed() {
   const sale = (overrides = {}) => Sale.create({ clinic: clinicId, saleNumber: `V-${oid()}`, clientName: 'Cliente', recommendedBy: nurse._id,
     createdBy: doctor._id, status: 'completada', paid: true, createdAt: new Date('2026-01-15T17:00:00Z'),
     items: [item], subtotal: 60, taxAmount: 0, total: 60, ...overrides });
-  const req = (query = {}) => H.mockReq(clinicId, userId, {}, { query: { start: '2026-01-01', end: '2026-01-31', clinic: 'all', ...query }, user: { _id: userId, isSuperAdmin: true } });
+  const req = (query = {}) => Object.assign(H.mockReq(clinicId, userId, {}, { query: { start: '2026-01-01', end: '2026-01-31', clinic: 'all', ...query } }),
+    { user: { _id: userId, isSuperAdmin: true } });
   return { clinicId, userId, branch, nurse, other, doctor, product, item, sale, req };
 }
 
-test('atribuye bio scaner a Recomendado por sin citas; suma solo ese servicio y excluye anulaciones, programas y otros roles', async () => {
+test('atribuye el servicio a Recomendado por sin citas; excluye productos, anulaciones y otros roles', async () => {
   const s = await seed();
   await s.sale({ items: [s.item, { ...s.item, product: oid(), productName: 'Medicina', quantity: 1, subtotal: 100, lineTotal: 100 }], total: 160 });
   await s.sale({ recommendedBy: s.other._id, items: [{ ...s.item, quantity: 1, lineTotal: 30, subtotal: 30 }], total: 30, paid: false, balance: 30 });
   await s.sale({ status: 'anulada' });
   await s.sale({ recommendedBy: s.doctor._id });
   await s.sale({ recommendedBy: null });
-  await s.sale({ items: [{ ...s.item, product: oid(), productName: 'PLAN VITAL (BIORESONANCIA)' }] });
   const r = await H.runController(ctrl.nursingRecommendations, s.req());
   assert.equal(r.statusCode, 200, JSON.stringify(r.payload));
   assert.deepEqual(r.payload.summary, { nurses: 2, sales: 2, quantity: 3, total: 90 });
   assert.equal(r.payload.nurses[0].name, s.nurse.name, 'se conserva el personal inactivo con ventas históricas');
-  assert.equal(r.payload.nurses[0].sales[0].total, 60, 'no cuenta toda la factura');
-  assert.equal(r.payload.nurses[1].sales[0].payment, 'Saldo pendiente');
+  assert.equal(r.payload.nurses[0].lines[0].total, 60, 'no cuenta toda la factura');
+  assert.equal(r.payload.nurses[1].lines[0].payment, 'Saldo pendiente');
 });
 
 test('filtros de fecha Ecuador, sucursal, varios enfermeros y servicio; reconoce nombres históricos sin producto', async () => {
@@ -72,4 +72,65 @@ test('valida filtros y alcance de sucursal', async () => {
   inaccessible.user = { _id: s.userId, clinics: [{ clinic: s.clinicId, role: 'doctor' }] };
   inaccessible.role = 'doctor';
   assert.equal((await H.runController(ctrl.nursingRecommendations, inaccessible)).statusCode, 403);
+});
+
+test('salen todos los servicios y programas recomendados, no solo el bio scaner, y el filtro separa cada uno', async () => {
+  const s = await seed();
+  const detox = await H.makeProduct(s.clinicId, { name: 'DETOX PLUS', category: 'servicio', unlimited: true });
+  const linea = (extra) => ({ ...s.item, quantity: 1, subtotal: 40, lineTotal: 40, ...extra });
+  await s.sale({ items: [s.item, linea({ product: detox._id, productName: 'DETOX PLUS' }),
+    linea({ product: oid(), productName: 'PLAN VITAL (BIORESONANCIA)', category: 'programa' }),
+    linea({ product: oid(), productName: 'HEPHOR DETOX', category: 'insumo' }),
+    linea({ product: detox._id, productName: 'DETOX PLUS', recommendedBy: s.doctor._id })] });
+  const r = await H.runController(ctrl.nursingRecommendations, s.req());
+  assert.deepEqual(r.payload.summary, { nurses: 1, sales: 1, quantity: 4, total: 140 });
+  assert.deepEqual(r.payload.nurses[0].services.map((x) => [x.name, x.quantity, x.total]),
+    [['BIO SCANER COMPUTARIZADO', 2, 60], ['DETOX PLUS', 1, 40], ['PLAN VITAL (BIORESONANCIA)', 1, 40]]);
+  const servicio = await Service.create({ name: 'Detox Plus', slug: 'detox', clinic: s.clinicId, product: detox._id });
+  const solo = await H.runController(ctrl.nursingRecommendations, s.req({ service: String(servicio._id) }));
+  assert.deepEqual(solo.payload.summary, { nurses: 1, sales: 1, quantity: 1, total: 40 });
+});
+
+test('«Todas las sucursales» trae las de todas las empresas, como el resto de Comisiones', async () => {
+  const s = await seed();
+  const ajena = oid();
+  await Clinic.create({ _id: ajena, name: 'Dermazen', company: oid() });
+  invalidateCompanyCache();
+  await User.updateOne({ _id: s.nurse._id }, { $push: { clinics: { clinic: ajena, role: 'enfermero' } } });
+  await s.sale();
+  await s.sale({ clinic: ajena });
+  const cuenta = async (query) => (await H.runController(ctrl.nursingRecommendations, s.req(query))).payload.summary.sales;
+  assert.equal(await cuenta(), 2);
+  assert.equal(await cuenta({ clinic: String(ajena) }), 1);
+});
+
+test('los dos PDF llevan los servicios recomendados; el de comisiones, solo los de ese enfermero', async () => {
+  const s = await seed();
+  await s.sale({ saleNumber: 'V-ANA' });
+  await s.sale({ saleNumber: 'V-OTRO', recommendedBy: s.other._id });
+  const puppeteer = require('puppeteer');
+  const original = puppeteer.launch;
+  let html = '';
+  puppeteer.launch = async () => ({
+    newPage: async () => ({ setContent: async (v) => { html = v; }, pdf: async () => Buffer.from('pdf') }),
+    close: async () => {},
+  });
+  const res = { setHeader() {}, end() {}, status: (n) => ({ json: (b) => { throw new Error(`${n}: ${b.message} ${b.error || ''}`); } }) };
+  try {
+    await ctrl.nursingRecommendationsPdf(s.req(), res);
+    assert.match(html, /V-ANA/);
+    assert.match(html, /V-OTRO/);
+    html = '';
+    await ctrl.doctorReportPdf(s.req({ area: 'enfermeria', doctor: String(s.nurse._id) }), res);
+    assert.match(html, /Servicios recomendados/);
+    assert.match(html, /01\/01\/2026 — 31\/01\/2026/, 'el período no se corre un día');
+    assert.match(html, /V-ANA/);
+    assert.doesNotMatch(html, /V-OTRO/);
+    assert.match(html, /Total ganado:<\/td><td class="val">\$0\.00/, 'recomendar no suma comisión por sí solo');
+    // Más de un año: el PDF de comisiones no tenía tope y no lo gana.
+    await ctrl.doctorReportPdf(s.req({ area: 'enfermeria', doctor: String(s.nurse._id), start: '2025-01-01', end: '2026-12-31' }), res);
+    assert.match(html, /V-ANA/);
+    await ctrl.doctorReportPdf(s.req({ doctor: String(s.doctor._id) }), res);
+    assert.doesNotMatch(html, /Servicios recomendados/);
+  } finally { puppeteer.launch = original; }
 });

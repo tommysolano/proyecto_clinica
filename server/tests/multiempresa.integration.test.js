@@ -286,3 +286,45 @@ test('bloqueos, servicios y doctores del filtro: de todas las empresas solo para
   assert.equal((await citas({ service: String(catalogo[0]._id) })).length, 2);
   assert.equal((await citas({ excludeService: String(catalogo[0]._id) })).length, 0);
 });
+
+test('agenda del super admin (28-12-2026): como la de call center, sea cual sea su rol en la sede; los reportes no', async () => {
+  const { otra, a1, a2, b1, admin } = await seed();
+  const TimeBlock = require('../models/TimeBlock');
+  const appointments = require('../controllers/appointmentController');
+  const users = require('../controllers/userController');
+  const blocks = require('../controllers/timeBlockController');
+  const patient = await paciente(a1);
+  const citas = await Appointment.create([a1, a2, b1].map((c) => ({ clinic: c._id, patient, date: new Date(), startTime: '10:00' })));
+  await TimeBlock.create([a1, b1].map((c) => ({ clinic: c._id, startDate: new Date(), endDate: new Date(), allDay: true })));
+  await User.create({ name: 'DocNorte', email: 'dn2@t.com', password: 'secreto123', clinics: [{ clinic: b1._id, role: 'doctor' }] });
+
+  for (const role of ['admin', 'administrador']) {
+    const pet = (query) => Object.assign(H.mockReq(String(a1._id), admin._id, {}, { role, query }),
+      { user: { _id: admin._id, isSuperAdmin: true, clinics: [{ clinic: a1._id, role }] } });
+    const sedes = async (clinic) => ids(ok(await H.runController(appointments.getAppointments, pet({ clinic }))).map((c) => c.clinic._id));
+    assert.deepEqual(await sedes('all'), ids([a1._id, a2._id, b1._id]));
+    assert.deepEqual(await sedes(`company:${otra._id}`), ids([b1._id]));
+    assert.deepEqual(await sedes(String(b1._id)), ids([b1._id]));
+    assert.deepEqual(ids(ok(await H.runController(blocks.list, pet({ clinic: 'all' }))).map((b) => b.clinic._id)), ids([a1._id, b1._id]));
+    assert.deepEqual(ok(await H.runController(users.getDoctors, pet({ clinic: 'all' }))).map((d) => d.name), ['DocNorte', 'Rotativo']);
+    // Reportes y analíticas: la empresa activa, como siempre.
+    assert.deepEqual(ids(sucursalesVisibles(pet({}))), ids([a1._id, a2._id]));
+    const q = await appointments.buildAgendaQuery(pet({}), { clinic: 'all' });
+    assert.deepEqual(ids(q.clinic.$in), ids([a1._id, a2._id]));
+  }
+
+  // El Excel (solo super admin) no puede perder las citas de la otra empresa que sí se listan.
+  const ExcelJS = require('exceljs');
+  const partes = [];
+  const salida = new (require('node:stream').Writable)({ write(chunk, _e, cb) { partes.push(chunk); cb(); } });
+  Object.assign(salida, { setHeader() {}, status: (n) => ({ json: (b) => { throw new Error(`${n}: ${b.message} ${b.error || ''}`); } }), send: (b) => salida.end(b) });
+  const fin = new Promise((r) => { salida.on('finish', r); });
+  await appointments.exportAppointments(Object.assign(H.mockReq(String(a1._id), admin._id, { ids: citas.map((c) => String(c._id)) }),
+    { user: { _id: admin._id, isSuperAdmin: true } }), salida);
+  await fin;
+  const libro = new ExcelJS.Workbook();
+  await libro.xlsx.load(Buffer.concat(partes));
+  const texto = JSON.stringify(libro.worksheets.map((w) => w.getSheetValues()));
+  assert.match(texto, /Norte/);
+  assert.match(texto, /Central/);
+});

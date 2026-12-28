@@ -39,7 +39,7 @@ const ExcelJS = require('exceljs');
 
 exports.nursingRecommendations = async (req, res) => {
   try { res.json(await require('../services/nursingRecommendations')(req)); }
-  catch (e) { res.status(e.status || 500).json({ message: e.status ? e.message : 'Error al cargar las bioresonancias recomendadas' }); }
+  catch (e) { res.status(e.status || 500).json({ message: e.status ? e.message : 'Error al cargar los servicios recomendados' }); }
 };
 
 const ROLE_LABELS = { admin: 'Director general', administrador: 'Administrador', doctor: 'Médico', optica: 'Óptica', ginecologia: 'Ginecología', podologia: 'Podología', odontologia: 'Odontología', odontologia_neurofocal: 'Odontología Neurofocal', cosmetologia: 'Cosmetología', cardiologia: 'Cardiología', terapeuta: 'Terapeuta', nurse: 'Enfermero/a', enfermero: 'Enfermero/a', call_center: 'Call center', marketing: 'Marketing', contabilidad: 'Contabilidad', asistente_contable: 'Asistente contable' };
@@ -3783,6 +3783,70 @@ const escapeHtml = (v) => String(v ?? '')
   .replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;');
 
+/** Los servicios que recomendó un enfermero, en una tabla de sus PDF (ver nursingRecommendations). */
+const tablaRecomendados = (nurse) => `
+  <table>
+    <thead>
+      <tr><th>Fecha</th><th>Factura</th><th>Paciente</th><th>Sucursal</th><th>Servicio</th><th class="num">Cantidad</th><th class="num">Valor facturado</th></tr>
+    </thead>
+    <tbody>
+      ${[...nurse.lines].sort((a, b) => new Date(a.date) - new Date(b.date)).map((l) => `<tr>
+        <td>${new Date(l.date).toLocaleDateString('es-EC', { timeZone: 'America/Guayaquil', day: '2-digit', month: '2-digit', year: 'numeric' })}</td>
+        <td>${escapeHtml(l.number || '—')}</td>
+        <td>${escapeHtml(l.patient)}</td>
+        <td>${escapeHtml(l.clinic)}</td>
+        <td>${escapeHtml(l.service)}${l.payment === 'Pagada' ? '' : ` — ${escapeHtml(l.payment)}`}</td>
+        <td class="num">${l.quantity}</td>
+        <td class="num">$${l.total.toFixed(2)}</td>
+      </tr>`).join('')}
+      <tr><td colspan="5"><b>Total</b></td><td class="num"><b>${nurse.quantity}</b></td><td class="num"><b>$${nurse.total.toFixed(2)}</b></td></tr>
+    </tbody>
+  </table>`;
+
+/** PDF de los servicios recomendados por enfermería, con los filtros de la pantalla. */
+exports.nursingRecommendationsPdf = async (req, res) => {
+  try {
+    const { nurses, summary } = await require('../services/nursingRecommendations')(req);
+    const dia = (ymd) => String(ymd).split('-').reverse().join('/');
+    const html = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"/><title>Servicios recomendados por enfermería</title>
+<style>
+  body { font-family: Arial, sans-serif; color: #1e293b; padding: 26px; font-size: 11px; }
+  h1 { color: #047857; margin: 0 0 4px 0; font-size: 20px; }
+  .header { border-bottom: 2px solid #10b981; padding-bottom: 10px; margin-bottom: 14px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 6px; }
+  tr { page-break-inside: avoid; }
+  th { background: #ecfdf5; text-align: left; padding: 6px 8px; border: 1px solid #e2e8f0; }
+  td { padding: 5px 8px; border: 1px solid #e2e8f0; }
+  .num { text-align: right; white-space: nowrap; }
+  .subtitulo { font-size: 13px; font-weight: bold; color: #047857; margin-top: 18px; page-break-after: avoid; }
+  .footer { margin-top: 26px; font-size: 10px; color: #64748b; border-top: 1px dashed #cbd5e1; padding-top: 8px; }
+</style></head><body>
+  <div class="header">
+    <h1>Servicios recomendados por enfermería</h1>
+    <div>Período: <b>${escapeHtml(dia(req.query.start))} — ${escapeHtml(dia(req.query.end || req.query.start))}</b> &nbsp;·&nbsp; ${summary.quantity} servicios en ${summary.sales} ventas &nbsp;·&nbsp; $${summary.total.toFixed(2)} facturado</div>
+  </div>
+  ${nurses.length ? nurses.map((n) => `<div class="subtitulo">${escapeHtml(n.name)}</div>${tablaRecomendados(n)}`).join('') : '<p>Sin servicios recomendados en el período.</p>'}
+  <div class="footer">Generado el ${new Date().toLocaleString('es-EC', { timeZone: 'America/Guayaquil' })} · Sistema de gestión clínica</div>
+</body></html>`;
+    const browser = await require('puppeteer').launch({ headless: 'new', args: ['--no-sandbox', '--disable-setuid-sandbox'] });
+    let pdfBuffer;
+    try {
+      const page = await browser.newPage();
+      await page.setContent(html, { waitUntil: 'networkidle0' });
+      pdfBuffer = await page.pdf({ format: 'A4', margin: { top: '15mm', bottom: '15mm', left: '12mm', right: '12mm' } });
+    } finally {
+      await browser.close();
+    }
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'attachment; filename="servicios_recomendados_enfermeria.pdf"');
+    res.end(pdfBuffer);
+  } catch (e) {
+    if (!e.status) console.error('Error generando PDF de servicios recomendados:', e);
+    res.status(e.status || 500).json({ message: e.status ? e.message : 'Error al generar el PDF de servicios recomendados' });
+  }
+};
+
 const CONCEPTO_LINEA = { servicio: 'Servicio', paciente: 'Paciente atendido', derivacion: 'Derivación' };
 
 /**
@@ -3816,6 +3880,15 @@ exports.doctorReportPdf = async (req, res) => {
     const totalPendiente = +(totalGanado - totalPagado).toFixed(2);
     const citasDoctor = appts.filter((a) => !doctorId || doctoresQueCuentan(a, [doctorId], area).length).length;
 
+    // Lo que recomendó al facturar («Recomendado por»), con el mismo período y filtros.
+    const ymdLocal = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const recomendados = esEnfermeria(area) && doctorId
+      ? (await require('../services/nursingRecommendations')(
+        { ...req, query: { ...req.query, doctor: doctorId } },
+        { start: ymdLocal(startDate), end: ymdLocal(endDate) },
+      )).nurses[0]
+      : null;
+
     const fmtMoney = (v) => `$${Number(v || 0).toFixed(2)}`;
     const fechaCorta = (d) => new Date(d).toISOString().slice(0, 10).split('-').reverse().join('/');
     const filasDetalle = lineas.length
@@ -3845,7 +3918,8 @@ exports.doctorReportPdf = async (req, res) => {
               <td class="num">${fmtMoney(a.amount)}</td>
             </tr>`).join('');
 
-    const rango = `${fechaCorta(startDate)} — ${fechaCorta(endDate)}`;
+    // En hora local: las 23:59 de Ecuador ya son el día siguiente en UTC.
+    const rango = [startDate, endDate].map((d) => ymdLocal(d).split('-').reverse().join('/')).join(' — ');
     const estadosLabel = (estados.length ? estados : ESTADOS_ATENDIDA).join(', ');
 
     const html = `
@@ -3910,6 +3984,8 @@ exports.doctorReportPdf = async (req, res) => {
     </thead>
     <tbody>${filasAjustes}</tbody>
   </table>` : ''}
+
+  ${recomendados ? `<div class="subtitulo">Servicios recomendados</div>${tablaRecomendados(recomendados)}` : ''}
 
   <table class="totales">
     <tr><td class="lbl">Comisiones del período:</td><td class="val">${fmtMoney(totalComisiones)}</td></tr>

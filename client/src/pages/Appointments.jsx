@@ -69,7 +69,7 @@ import SearchableSelect from '../components/SearchableSelect';
 // «Quién atiende» + enfermería + el suero, en un solo bloque compartido con el
 // alta de paciente (Pacientes → «Agendar cita para este paciente»).
 import { CAMPOS_QUIEN_ATIENDE, pasosDeAtencion } from '../components/QuienAtiende';
-import { doctorOptionLabel, roleSatisfies, ROLE_LABELS, ROLES_TODA_LA_ORG, ROLES_TODAS_LAS_EMPRESAS, ROLES_VEN_CORREO } from '../utils/roles';
+import { doctorOptionLabel, roleSatisfies, ROLE_LABELS, ROLES_TODA_LA_ORG, ROLES_VEN_CORREO, veTodasLasEmpresas as alcanzaTodasLasEmpresas } from '../utils/roles';
 import CompanyClinicSelect, { ClinicOptionsByCompany } from '../components/CompanyClinicSelect';
 import ResumenEstadosAgenda from '../components/ResumenEstadosAgenda';
 import SesionesPrepagadasBadge from '../components/SesionesPrepagadasBadge';
@@ -719,7 +719,7 @@ export default function Appointments() {
   // vea de un vistazo dónde NO se puede citar (y por qué).
   const [bloquesDia, setBloquesDia] = useState([]);
   const [doctors, setDoctors] = useState([]);
-  // Los del FILTRO de call center y marketing: de todas las empresas. Aparte de
+  // Los del FILTRO de call center, marketing y super admin: de todas las empresas. Aparte de
   // `doctors`, que es el personal que se puede asignar a una cita.
   const [doctoresDeTodas, setDoctoresDeTodas] = useState([]);
   // Enfermeros de la sucursal, para poder nombrar un turno de enfermería en vez
@@ -740,10 +740,10 @@ export default function Appointments() {
   /**
    * El FILTRO de la agenda: las agendas son por empresa (oct-2026), así que solo se
    * ofrecen las sucursales de la empresa activa; para mirar otra se cambia en el menú.
-   * CALL CENTER Y MARKETING NO (27-12-2026): atienden a todas las empresas a la vez, ven
+   * CALL CENTER, MARKETING (27-12-2026) Y EL SUPER ADMIN (28-12-2026) NO: ven
    * todas las citas sin depender del menú y acotan aquí por empresa o por sucursal.
    */
-  const veTodasLasEmpresas = ROLES_TODAS_LAS_EMPRESAS.includes(role);
+  const veTodasLasEmpresas = alcanzaTodasLasEmpresas(user, role);
   const empresaActiva = String(activeClinic?.company?._id || activeClinic?.company || '');
   const sucursalesDelFiltro = veTodasLasEmpresas || !empresaActiva
     ? clinicasFiltro
@@ -1129,7 +1129,7 @@ export default function Appointments() {
   const fetchClinicasFiltro = async () => {
     // Marketing también (dic-2026): su agenda, como la del call center, es la de todas las
     // empresas, así que el filtro ofrece todas las sucursales y no solo las asignadas.
-    if (!veTodaLaOrg && !isMarketing) { setClinicasFiltro(clinics || []); return; }
+    if (!veTodaLaOrg && !veTodasLasEmpresas) { setClinicasFiltro(clinics || []); return; }
     try {
       const res = await api.get('/clinics', { params: { scope: 'names' } });
       setClinicasFiltro(res.data || []);
@@ -1155,7 +1155,8 @@ export default function Appointments() {
     // preseleccionado dejaría fuera las de las demás.
     if (esOdontologia) return;
     /**
-     * CALL CENTER Y MARKETING ARRANCAN SIN FILTRO DE SUCURSAL (sep-2026).
+     * CALL CENTER Y MARKETING ARRANCAN SIN FILTRO DE SUCURSAL (sep-2026), y el super
+     * admin también (28-12-2026).
      *
      * El sistema les ponía la sucursal activa en el filtro al entrar, y para
      * ellos era una molestia más que una ayuda: agendan y consultan para TODAS
@@ -1163,7 +1164,7 @@ export default function Appointments() {
      * citas de las demás sin que nadie lo pidiera. El resto de roles conserva
      * el comportamiento: quien trabaja en una sede entra mirando su sede.
      */
-    if (isCallCenter || isMarketing) return;
+    if (veTodasLasEmpresas) return;
     /**
      * LOS DOCTORES TAMPOCO (sep-2026, reporte real): a las doctoras de
      * cosmetología —que atienden en varias sedes— el sistema les ponía la
@@ -1193,7 +1194,7 @@ export default function Appointments() {
 
   /**
    * UNA SUCURSAL DE OTRA EMPRESA NO SE QUEDA EN EL FILTRO (dic-2026) al cambiar de empresa
-   * en el menú. A call center y marketing no les aplica: su filtro es de todas.
+   * en el menú. A call center, marketing y super admin no les aplica: su filtro es de todas.
    */
   useEffect(() => {
     if (veTodasLasEmpresas) return;
@@ -1232,7 +1233,7 @@ export default function Appointments() {
   };
 
   /**
-   * Lo que ofrece el filtro de servicio. A call center y marketing, SIEMPRE los servicios de
+   * Lo que ofrece el filtro de servicio. A call center, marketing y super admin, SIEMPRE los servicios de
    * todas las empresas (27-12-2026, a petición suya), sin depender de la empresa del menú ni
    * de la del filtro. El mismo nombre sale una sola vez y filtra las citas de todas.
    */
@@ -2037,6 +2038,7 @@ export default function Appointments() {
         ? `Mes de ${calMonth.toLocaleDateString('es-EC', { month: 'long', year: 'numeric' })}`
         : `Día ${dia(listDay)}`;
     const sede = clinicasFiltro.find((c) => String(c._id) === String(filter.clinic));
+    const empresaDelFiltro = companiesOf(clinicasFiltro).find((e) => `company:${e._id}` === filter.clinic);
     // VARIOS servicios y el doctor: la cabecera dice los nombres, no los ids.
     const serviciosElegidos = (filter.services || [])
       .map((sid) => services.find((p) => String(p._id) === String(sid))?.name)
@@ -2048,6 +2050,7 @@ export default function Appointments() {
     const filtros = [
       estadoDelFiltro && `Estado: ${statusLabels[estadoDelFiltro] || estadoDelFiltro}`,
       filter.isFirstVisit && (filter.isFirstVisit === 'true' ? 'Solo pacientes nuevos' : 'Solo recurrentes'),
+      empresaDelFiltro && `Empresa: ${empresaDelFiltro.name}`,
       sede && `Sucursal: ${sede.nombreComercial || sede.name}`,
       serviciosElegidos.length > 0 && `Servicios: ${serviciosElegidos.join(', ')}`,
       doctorElegido && `Doctor: ${doctorElegido.name}`,
@@ -2064,7 +2067,7 @@ export default function Appointments() {
         method: 'post',
         data: {
           ids: citas.map((a) => a._id),
-          subtitulo: activeClinic?.nombreComercial || activeClinic?.name || 'Vikingo',
+          subtitulo: empresaDelFiltro?.name || (sede && clinicWithCompany(sede)) || 'Todas las empresas',
           periodo,
           filtros,
           // Cómo se rotula «Quién atiende»; el servidor lo deja escrito en la

@@ -4986,7 +4986,7 @@ exports.nurseComplete = async (req, res) => {
  * VA POR POST porque un mes de agenda son cientos de ids y no caben en una URL.
  *
  * Y NO SE FÍA DE LA LISTA: los ids llegan del cliente, así que se filtran por el
- * alcance real de quien pide (`sucursalesVisibles`). Pedir el id de una cita de
+ * alcance real de quien pide (`sucursalesAlcanzables`). Pedir el id de una cita de
  * una sede a la que no llegas no la trae.
  */
 exports.exportAppointments = async (req, res) => {
@@ -5013,7 +5013,8 @@ exports.exportAppointments = async (req, res) => {
     }
 
     const filtro = { _id: { $in: validos } };
-    const visibles = sucursalesVisibles(req);
+    // El mismo alcance que la lista: el super admin exporta citas de todas las empresas.
+    const visibles = sucursalesAlcanzables(req);
     if (visibles !== null) filtro.clinic = { $in: visibles };
 
     const citas = await Appointment.find(filtro)

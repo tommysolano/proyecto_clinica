@@ -86,10 +86,10 @@ function init(httpServer) {
      * demás solo le trae eventos —y avisos de campana— de citas que no verá.
      * Cambia de sede en el header, el socket se reconecta y salta de sala.
      */
-    // Call center y marketing miran la agenda de TODAS las empresas (dic-2026): sin las
+    // Call center, marketing y super admin miran la agenda de TODAS las empresas (dic-2026): sin las
     // salas de las demás, la cita nueva de otra empresa no aparecía hasta recargar. Solo
     // la sala de la sucursal; la de rol lleva avisos dirigidos al personal de esa sede.
-    const agendaDeTodas = require('./utils/clinicScope').veTodasLasEmpresas({ role });
+    const agendaDeTodas = require('./utils/clinicScope').veTodasLasEmpresas({ role, user });
     if ((user.worksInAllClinics || agendaDeTodas) && role !== 'enfermero') {
       require('./models/Clinic')
         .find({ active: { $ne: false } })

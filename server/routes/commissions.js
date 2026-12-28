@@ -9,6 +9,7 @@ router.get('/doctor-excluded-services', requireSuperAdmin, ctrl.listDoctorExclud
 router.put('/doctor-excluded-services/:id', requireSuperAdmin, ctrl.setDoctorExcludedService);
 router.get('/doctor-summary', requireSuperAdmin, ctrl.doctorSummary);
 router.get('/nursing-recommendations', requireSuperAdmin, ctrl.nursingRecommendations);
+router.get('/nursing-recommendations.pdf', requireSuperAdmin, ctrl.nursingRecommendationsPdf);
 router.get('/doctor-appointments', requireSuperAdmin, ctrl.doctorAppointments);
 router.put('/doctor-service-rule', requireSuperAdmin, ctrl.saveDoctorServiceRule);
 router.put('/doctor-patient-rule', requireSuperAdmin, ctrl.saveDoctorPatientRule);

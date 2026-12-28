@@ -42,10 +42,12 @@ const veTodaLaOrganizacion = (req) =>
 
 /**
  * ¿TRABAJA PARA TODAS LAS EMPRESAS? (oct-2026) El CRM es uno para todas: call center
- * y marketing ven y agendan en la agenda de cualquier empresa. Los demás, en la de la
- * empresa de su sucursal activa (ver sucursalesVisibles).
+ * y marketing ven y agendan en la agenda de cualquier empresa. El SUPER ADMIN también
+ * (28-12-2026), sea cual sea su rol en la sucursal activa. Los demás —administración
+ * incluida—, en la de la empresa de su sucursal activa (ver sucursalesVisibles).
  */
-const veTodasLasEmpresas = (req) => ['call_center', 'marketing'].includes(req.role);
+const veTodasLasEmpresas = (req) =>
+  !!req.user?.isSuperAdmin || ['call_center', 'marketing'].includes(req.role);
 
 /**
  * LAS SUCURSALES CUYOS DATOS ALCANZA ESTA PERSONA. `null` = TODAS (sin filtro).
@@ -66,7 +68,7 @@ const veTodasLasEmpresas = (req) => ['call_center', 'marketing'].includes(req.ro
  * `User.getRoleForClinic` y `User.enSucursal`—: cámbialos juntos.
  */
 const sucursalesVisibles = (req) => {
-  // Es la empresa ACTIVA para todos, también para call center y marketing: reportes,
+  // Es la empresa ACTIVA para todos, también para call center, marketing y super admin: reportes,
   // ventas y cobros. Su AGENDA y sus bloqueos no salen de aquí sino de
   // `sucursalesAlcanzables`, que para ellos son todas las empresas.
   if (veTodaLaOrganizacion(req) || req.user?.worksInAllClinics) {
@@ -81,7 +83,7 @@ const sucursalesVisibles = (req) => {
 /**
  * LAS SUCURSALES CUYA AGENDA VE Y SOBRE LAS QUE PUEDE ACTUAR (dic-2026). `null` = todas.
  *
- * Call center y marketing agendan en cualquier empresa (el CRM es de todas), así que
+ * Call center, marketing y super admin agendan en cualquier empresa, así que
  * también LISTAN las citas y los bloqueos de todas: tener que cambiar de empresa en el
  * menú para mirar cada agenda les hacía perder tiempo (27-12-2026). Para acotar a una
  * empresa está el filtro (`clinic=company:<id>`, ver `sucursalesDeEmpresaPedida`).

@@ -143,11 +143,12 @@ export const ROLES_TODA_LA_ORG = ['admin', 'administrador', 'cajero', 'call_cent
 
 /**
  * Quién trabaja para TODAS LAS EMPRESAS (oct-2026): el CRM es uno solo, así que el
- * call center y marketing ven y agendan en la agenda de cualquier empresa. Los demás
- * ven la de la empresa de su sucursal activa. Espejo de `veTodasLasEmpresas` en
- * server/utils/clinicScope.js.
+ * call center y marketing ven y agendan en la agenda de cualquier empresa, y el super
+ * admin también (28-12-2026). Los demás ven la de la empresa de su sucursal activa.
+ * Espejo de `veTodasLasEmpresas` en server/utils/clinicScope.js.
  */
-export const ROLES_TODAS_LAS_EMPRESAS = ['call_center', 'marketing'];
+export const veTodasLasEmpresas = (user, role) =>
+  !!user?.isSuperAdmin || ['call_center', 'marketing'].includes(role);
 
 /**
  * Quién LEE la historia clínica sin poder escribir nada: el call center y
