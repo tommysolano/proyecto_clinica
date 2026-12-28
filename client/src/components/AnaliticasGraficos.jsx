@@ -149,7 +149,7 @@ function TooltipInversion({ active, payload }) {
  */
 export function GraficoInversion({ programas }) {
   const datos = (programas || [])
-    .map((p) => ({ name: p.name, inversion: p.gasto || 0, ingresos: p.ingresos || 0 }))
+    .map((p) => ({ name: p.name, inversion: p.gastoTotal || 0, ingresos: p.ingresos || 0 }))
     .sort((a, b) => b.ingresos - a.ingresos || b.inversion - a.inversion);
   const alto = Math.max(200, datos.length * 46 + 70);
   const largoNombre = Math.max(...datos.map((d) => String(d.name).length), 8);
@@ -157,7 +157,7 @@ export function GraficoInversion({ programas }) {
   return (
     <Tarjeta
       titulo="Inversión e ingresos por programa"
-      sub="Ordenado por ingresos · ingresos = citas efectivas que generan ingresos · pasa el cursor para ver la ganancia y el ROI"
+      sub="Ordenado por ingresos · inversión con impuestos · ingresos = servicios de citas efectivas, sin productos · pasa el cursor para ver la ganancia y el ROI"
       alto={alto}
     >
       <ResponsiveContainer width="100%" height="100%">

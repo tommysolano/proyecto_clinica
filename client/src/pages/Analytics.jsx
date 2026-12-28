@@ -13,6 +13,7 @@ import {
   HiOutlineChevronRight,
   HiOutlineArrowTopRightOnSquare,
   HiOutlineChatBubbleLeftRight,
+  HiOutlineClock,
 } from 'react-icons/hi2';
 import DateInput from '../components/DateInput';
 import DayStepper from '../components/DayStepper';
@@ -41,6 +42,11 @@ const pct1 = (v) => (v === null || v === undefined ? '—' : `${(v * 100).toLoca
 const tarifaVigente = (tarifas, dia) => (tarifas || [])
   .filter((t) => t.desde <= dia)
   .reduce((ultima, t) => (!ultima || t.desde > ultima.desde ? t : ultima), null);
+/** 'YYYY-MM' → «diciembre de 2026». */
+const nombreMes = (ym) => {
+  const [y, m] = ym.split('-').map(Number);
+  return new Date(y, m - 1, 1).toLocaleDateString('es-EC', { month: 'long', year: 'numeric' });
+};
 /** Días que tiene el mes 'YYYY-MM'. */
 const diasDelMes = (ym) => {
   const [y, m] = String(ym || '').split('-').map(Number);
@@ -128,6 +134,7 @@ export default function Analytics() {
 
 function PestanaProgramas({ programas, cargando, onCambio }) {
   const [editando, setEditando] = useState(null); // programa | {} (nuevo) | null
+  const [historialDe, setHistorialDe] = useState(null); // programa cuyo historial se ve
   const hoy = todayEc();
 
   const eliminar = async (p) => {
@@ -167,6 +174,7 @@ function PestanaProgramas({ programas, cargando, onCambio }) {
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         {programas.map((p) => {
           const vigente = tarifaVigente(p.tarifas, hoy);
+          const anterior = vigente && [...p.tarifas].reverse().find((t) => t.desde < vigente.desde);
           return (
             <div key={p._id} className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col gap-2">
               <div className="flex items-start justify-between gap-2">
@@ -186,6 +194,17 @@ function PestanaProgramas({ programas, cargando, onCambio }) {
                 {vigente ? (
                   <>Gasto actual: <b className="text-slate-800">{money(vigente.montoDiario)} por día</b> <span className="text-xs text-slate-400">desde {fmtDate(vigente.desde)}</span></>
                 ) : 'Sin gasto vigente'}
+                {anterior && (
+                  <div className="text-xs text-slate-500 mt-0.5">
+                    Antes: {money(anterior.montoDiario)} por día, desde {fmtDate(anterior.desde)}
+                  </div>
+                )}
+                {(p.historial || []).length > 0 && (
+                  <button type="button" onClick={() => setHistorialDe(p)}
+                    className="mt-1 inline-flex items-center gap-1 text-xs text-emerald-700 hover:underline bg-transparent border-none p-0 cursor-pointer">
+                    <HiOutlineClock className="w-3.5 h-3.5" /> Ver historial de gasto
+                  </button>
+                )}
               </div>
               <div className="flex flex-wrap gap-1.5 text-[11px]">
                 <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-100">
@@ -210,6 +229,7 @@ function PestanaProgramas({ programas, cargando, onCambio }) {
         })}
       </div>
 
+      {historialDe && <HistorialGasto programa={historialDe} onClose={() => setHistorialDe(null)} />}
       {editando && (
         <EditorPrograma
           programa={editando}
@@ -219,6 +239,62 @@ function PestanaProgramas({ programas, cargando, onCambio }) {
         />
       )}
     </div>
+  );
+}
+
+/**
+ * EL HISTORIAL DEL GASTO DE UN PROGRAMA, mes por mes: cada valor diario que rigió, en qué
+ * días, cuánto cambió frente al anterior y cuánto sumó. Lo calcula el servidor.
+ */
+function HistorialGasto({ programa, onClose }) {
+  const hoy = todayEc();
+  const cambio = (t) => {
+    if (t.antes === null) return <span className="text-slate-400">—</span>;
+    const dif = t.montoDiario - t.antes;
+    if (Math.abs(dif) < 0.005) return <span className="text-slate-400">Sin cambio</span>;
+    return <>{money(t.antes)} → <b className="text-slate-800">{money(t.montoDiario)}</b> <span className="text-slate-500">({dif > 0 ? '+' : '−'}{money(Math.abs(dif))})</span></>;
+  };
+  return (
+    <Modal isOpen onClose={onClose} title={`Historial de gasto: ${programa.name}`} size="lg">
+      <div className="space-y-4">
+        <p className="m-0 mb-3 text-xs text-slate-500">
+          Lo que se gastó en publicidad cada mes, con cada valor diario que se usó. Son los valores escritos, sin impuestos.
+        </p>
+        {programa.historial.map((h) => (
+          <section key={h.mes} className="border border-slate-200 rounded-xl overflow-hidden">
+            <div className="flex flex-wrap items-baseline justify-between gap-2 px-3 py-2 bg-slate-50">
+              <h4 className="m-0 text-sm font-semibold text-slate-700 first-letter:uppercase">{nombreMes(h.mes)}</h4>
+              <span className="text-sm text-slate-600">
+                {h.mes === hoy.slice(0, 7) && <span className="text-xs text-slate-500">hasta hoy {money(h.hastaHoy)} · </span>}
+                {h.mes >= hoy.slice(0, 7) ? 'mes completo ' : ''}<b className="text-slate-800">{money(h.total)}</b>
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="text-slate-500"><tr>
+                  <th className="px-3 py-1.5 text-left">Días</th>
+                  <th className="px-3 py-1.5 text-right">Por día</th>
+                  <th className="px-3 py-1.5 text-left">Cambio</th>
+                  <th className="px-3 py-1.5 text-right">N.º de días</th>
+                  <th className="px-3 py-1.5 text-right">Subtotal</th>
+                </tr></thead>
+                <tbody>
+                  {h.tramos.map((t) => (
+                    <tr key={t.desde} className="border-t border-slate-100">
+                      <td className="px-3 py-1.5 whitespace-nowrap">{fmtDate(t.desde)} al {fmtDate(t.hasta)}</td>
+                      <td className="px-3 py-1.5 text-right">{money(t.montoDiario)}</td>
+                      <td className="px-3 py-1.5 whitespace-nowrap">{cambio(t)}</td>
+                      <td className="px-3 py-1.5 text-right">{t.dias}</td>
+                      <td className="px-3 py-1.5 text-right font-semibold text-slate-800">{money(t.subtotal)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        ))}
+      </div>
+    </Modal>
   );
 }
 
@@ -275,9 +351,25 @@ function EditorPrograma({ programa, otros, onClose, onGuardado }) {
   const conTarifa = (lista, t) =>
     [...lista.filter((x) => x.desde !== t.desde), t].sort((a, b) => b.desde.localeCompare(a.desde));
 
+  /**
+   * Reemplazar o quitar un valor que ya rigió lo borra del historial y cambia lo gastado en
+   * esos días: se avisa, porque casi siempre lo que se quiere es añadir otro con su fecha.
+   */
+  const confirmaPerder = (previa, accion) => !previa || previa.desde > hoy || confirm(
+    `${accion} ${money(previa.montoDiario)} por día desde ${fmtDate(previa.desde)}: ese valor desaparecerá del historial y se recalculará lo gastado en esos días. `
+    + 'Si el gasto cambió después, cancela y añade el nuevo valor con la fecha en que empezó.\n\n¿Continuar?'
+  );
+  const confirmaReemplazo = (t) => confirmaPerder(
+    tarifas.find((x) => x.desde === t.desde && Math.abs(x.montoDiario - t.montoDiario) >= 0.005), 'Vas a reemplazar',
+  );
+  const quitarTarifa = (t) => {
+    if (confirmaPerder(t, 'Vas a quitar')) setTarifas((prev) => prev.filter((x) => x.desde !== t.desde));
+  };
+
   const anadirTarifa = () => {
     const t = tarifaEscrita();
     if (!t) return toast.error('Escribe la fecha y el monto del gasto.');
+    if (!confirmaReemplazo(t)) return undefined;
     setTarifas((prev) => conTarifa(prev, t));
     setNuevoMonto('');
   };
@@ -291,6 +383,7 @@ function EditorPrograma({ programa, otros, onClose, onGuardado }) {
      * entraba con el botón «Añadir», y nada lo decía.
      */
     const pendiente = tarifaEscrita();
+    if (pendiente && !confirmaReemplazo(pendiente)) return undefined;
     const tarifasFinales = pendiente ? conTarifa(tarifas, pendiente) : tarifas;
     setGuardando(true);
     try {
@@ -323,6 +416,7 @@ function EditorPrograma({ programa, otros, onClose, onGuardado }) {
             Escribe cuánto se gasta y desde qué fecha: ese valor sigue contando todos los días y todos los meses,
             sin volver a cargarlo. Si cambia, añade el nuevo valor con la fecha desde la que rige; los días
             anteriores conservan el suyo. Para pausar la publicidad, registra $0.
+            Escríbelo sin impuestos: en Resultados se suman aparte.
           </p>
           <div className="flex gap-1 bg-slate-100 rounded-lg p-0.5 w-fit mb-2">
             {[['dia', 'Gasto por día'], ['mes', 'Gasto del mes']].map(([id, label]) => (
@@ -373,7 +467,7 @@ function EditorPrograma({ programa, otros, onClose, onGuardado }) {
                   </span>
                   <span className="flex items-center gap-2">
                     <b className="text-slate-800">{money(t.montoDiario)} por día</b>
-                    <button type="button" title="Quitar" onClick={() => setTarifas((prev) => prev.filter((x) => x.desde !== t.desde))}
+                    <button type="button" title="Quitar" onClick={() => quitarTarifa(t)}
                       className="p-1 text-slate-400 hover:text-rose-600 bg-transparent border-none cursor-pointer">
                       <HiOutlineTrash className="w-4 h-4" />
                     </button>
@@ -630,11 +724,13 @@ function PestanaResultados({ programas, onCambio, irAProgramas }) {
   const elegido = programaId ? filas.find((p) => String(p._id) === programaId) : null;
   const totalProgramas = useMemo(() => filas.reduce((t, p) => ({
     gasto: t.gasto + p.gasto,
+    impuestos: t.impuestos + p.impuestos,
+    gastoTotal: t.gastoTotal + p.gastoTotal,
     chats: t.chats + (p.chats || 0),
     citas: t.citas + p.citas,
     efectivas: t.efectivas + p.efectivas,
     ingresos: t.ingresos + p.ingresos,
-  }), { gasto: 0, chats: 0, citas: 0, efectivas: 0, ingresos: 0 }), [filas]);
+  }), { gasto: 0, impuestos: 0, gastoTotal: 0, chats: 0, citas: 0, efectivas: 0, ingresos: 0 }), [filas]);
   const total = origen === 'todas' && data?.totales ? { ...totalProgramas, ...data.totales } : totalProgramas;
   const filasEstado = origen === 'todas' && data?.sinPrograma?.citas
     ? [...filas, { ...data.sinPrograma, _id: 'sin-programa', name: 'Sin programa' }] : filas;
@@ -705,23 +801,24 @@ function PestanaResultados({ programas, onCambio, irAProgramas }) {
         ) : <p className="text-sm text-slate-400">Cargando…</p>
       ) : (
         <>
-          <div className="grid gap-3 grid-cols-2 lg:grid-cols-6">
+          <div className="grid gap-3 grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
             <Kpi label="Inversión en publicidad" valor={money(total.gasto)} sub={subGasto} />
+            <KpiImpuestos r={total} tasa={data?.tasaImpuesto} />
             <Kpi
               label="Chats de anuncios"
               valor={data?.chatsAnuncios?.total ?? total.chats}
               sub={`${total.chats} de los programas · ${data?.chatsAnuncios?.conCita ?? 0} agendaron`}
             />
             <Kpi label={origen === 'todas' ? 'Todas las citas' : 'Citas desde chat de programas'} valor={total.citas} sub={`${total.efectivas} asistieron`} />
-            <Kpi label="Ingresos" valor={money(total.ingresos)} sub="de citas efectivas" />
+            <Kpi label="Ingresos" valor={money(total.ingresos)} sub="servicios de citas efectivas, sin productos" />
             <Kpi
               label={origen === 'todas' ? 'Balance frente a publicidad' : 'Retorno (ROI)'}
-              valor={pct(total.gasto ? (total.ingresos - total.gasto) / total.gasto : null)}
-              sub={total.gasto && total.efectivas ? `costo por efectiva ${money(total.gasto / total.efectivas)}` : 'sin gasto registrado'}
+              valor={pct(total.gastoTotal ? (total.ingresos - total.gastoTotal) / total.gastoTotal : null)}
+              sub={total.gastoTotal && total.efectivas ? `costo por efectiva ${money(total.gastoTotal / total.efectivas)}` : 'sin gasto registrado'}
             />
             <Kpi
               label="Publicidad / ingresos"
-              valor={pct1(total.ingresos ? total.gasto / total.ingresos : null)}
+              valor={pct1(total.ingresos ? total.gastoTotal / total.ingresos : null)}
               sub={total.ingresos ? 'del ingreso se fue en publicidad' : 'sin ingresos en el rango'}
             />
           </div>
@@ -747,6 +844,8 @@ function PestanaResultados({ programas, onCambio, irAProgramas }) {
                   <tr>
                     <th className="text-left px-3 py-2">Programa</th>
                     <th className="text-right px-3 py-2">Inversión</th>
+                    <th className="text-right px-3 py-2">Impuestos</th>
+                    <th className="text-right px-3 py-2">Inversión total</th>
                     <th className="text-right px-3 py-2">Chats</th>
                     <th className="text-right px-3 py-2">Citas</th>
                     <th className="text-right px-3 py-2">Efectivas</th>
@@ -758,7 +857,7 @@ function PestanaResultados({ programas, onCambio, irAProgramas }) {
                     <th className="text-right px-3 py-2">Ingresos</th>
                     <th className="text-right px-3 py-2">Costo / efectiva</th>
                     <th className="text-right px-3 py-2">ROI</th>
-                    <th className="text-right px-3 py-2" title="Inversión × 100 / ingresos">Publicidad / ingresos</th>
+                    <th className="text-right px-3 py-2" title="Inversión total (con impuestos) × 100 / ingresos">Publicidad / ingresos</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -786,11 +885,11 @@ function PestanaResultados({ programas, onCambio, irAProgramas }) {
                           {abierto === 'sin' ? <HiOutlineChevronDown className="inline w-4 h-4 mr-1" /> : <HiOutlineChevronRight className="inline w-4 h-4 mr-1" />}
                           Sin programa{data.sinPrograma.conAnuncio ? ` (${data.sinPrograma.conAnuncio} con anuncio sin asignar)` : ''}
                         </td>
-                        <CeldasNumeros r={{ ...data.sinPrograma, gasto: null, chats: null, costoPorEfectiva: null, roi: null, pesoPublicidad: null }} />
+                        <CeldasNumeros r={{ ...data.sinPrograma, gasto: null, impuestos: null, gastoTotal: null, chats: null, costoPorEfectiva: null, roi: null, pesoPublicidad: null }} />
                       </tr>
                       {abierto === 'sin' && (
                         <tr className="bg-slate-50/60">
-                          <td colSpan={14} className="px-3 py-3">
+                          <td colSpan={16} className="px-3 py-3">
                             <AnunciosSinPrograma
                               anuncios={data.anunciosSinPrograma || []}
                               programas={programas}
@@ -815,12 +914,12 @@ function PestanaResultados({ programas, onCambio, irAProgramas }) {
 
       <p className="text-[11px] text-slate-400 m-0">
         {origen === 'todas' && <><b>Todas las citas:</b> una visita puede aparecer en varios programas si recibió sus servicios; el total general cuenta visitas únicas. “Sin programa” incluye la parte de visitas con servicios sin asignar.
-          Los ingresos se distribuyen por servicio; si solo existe un valor total de la visita, se reparte entre sus servicios. Los productos vendidos aparte se asignan al servicio principal. Si un servicio pertenece a varios programas, su ingreso se reparte entre ellos.
+          Los ingresos se distribuyen por servicio; si solo existe un valor total de la visita, se reparte entre sus servicios. Si un servicio pertenece a varios programas, su ingreso se reparte entre ellos.
           El anuncio identifica el origen de la cita y no cambia el servicio contado. </>}
-        <b>Efectivas</b> = asistidas o completadas. <b>Ingresos</b> = el valor atendido en las citas efectivas, incluidas las sesiones prepagadas utilizadas (si no hay factura, el valor escrito en la cita),
-        sin canjes y cortesías no facturados ni servicios marcados «no genera ingresos». <b>Publicidad / ingresos</b> = inversión × 100 / ingresos: qué
+        <b>Efectivas</b> = asistidas o completadas. <b>Ingresos</b> = el valor de los servicios atendidos en las citas efectivas, sin los productos vendidos e incluidas las sesiones prepagadas utilizadas (si no hay factura, el valor escrito en la cita),
+        sin canjes y cortesías no facturados ni servicios marcados «no genera ingresos». <b>Publicidad / ingresos</b> = inversión total × 100 / ingresos: qué
         parte de lo que entró se gastó en anuncios (cuanto más bajo, mejor). La <b>inversión</b> suma, día por día, el gasto vigente en cada fecha, y solo cuentan los días ya
-        transcurridos. {origen === 'chat' && <>Una cita es del programa por el <b>anuncio</b> del que vino su chat; si el chat no vino de un
+        transcurridos. A la inversión se le suman los <b>impuestos</b> ({pct1(data?.tasaImpuesto)}), y esa <b>inversión total</b> es la que usan el costo por cita, el ROI y publicidad / ingresos. {origen === 'chat' && <>Una cita es del programa por el <b>anuncio</b> del que vino su chat; si el chat no vino de un
         anuncio de ningún programa, por su <b>servicio principal o adicional</b> (cuando los servicios identifican un único programa).</>}
       </p>
     </div>
@@ -837,12 +936,23 @@ function Kpi({ label, valor, sub }) {
   );
 }
 
+/** El impuesto que se suma a la publicidad, con la inversión ya completa. */
+function KpiImpuestos({ r, tasa }) {
+  return <Kpi label={`Impuestos (${pct1(tasa)})`} valor={money(r.impuestos)} sub={`inversión total ${money(r.gastoTotal)}`} />;
+}
+
 /** Las columnas numéricas comunes a programa, anuncio y «sin programa». */
 function CeldasNumeros({ r, sinGasto = false }) {
   const guion = (v, f = (x) => x) => (v === null || v === undefined ? '—' : f(v));
   return (
     <>
-      {!sinGasto && <td className="px-3 py-2 text-right">{guion(r.gasto, money)}</td>}
+      {!sinGasto && (
+        <>
+          <td className="px-3 py-2 text-right">{guion(r.gasto, money)}</td>
+          <td className="px-3 py-2 text-right text-slate-500">{guion(r.impuestos, money)}</td>
+          <td className="px-3 py-2 text-right font-semibold">{guion(r.gastoTotal, money)}</td>
+        </>
+      )}
       <td className="px-3 py-2 text-right">{guion(r.chats)}</td>
       <td className="px-3 py-2 text-right font-semibold">{r.citas}</td>
       <td className="px-3 py-2 text-right text-emerald-700">{r.efectivas}</td>
@@ -868,7 +978,7 @@ function CeldasNumeros({ r, sinGasto = false }) {
  * cuántas citas trajo cada anuncio, y la lista de citas.
  */
 function VistaPrograma({ p, subGasto, data, desde, hasta, por }) {
-  const costoPorCita = p.citas ? p.gasto / p.citas : null;
+  const { costoPorCita } = p;
   // Los chats de SUS anuncios, del mismo cálculo que «Chats de anuncios».
   const chatsDelPrograma = useMemo(() => {
     const anuncios = (data?.chatsAnuncios?.anuncios || []).filter((a) => String(a.programaId || '') === String(p._id));
@@ -880,8 +990,9 @@ function VistaPrograma({ p, subGasto, data, desde, hasta, por }) {
   }, [data, p._id, p.chats]);
   return (
     <div className="space-y-4">
-      <div className="grid gap-3 grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
+      <div className="grid gap-3 grid-cols-2 lg:grid-cols-4">
         <Kpi label="Inversión" valor={money(p.gasto)} sub={subGasto} />
+        <KpiImpuestos r={p} tasa={data?.tasaImpuesto} />
         <Kpi label="Chats" valor={p.chats} sub="llegaron por sus anuncios" />
         <Kpi label="Citas" valor={p.citas} sub={costoPorCita === null ? '' : `${money(costoPorCita)} por cita`} />
         <Kpi
@@ -889,7 +1000,7 @@ function VistaPrograma({ p, subGasto, data, desde, hasta, por }) {
           valor={p.efectivas}
           sub={`${p.citas ? Math.round((p.efectivas / p.citas) * 100) : 0}% · ${p.canceladas} canceladas · ${p.noAsistio} no asistió`}
         />
-        <Kpi label="Ingresos" valor={money(p.ingresos)} sub={`${p.canjes} canje(s) · ${p.cortesias || 0} cortesía(s)`} />
+        <Kpi label="Ingresos" valor={money(p.ingresos)} sub={`servicios, sin productos · ${p.canjes} canje(s) · ${p.cortesias || 0} cortesía(s)`} />
         <Kpi
           label="ROI"
           valor={pct(p.roi)}

@@ -120,19 +120,26 @@ exports.summary = async (req, res) => {
       timeSeries: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)), documents,
       // Alcance contable aplicado al resumen.
       scope: { company: Boolean(req.companyClinicIds?.length) },
-      byCostCenter, byEmissionPoint, unitsByCostCenter: unidadesPorItemYCentro(report) });
+      byCostCenter, byEmissionPoint,
+      // Servicios e insumos por separado: sumar un examen con una ampolla no dice nada (28-12-2026).
+      unitsByType: {
+        servicios: unidadesPorItemYCentro(report, esLineaDeServicio),
+        insumos: unidadesPorItemYCentro(report, (line) => !esLineaDeServicio(line)),
+      } });
   } catch (e) { res.status(500).json({ message: e.message }); }
 };
 
+const esLineaDeServicio = (line) => ['servicio', 'programa'].includes(line.tipo);
+
 // Usar el detalle del mismo reporte: ya contiene solo los ítems seleccionados,
 // mientras que los documentos conservan el importe completo de cada venta.
-function unidadesPorItemYCentro(report) {
+function unidadesPorItemYCentro(report, incluir) {
   const documentos = new Map(report.documentos.filter((d) => !d.anulada).map((d) => [d.id, d]));
   const centros = new Map();
   const items = new Map();
   for (const line of report.detalle) {
     const doc = documentos.get(line.ventaId);
-    if (!doc || line.estado !== 'completada') continue;
+    if (!doc || line.estado !== 'completada' || !incluir(line)) continue;
     const quantity = Number(line.cantidad) || 0;
     if (!quantity) continue;
     const centerId = doc.costCenter ? String(doc.costCenter) : 'sin-centro';

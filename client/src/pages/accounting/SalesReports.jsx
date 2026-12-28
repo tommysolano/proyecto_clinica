@@ -16,9 +16,9 @@ const METHOD_LABELS = { efectivo: 'Efectivo', tarjeta: 'Tarjeta', transferencia:
   deposito: 'Depósito', cheque: 'Cheque', otro: 'Otros' };
 const fmtUnits = (n) => Number(n || 0).toLocaleString('es-EC', { maximumFractionDigits: 6 });
 
-function UnidadesPorSucursal({ data }) {
+function UnidadesPorSucursal({ data, tipo, colorDe }) {
   const { centers, items, totalUnits } = data;
-  if (!items.length) return <p className="text-xs text-slate-400 text-center py-4">Sin unidades vendidas con los filtros seleccionados.</p>;
+  if (!items.length) return <p className="text-xs text-slate-400 text-center py-4">Sin {tipo} vendidos con los filtros seleccionados.</p>;
   return (
     <>
       <ResponsiveContainer width="100%" height={260}>
@@ -28,13 +28,13 @@ function UnidadesPorSucursal({ data }) {
           <YAxis tick={{ fontSize: 11 }} />
           <Tooltip formatter={(value) => [fmtUnits(value), 'Unidades']} />
           <Bar dataKey="quantity" name="Unidades vendidas" radius={[4, 4, 0, 0]}>
-            {centers.map((c, i) => <Cell key={c.id} fill={COLORS[i % COLORS.length]} />)}
+            {centers.map((c) => <Cell key={c.id} fill={colorDe(c.id)} />)}
           </Bar>
         </BarChart>
       </ResponsiveContainer>
       <div className="overflow-auto max-h-80 mt-2">
         <table className="w-full text-xs">
-          <caption className="sr-only">Unidades vendidas de cada ítem por centro de costo</caption>
+          <caption className="sr-only">Unidades vendidas de {tipo} por centro de costo</caption>
           <thead className="sticky top-0 bg-white text-slate-500"><tr>
             <th className="px-2 py-1.5 text-left">Ítem</th>
             {centers.map((c) => <th key={c.id} className="px-2 py-1.5 text-right">{c.name}</th>)}
@@ -217,7 +217,11 @@ export default function SalesReports() {
   const v = data?.voided || {};
   const collectionsData = (data?.collections || []).map((c) => ({ name: METHOD_LABELS[c._id] || c._id || 'Otro', value: c.total, count: c.count }));
   const topServices = (data?.byService || []).slice(0, 12).map((s) => ({ name: s.name || s.code || '—', total: s.total, quantity: s.quantity }));
-  const unitsByCostCenter = data?.unitsByCostCenter || { centers: [], items: [], totalUnits: 0 };
+  const unidadesVacias = { centers: [], items: [], totalUnits: 0 };
+  const unitsByType = data?.unitsByType || { servicios: unidadesVacias, insumos: unidadesVacias };
+  // Cada sucursal lleva el mismo color en las dos gráficas, aunque cambie su posición.
+  const idsCentros = [...new Set([...unitsByType.servicios.centers, ...unitsByType.insumos.centers].map((c) => c.id))];
+  const colorCentro = (id) => COLORS[idsCentros.indexOf(id) % COLORS.length];
   const emissionPointData = (data?.byEmissionPoint || []).map((p) => ({
     ...p, label: p.serie || 'Sin factura', name: p.serie ? `${p.serie}${p.name ? ` · ${p.name}` : ''}` : 'Sin factura',
   }));
@@ -317,14 +321,16 @@ export default function SalesReports() {
         </details>
       </div>
 
-      {/* Unidades por ítem/sucursal y valores por punto de emisión, con los filtros actuales. */}
+      {/* Unidades por sucursal (servicios e insumos aparte) y valores por punto de emisión, con los filtros actuales. */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="bg-white rounded-2xl shadow-md shadow-slate-200/60 p-4">
-          <h3 className="text-sm font-semibold text-slate-700 mb-1">Unidades vendidas por ítem y sucursal</h3>
-          <p className="text-xs text-slate-500 mb-2">Productos y servicios de los filtros seleccionados. Excluye ventas anuladas.</p>
-          <UnidadesPorSucursal data={unitsByCostCenter} />
-        </div>
-        <div className="bg-white rounded-2xl shadow-md shadow-slate-200/60 p-4">
+        {['servicios', 'insumos'].map((tipo) => (
+          <div key={tipo} className="bg-white rounded-2xl shadow-md shadow-slate-200/60 p-4 min-w-0">
+            <h3 className="text-sm font-semibold text-slate-700 mb-1">Unidades vendidas de {tipo} por sucursal</h3>
+            <p className="text-xs text-slate-500 mb-2">Solo {tipo} de los filtros seleccionados. Excluye ventas anuladas.</p>
+            <UnidadesPorSucursal data={unitsByType[tipo]} tipo={tipo} colorDe={colorCentro} />
+          </div>
+        ))}
+        <div className="bg-white rounded-2xl shadow-md shadow-slate-200/60 p-4 lg:col-span-2">
           <h3 className="text-sm font-semibold text-slate-700 mb-2">Ventas por punto de emisión</h3>
           <ResponsiveContainer width="100%" height={260}>
             <BarChart data={emissionPointData}>

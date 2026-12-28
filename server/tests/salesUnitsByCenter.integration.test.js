@@ -42,51 +42,55 @@ async function fixture() {
   return { clinic, branch, a, b, central, extension, line, sale, run };
 }
 
-test('suma unidades por ítem y centro sin duplicar líneas ni contar anulaciones, otros períodos o empresas', async () => {
+test('separa servicios e insumos y suma por centro sin duplicar líneas ni contar anulaciones, otros períodos o empresas', async () => {
   const f = await fixture();
   const result = await f.run();
-  const units = result.unitsByCostCenter;
-  assert.equal(units.totalUnits, 10.5);
-  assert.equal(units.items.length, 2);
-  const a = units.items.find(p => p.productId === String(f.a._id));
-  assert.equal(a.quantity, 9);
-  assert.equal(a.byCostCenter[String(f.central._id)], 5);
-  assert.equal(a.byCostCenter[String(f.extension._id)], 4);
-  const b = units.items.find(p => p.productId === String(f.b._id));
-  assert.equal(b.quantity, 1.5);
-  assert.equal(b.byCostCenter['sin-centro'], 0.5);
-  assert.equal(units.centers.find(c => c.id === String(f.central._id)).quantity, 6);
+  const { servicios, insumos } = result.unitsByType;
+  // Insumos: solo el Producto A.
+  assert.deepEqual(insumos.items.map((p) => p.productId), [String(f.a._id)]);
+  assert.equal(insumos.totalUnits, 9);
+  assert.equal(insumos.items[0].byCostCenter[String(f.central._id)], 5);
+  assert.equal(insumos.items[0].byCostCenter[String(f.extension._id)], 4);
+  assert.equal(insumos.centers.find((c) => c.id === String(f.central._id)).quantity, 5);
+  // Servicios: solo el Servicio B, aunque comparta venta con el producto.
+  assert.deepEqual(servicios.items.map((p) => p.productId), [String(f.b._id)]);
+  assert.equal(servicios.totalUnits, 1.5);
+  assert.equal(servicios.items[0].byCostCenter['sin-centro'], 0.5);
+  assert.equal(servicios.centers.find((c) => c.id === String(f.central._id)).quantity, 1);
+  assert.equal(servicios.centers.some((c) => c.id === String(f.extension._id)), false);
   assert.equal(result.general.total, 120, 'el resumen monetario conserva su cálculo');
   assert.equal(result.byEmissionPoint.reduce((sum, p) => sum + p.total, 0), 120);
 });
 
 test('el filtro de ítems y categorías suma solo las líneas seleccionadas de las ventas mixtas', async () => {
   const f = await fixture();
-  const selected = await f.run({ products: String(f.a._id) });
-  assert.equal(selected.unitsByCostCenter.totalUnits, 9);
-  assert.equal(selected.unitsByCostCenter.items.length, 1);
-  assert.equal(selected.unitsByCostCenter.centers.some(c => c.id === 'sin-centro'), false);
+  const vacio = { centers: [], items: [], totalUnits: 0 };
+  const selected = (await f.run({ products: String(f.a._id) })).unitsByType;
+  assert.equal(selected.insumos.totalUnits, 9);
+  assert.deepEqual(selected.servicios, vacio);
   const category = await ServiceCategory.create({ clinic: f.clinic, name: 'Servicios', products: [f.b._id] });
-  const filtered = await f.run({ categories: String(category._id) });
-  assert.equal(filtered.unitsByCostCenter.totalUnits, 1.5);
-  assert.equal(filtered.unitsByCostCenter.items[0].productId, String(f.b._id));
+  const filtered = (await f.run({ categories: String(category._id) })).unitsByType;
+  assert.equal(filtered.servicios.totalUnits, 1.5);
+  assert.deepEqual(filtered.insumos, vacio);
 });
 
 test('respeta el alcance por sucursal y devuelve un resumen vacío cuando no hay ventas', async () => {
   const f = await fixture();
-  const result = await f.run({}, { companyClinicIds: null, costCenterScope: String(f.central._id) });
-  assert.equal(result.unitsByCostCenter.totalUnits, 6);
-  assert.equal(result.unitsByCostCenter.centers.length, 1);
+  const { servicios, insumos } = (await f.run({}, { companyClinicIds: null, costCenterScope: String(f.central._id) })).unitsByType;
+  assert.equal(insumos.totalUnits, 5);
+  assert.equal(servicios.totalUnits, 1);
+  assert.equal(insumos.centers.length, 1);
+  const vacio = { centers: [], items: [], totalUnits: 0 };
   const empty = await f.run({ startDate: '2026-12-01', endDate: '2026-12-31' });
-  assert.deepEqual(empty.unitsByCostCenter, { centers: [], items: [], totalUnits: 0 });
+  assert.deepEqual(empty.unitsByType, { servicios: vacio, insumos: vacio });
 });
 
 test('centros distintos con el mismo nombre conservan sus unidades separadas', async () => {
   const f = await fixture();
   const other = await CostCenter.create({ clinic: f.clinic, code: '3', name: 'Central' });
   await f.sale(other._id, [f.line(f.a, 0.1), f.line(f.a, 0.2)]);
-  const units = (await f.run()).unitsByCostCenter;
-  assert.equal(units.centers.length, 4);
-  assert.equal(units.centers.find(c => c.id === String(other._id)).quantity, 0.3);
-  assert.equal(units.totalUnits, 10.8);
+  const { insumos } = (await f.run()).unitsByType;
+  assert.equal(insumos.centers.length, 3);
+  assert.equal(insumos.centers.find((c) => c.id === String(other._id)).quantity, 0.3);
+  assert.equal(insumos.totalUnits, 9.3);
 });

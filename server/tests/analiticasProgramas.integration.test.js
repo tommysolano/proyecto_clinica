@@ -116,7 +116,14 @@ test('citas por programa: estados, ingresos, canjes y servicios sin ingreso', as
   // Un solo día del rango: 100 ÷ días del mes (el gasto de 2001 no entra).
   const diasDelMes = new Date(new Date().getFullYear(), new Date().getMonth() + 1, 0).getDate();
   assert.equal(p.gasto, Math.round((100 / diasDelMes) * 100) / 100, 'gasto proporcional a los días');
-  assert.equal(p.costoPorEfectiva, p.gasto / 3);
+  // Al gasto escrito se le suma el 22,5 % de impuestos, y los indicadores usan ese total.
+  const total = Math.round((p.gasto + Math.round(p.gasto * 22.5) / 100) * 100) / 100;
+  assert.equal(r.tasaImpuesto, 0.225);
+  assert.equal(p.gastoTotal, total);
+  assert.equal(p.costoPorCita, total / 7);
+  assert.equal(p.costoPorEfectiva, total / 3);
+  assert.equal(p.roi, (80 - total) / total);
+  assert.equal(p.pesoPublicidad, total / 80);
   // Por anuncio: AD1 trajo 6 citas; la del servicio va en su propia fila.
   const ad1 = p.anuncios.find((a) => a.adId === 'AD1');
   assert.equal(ad1.citas, 6);
@@ -287,6 +294,27 @@ test('un cambio de tarifa rige desde su fecha y no altera los días anteriores',
   assert.deepEqual(ctrl._gastoDelRango(pausado, new Date(2026, 10, 9), new Date(2026, 10, 12, 23, 59), hoy), { gasto: 35, dias: 1 });
 });
 
+test('historial de gasto: un cambio a mitad de mes muestra los dos valores y cuadra con lo gastado', () => {
+  const p = { tarifas: [{ desde: '2026-11-20', montoDiario: 14 }, { desde: '2026-12-08', montoDiario: 20 }] };
+  const hoy = new Date(2026, 11, 28, 12);
+  const [dic, nov, ...resto] = ctrl._historialDeGasto(p, hoy);
+  assert.equal(resto.length, 0);
+  assert.deepEqual(dic.tramos, [
+    { desde: '2026-12-01', hasta: '2026-12-07', dias: 7, montoDiario: 14, antes: null, subtotal: 98 },
+    { desde: '2026-12-08', hasta: '2026-12-31', dias: 24, montoDiario: 20, antes: 14, subtotal: 480 },
+  ]);
+  assert.equal(dic.total, 578);
+  assert.equal(dic.hastaHoy, 98 + 21 * 20);
+  assert.deepEqual(nov.tramos.map((t) => [t.desde, t.hasta, t.dias, t.antes]), [['2026-11-20', '2026-11-30', 11, null]]);
+  assert.equal(nov.total, nov.hastaHoy);
+  // Un valor programado para el mes siguiente también se ve, sin gasto todavía.
+  const [ene] = ctrl._historialDeGasto({ tarifas: [...p.tarifas, { desde: '2027-01-10', montoDiario: 25 }] }, hoy);
+  assert.equal(ene.mes, '2027-01');
+  assert.deepEqual(ene.tramos.map((t) => [t.montoDiario, t.dias]), [[20, 9], [25, 22]]);
+  assert.equal(ene.hastaHoy, 0);
+  assert.deepEqual(ctrl._historialDeGasto({}), []);
+});
+
 test('guardar tarifas: una por fecha, descarta fechas imposibles y reemplaza el gasto por mes', async () => {
   const { clinicId, userId } = await seed();
   const prog = ok(await H.runController(ctrl.create, pedir(clinicId, userId, { name: 'Detox', gastos: [{ mes: '2026-10', monto: 775 }] })));
@@ -307,7 +335,7 @@ test('guardar tarifas: una por fecha, descarta fechas imposibles y reemplaza el 
   assert.equal(despues.gastos.length, 0);
 });
 
-test('los ingresos son lo facturado en la cita: servicios y productos, también en un canje', async () => {
+test('los ingresos son los servicios facturados en la cita, sin los productos, también en un canje', async () => {
   const { clinicId, userId, detox, patient } = await seed();
   const Sale = require('../models/Sale');
   const prog = ok(await H.runController(ctrl.create, pedir(clinicId, userId, { name: 'Detox', anuncios: [{ adId: 'AD1' }] })));
@@ -316,21 +344,27 @@ test('los ingresos son lo facturado en la cita: servicios y productos, también 
     clinic: clinicId, appointment, status, total,
     items: [{ category: 'servicio', lineTotal: total - 10 }, { category: 'producto', lineTotal: 10 }],
   });
-  // Facturada por encima del valor escrito: manda la factura, con el producto incluido.
+  // Facturada por encima del valor escrito: manda la factura, sin el producto.
   const facturada = await cita(clinicId, patient, c, detox, { status: 'asistida', agreedValue: 20 });
   await venta(facturada._id, 150);
   // La venta anulada no cuenta: queda el valor escrito.
   const anulada = await cita(clinicId, patient, c, detox, { status: 'asistida', agreedValue: 40 });
   await venta(anulada._id, 500, 'anulada');
-  // Visita de canje con un producto facturado aparte.
+  // Visita de canje con un servicio de 20 y un producto de 10 facturados.
   const canje = await cita(clinicId, patient, c, detox, { status: 'asistida', isCanje: true });
   await venta(canje._id, 30);
+  // Solo se facturó un producto: la visita no deja ingreso de servicio.
+  const soloProducto = await cita(clinicId, patient, c, detox, { status: 'asistida' });
+  await Sale.collection.insertOne({ clinic: clinicId, appointment: soloProducto._id, status: 'completada', total: 25,
+    items: [{ category: 'insumo', lineTotal: 25 }] });
+  // No asistió: su valor nunca suma.
+  await cita(clinicId, patient, c, detox, { status: 'no_asistio', agreedValue: 99 });
   // Sin factura ni valor acordado: cuenta el abono.
   await cita(clinicId, patient, c, detox, { status: 'asistida', advancePayment: 'abono', advanceAmount: 15 });
 
   const r = ok(await H.runController(ctrl.analytics, pedir(clinicId, userId, {}, { query: { from: hoy(), to: hoy() } })));
   const p = r.programas.find((x) => String(x._id) === String(prog._id));
-  assert.equal(p.ingresos, 150 + 40 + 30 + 15);
+  assert.equal(p.ingresos, 140 + 40 + 20 + 0 + 15);
   assert.equal(p.canjes, 1);
 });
 

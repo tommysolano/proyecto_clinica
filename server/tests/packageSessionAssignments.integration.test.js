@@ -64,7 +64,7 @@ test('two promotional units generate two complete sessions split across the coup
   assert.equal((await Product.findById(s.vial._id)).stock, 18, 'nursing already deducted both vials');
   const rows = [s.primary.toObject(), s.secondary.toObject()];
   await require('../utils/sesionesPrepagadas').enriquecerCitas(rows, { disponibles: true });
-  assert.deepEqual(rows.map((a) => [a.sesiones[0].n, a.sesiones[0].total]), [[1, 2], [1, 2]]);
+  assert.deepEqual(rows.map((a) => [a.sesiones[0].n, a.sesiones[0].total]), [[1, 1], [1, 1]], 'cada paciente tiene una sola sesión');
   await require('../utils/valorAtendido').anotarValorAtendido(rows);
   assert.deepEqual(rows.map((a) => a._atendido.total), [19.5, 48.5]);
   assert.deepEqual(rows.map((a) => Object.values(a._atendido.porServicio).reduce((sum, value) => sum + value, 0)), [19.5, 48.5]);
@@ -72,6 +72,18 @@ test('two promotional units generate two complete sessions split across the coup
   assert.equal(charged[1].coberturaSesiones[0].saleNumber, sale.payload.saleNumber);
   assert.equal(charged[1].coberturaSesiones[0].paymentStatus, 'Pagada');
   assert.ok((await H.assertLedgerBalanced(s.clinicId)).balanced);
+});
+
+test('two sessions split across two visits of the SAME patient are numbered 1 of 2 and 2 of 2', async () => {
+  const s = await seed({ alreadyAttended: true });
+  await Appointment.updateOne({ _id: s.secondary._id }, { patient: s.buyer._id, startTime: '15:00' });
+  const sale = await H.runController(sales.createSale, s.req(s.body([{ ...s.allocation(), patient: String(s.buyer._id) }])));
+  assert.equal(sale.statusCode, 201, JSON.stringify(sale.payload));
+  // Cada cita por separado, como cuando la agenda solo muestra un día.
+  for (const [id, n] of [[s.primary._id, 1], [s.secondary._id, 2]]) {
+    const [row] = await require('../utils/sesionesPrepagadas').enriquecerCitas([await Appointment.findById(id).lean()]);
+    assert.deepEqual(row.sesiones.map((x) => [x.n, x.total]), [[n, 2]]);
+  }
 });
 
 test('a session assigned to a future appointment reserves its supplies and only consumes them on attendance', async () => {

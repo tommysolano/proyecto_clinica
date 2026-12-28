@@ -2107,6 +2107,19 @@ async function pageProfessionals(req) {
   return { ...paging, total: roster.length, pages: Math.ceil(roster.length / paging.limit), ids: roster.slice(paging.skip, paging.skip + paging.limit).map(idDe) };
 }
 
+/**
+ * LO QUE GENERÓ CADA DOCTOR POR LOS SERVICIOS QUE ATENDIÓ (28-12-2026): Map(idDoctor →
+ * { valor, sinValor }). Es el mismo cálculo de Métricas por profesional, para que las dos
+ * páginas digan lo mismo. Trabaja sobre COPIAS de las citas: anotar las originales con lo
+ * facturado cambiaría la base de las comisiones.
+ */
+async function generadoPorServicios(appts) {
+  const atendidas = appts.filter(esAtendida).map((a) => ({ ...a }));
+  await require('../utils/valorAtendido').anotarValorAtendido(atendidas, { reconcileUnlinkedSales: true });
+  const { doctores } = require('../utils/metricasDoctores').construirMetricas(atendidas);
+  return new Map(doctores.map((d) => [d.doctorId, { valor: d.valor, sinValor: d.sinValor }]));
+}
+
 exports.doctorSummary = async (req, res) => {
   try {
     const page = await pageProfessionals(req);
@@ -2116,6 +2129,7 @@ exports.doctorSummary = async (req, res) => {
     const calc = await calcularComisionesDoctores(req.clinicId, page ? { ...req.query, doctor: page.ids.join(',') } : req.query);
     const { area, appts, derivadas, doctores, reglas, reglaServicioParaCita, lineas, ajustesPorDoctor, pagosPorDoctor, catalogo, estados, doctoresFiltro } = calc;
     const ESTADOS = ESTADOS_CITA;
+    const generadoServicios = esEnfermeria(area) ? new Map() : await generadoPorServicios(appts);
 
     const byDoctor = new Map();
     const filaDe = (doc) => {
@@ -2385,6 +2399,8 @@ exports.doctorSummary = async (req, res) => {
           noRealizadas: cuenta('no_asistio') + cuenta('cancelada'),
         },
         generated: +f.generated.toFixed(2),
+        servicesGenerated: generadoServicios.get(doctorId)?.valor || 0,
+        servicesWithoutValue: generadoServicios.get(doctorId)?.sinValor || 0,
         adjustments,
         adjustmentTotal,
         commissionTotal,

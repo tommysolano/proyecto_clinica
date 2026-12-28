@@ -94,7 +94,10 @@ test('el valor generado usa lo facturado (servicios) y, sin ventas, lo escrito',
 
   const r = await llamar(ctrl.doctorSummary, reqDe(sede._id, { query: { start: '2026-11-01', end: '2026-11-30', clinic: 'all' } }));
   const fila = r.payload.doctors.find((d) => d.doctorId === String(doctor._id));
-  assert.strictEqual(fila.generated, 30, 'el resumen ligero no consulta facturas; los cobros completos están en el detalle');
+  // Los $30 escritos + los $40 del servicio facturado; ni el producto ni la venta anulada.
+  assert.strictEqual(fila.servicesGenerated, 70);
+  assert.strictEqual(fila.servicesWithoutValue, 1, 'la cita con la venta anulada no tiene valor');
+  assert.strictEqual(fila.commissionTotal, 0, 'mostrar lo generado no crea comisiones');
 
   // Una comisión del 10 % se calcula sobre lo facturado.
   const rejected = await llamar(ctrl.saveDoctorPatientRule, reqDe(sede._id, { body: { doctor: String(doctor._id), clinics: [String(sede._id)], amountType: 'percent', value: 10 } }));

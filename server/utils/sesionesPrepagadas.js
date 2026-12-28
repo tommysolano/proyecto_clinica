@@ -81,6 +81,10 @@ async function productosDeCitas(citas) {
 /** Conteo de ids: ['a','a','b'] → Map(a→2, b→1). */
 const contar = (ids) => ids.reduce((m, id) => m.set(id, (m.get(id) || 0) + 1), new Map());
 
+/** Orden de atención de dos usos: fecha y hora de su cita y, si empatan, cuándo se registraron. */
+const momento = (c) => `${c?.date ? new Date(c.date).toISOString().slice(0, 10) : ''} ${c?.startTime || ''}`;
+const porAtencion = (a, b) => momento(a.cita).localeCompare(momento(b.cita)) || new Date(a.usedAt) - new Date(b.usedAt);
+
 /**
  * Clasifica los usos de cada paquete por el estado de su cita.
  * Devuelve Map(idPaquete → { usadas, apartadas }) — cada uso con `cita`
@@ -97,7 +101,6 @@ async function clasificarUsos(paquetes, session = null) {
     if (session) q.session(session);
     for (const a of await q) citaDe.set(String(a._id), a);
   }
-  const momento = (c) => `${c?.date ? new Date(c.date).toISOString().slice(0, 10) : ''} ${c?.startTime || ''}`;
   const out = new Map();
   for (const p of paquetes) {
     const usadas = [];
@@ -120,7 +123,7 @@ async function clasificarUsos(paquetes, session = null) {
       if (ATENDIDA.has(cita.status)) usadas.push({ ...u, cita });
       else if (APARTA.has(cita.status)) apartadas.push({ ...u, cita });
     }
-    usadas.sort((a, b) => momento(a.cita).localeCompare(momento(b.cita)) || new Date(a.usedAt) - new Date(b.usedAt));
+    usadas.sort(porAtencion);
     out.set(String(p._id), { usadas, apartadas });
   }
   return out;
@@ -415,7 +418,8 @@ async function anularDeVenta({ saleId, session }) {
  *   `sesiones`: [{product, productName, total, n?, apartada?}] — lo prepagado que
  *               cubre esta cita. Atendida: «Sesión 2 de 5» (`n`). Pendiente:
  *               `apartada` (se descuenta cuando el paciente se atienda). Para
- *               todos: no lleva importes.
+ *               todos: no lleva importes. `total` son las sesiones de ESE paciente
+ *               en la compra: 2 repartidas entre dos personas son «1 de 1» cada una.
  *   `prepago` (solo con `disponibles`, citas por recibir): { cubre, todo } —
  *             `cubre` = lo que el paciente tiene libre para los servicios de
  *             esta cita que aún no están cubiertos; `todo` = no hace falta
@@ -433,15 +437,30 @@ async function enriquecerCitas(citas, { disponibles = false } = {}) {
   ]);
   const todos = new Map();
   for (const p of [...conUso, ...paquetesDelPaciente]) todos.set(String(p._id), p);
+  // Una compra repartida deja un paquete por cita: se traen los demás del mismo paciente
+  // para numerar juntas sus sesiones aunque sus otras citas no estén en esta página.
+  const repartidos = [...todos.values()].filter((p) => p.purchaseQuantity > p.quantity);
+  if (repartidos.length) {
+    const hermanos = await PrepaidService.find({
+      sale: { $in: repartidos.map((p) => p.sale) }, patient: { $in: repartidos.map((p) => p.patient) }, status: 'activo',
+    }).lean();
+    for (const p of hermanos) todos.set(String(p._id), p);
+  }
   const clases = await clasificarUsos([...todos.values()]);
 
   const usosPorCita = new Map();
   const anotar = (k, v) => { if (!usosPorCita.has(k)) usosPorCita.set(k, []); usosPorCita.get(k).push(v); };
+  const compras = new Map();
   for (const p of todos.values()) {
-    const c = clases.get(String(p._id));
-    const base = { product: String(p.product), productName: p.productName, total: p.purchaseQuantity || p.quantity };
-    c.usadas.forEach((u, i) => anotar(String(u.appointment), { ...base, n: i + 1 }));
-    c.apartadas.forEach((u) => anotar(String(u.appointment), { ...base, apartada: true }));
+    const k = [p.sale, p.saleItem, p.product, p.patient].map(idDe).join('|');
+    if (!compras.has(k)) compras.set(k, []);
+    compras.get(k).push(p);
+  }
+  for (const grupo of compras.values()) {
+    const usos = grupo.map((p) => clases.get(String(p._id)));
+    const base = { product: String(grupo[0].product), productName: grupo[0].productName, total: grupo.reduce((s, p) => s + p.quantity, 0) };
+    usos.flatMap((c) => c.usadas).sort(porAtencion).forEach((u, i) => anotar(String(u.appointment), { ...base, n: i + 1 }));
+    usos.flatMap((c) => c.apartadas).forEach((u) => anotar(String(u.appointment), { ...base, apartada: true }));
   }
 
   const empresaDe = new Map();

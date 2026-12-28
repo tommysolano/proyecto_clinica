@@ -27,7 +27,8 @@ function distribute(total, weights) {
   return result;
 }
 
-function appointmentContributions(c, filters, totalValue) {
+/** Reparte entre programas el valor de los SERVICIOS de la cita (sin los productos vendidos). */
+function appointmentContributions(c, filters, serviceValue) {
   const entries = new Map();
   const add = (id, name, selector) => {
     const key = id ? `id:${idOf(id)}` : name ? `name:${name}` : '';
@@ -41,9 +42,7 @@ function appointmentContributions(c, filters, totalValue) {
   for (const s of c.services || []) add(s.product, s.name, { services: [s] });
   if (!entries.size) entries.set('unassigned', { id: '', selector: {} });
   const services = [...entries.values()];
-  const total = cents(totalValue);
-  const products = Math.min(total, cents(c._atendido?.productos));
-  const serviceTotal = total - products;
+  const serviceTotal = cents(serviceValue);
   const known = services.map((s) => {
     const value = c._atendido?.porServicio?.[s.id];
     return value == null ? null : cents(value);
@@ -66,19 +65,15 @@ function appointmentContributions(c, filters, totalValue) {
     if (!memberships.length) memberships.push({ id: null, generatesRevenue: true });
     // Un servicio compartido cuenta en cada programa; su ingreso se reparte.
     const shares = distribute(amounts[index], memberships.map(() => 1));
-    // Un servicio gratuito no elimina los productos que sí se vendieron.
-    // Se asignan al principal y se contabilizan una sola vez.
-    const productShares = distribute(index === 0 ? products : 0, memberships.map(() => 1));
     memberships.forEach((m, i) => {
       if (!buckets.has(m.id)) buckets.set(m.id, { programaId: m.id, amount: 0, generaIngresos: false });
       const bucket = buckets.get(m.id);
-      bucket.generaIngresos ||= m.generatesRevenue || productShares[i] > 0;
+      bucket.generaIngresos ||= m.generatesRevenue;
       if (m.generatesRevenue) bucket.amount += shares[i];
-      bucket.amount += productShares[i];
     });
   });
   return [...buckets.values()].map(({ amount, ...bucket }) => ({
-    ...bucket, valor: amount / 100, valorCita: totalValue === null ? null : amount / 100,
+    ...bucket, valor: amount / 100, valorCita: serviceValue === null ? null : amount / 100,
   }));
 }
 

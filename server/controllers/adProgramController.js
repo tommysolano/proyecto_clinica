@@ -2,7 +2,6 @@ const mongoose = require('mongoose');
 const AdProgram = require('../models/AdProgram');
 const Workflow = require('../models/Workflow');
 const Appointment = require('../models/Appointment');
-const { anotarFacturado, totalFacturadoDeCita } = require('../utils/valorFacturado');
 const Conversation = require('../models/Conversation');
 
 /**
@@ -27,6 +26,12 @@ const Conversation = require('../models/Conversation');
 
 const MES = /^\d{4}-\d{2}$/;
 const FECHA = /^(\d{4})-(\d{2})-(\d{2})$/;
+/**
+ * IMPUESTO SOBRE LA PUBLICIDAD (28-12-2026): al gasto que escribe el usuario se le suma
+ * este porcentaje. Es un costo real, así que entra en costo por cita, ROI y publicidad / ingresos.
+ */
+const TASA_IMPUESTO = 0.225;
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const limpiarId = (v) => String(v || '').trim();
 
 /** 'YYYY-MM-DD' → número de día absoluto, o null si no es una fecha real (31 de febrero…). */
@@ -151,7 +156,7 @@ const TODOS_LOS_PROGRAMAS = {};
 exports.list = async (req, res) => {
   try {
     const programas = await AdProgram.find(TODOS_LOS_PROGRAMAS).sort({ name: 1 }).lean();
-    res.json(programas.map((p) => ({ ...p, tarifas: tarifasDelPrograma(p) })));
+    res.json(programas.map((p) => ({ ...p, tarifas: tarifasDelPrograma(p), historial: historialDeGasto(p) })));
   } catch (error) {
     res.status(500).json({ message: 'Error al obtener los programas', error: error.message });
   }
@@ -310,6 +315,54 @@ function gastoDelRango(programa, desde, hasta, hoy = new Date()) {
   return { gasto: Math.round(gasto * 100) / 100, dias };
 }
 
+/**
+ * EL HISTORIAL DEL GASTO, MES POR MES (dic-2026), del más reciente al más antiguo.
+ *
+ * Cada mes trae sus TRAMOS: si el gasto diario cambió a mitad de mes salen los dos valores,
+ * con sus días y su subtotal. `antes` es el valor anterior, solo en el tramo donde empieza
+ * el cambio. `total` es el mes completo y `hastaHoy` lo ya transcurrido (lo que cuenta en
+ * Resultados). Sin impuestos: es lo que escribió el usuario.
+ */
+function historialDeGasto(programa, hoy = new Date()) {
+  const tarifas = tarifasDelPrograma(programa);
+  if (!tarifas.length) return [];
+  const mesHoy = ymdLocal(hoy).slice(0, 7);
+  const mesUltimo = tarifas[tarifas.length - 1].desde.slice(0, 7);
+  const fin = mesUltimo > mesHoy ? mesUltimo : mesHoy;
+  const meses = [];
+  let [y, m] = tarifas[0].desde.split('-').map(Number);
+  for (;;) {
+    const mes = `${y}-${String(m).padStart(2, '0')}`;
+    if (mes > fin) break;
+    const dias = new Date(y, m, 0).getDate();
+    const primero = `${mes}-01`;
+    const tramos = [];
+    tarifas.forEach((t, i) => {
+      const siguiente = tarifas[i + 1];
+      const a = Math.max(numeroDeFecha(t.desde), numeroDeFecha(primero)) - numeroDeFecha(primero) + 1;
+      const b = Math.min(siguiente ? numeroDeFecha(siguiente.desde) - numeroDeFecha(primero) : dias, dias);
+      if (b < a) return;
+      tramos.push({
+        desde: `${mes}-${String(a).padStart(2, '0')}`,
+        hasta: `${mes}-${String(b).padStart(2, '0')}`,
+        dias: b - a + 1,
+        montoDiario: t.montoDiario,
+        antes: i > 0 && t.desde.startsWith(mes) ? tarifas[i - 1].montoDiario : null,
+        subtotal: r2(t.montoDiario * (b - a + 1)),
+      });
+    });
+    meses.push({
+      mes,
+      tramos,
+      total: r2(tramos.reduce((s, t) => s + t.montoDiario * t.dias, 0)),
+      hastaHoy: gastoDelRango(programa, new Date(y, m - 1, 1), new Date(y, m, 0, 23, 59, 59, 999), hoy).gasto,
+    });
+    m += 1;
+    if (m > 12) { m = 1; y += 1; }
+  }
+  return meses.reverse();
+}
+
 /** El anuncio del que salió la cita: el de la oportunidad que la agendó, o el del chat. */
 function anuncioDeLaCita(apt, conv) {
   const id = String(apt._id);
@@ -458,7 +511,8 @@ exports.analytics = async (req, res) => {
     const idsConChat = llegadas.map((l) => l.conv._id);
     // Valor de la cita = lo FACTURADO desde la facturación electrónica (ver utils/valorFacturado).
     // Dic-2026: lo ATENDIDO en la cita (ver utils/valorAtendido): las sesiones prepagadas
-    // cuentan en la cita donde se usan, no todas en la que se pagaron.
+    // cuentan en la cita donde se usan, no todas en la que se pagaron. Solo SERVICIOS: los
+    // productos vendidos en la visita no son ingreso del programa (pedido del 28-12-2026).
     const [, convs, { programaDeAnuncio, anuncioConfigurado }, conCitaIds] = await Promise.all([
       require('../utils/valorAtendido').anotarValorAtendido(citas),
       convIds.length
@@ -574,7 +628,7 @@ exports.analytics = async (req, res) => {
       else if (!generaIngresos) r.sinIngreso += 1;
       else if (sinValor) r.sinValor += 1;
       // Lo que se espera cobrar de lo que sigue en pie; ingreso = solo lo atendido.
-      // Lo facturado en una visita de canje o cortesía (un producto aparte) sí entró.
+      // Un servicio facturado en una visita de canje o cortesía sí entró.
       const cuenta = generaIngresos && (facturada || (!isCanje && !isCortesia));
       if (cuenta && grupo !== 'canceladas' && grupo !== 'noAsistio') r.valorAgendado += valor;
       if (cuenta && grupo === 'efectivas') r.ingresos += valor;
@@ -587,7 +641,7 @@ exports.analytics = async (req, res) => {
       const adId = anuncioDeLaCita(c, conv);
       if (origen === 'todas') {
         const grupo = ESTADO_GRUPO[c.status] || 'pendientes';
-        const valorCita = c._atendido ? c._atendido.total : totalFacturadoDeCita(c);
+        const valorCita = c._atendido.servicios;
         const contributions = appointmentContributions(c, agendaFilters, valorCita);
         const base = {
           grupo, isCanje: !!c.isCanje, isCortesia: !!c.isCortesia,
@@ -650,7 +704,7 @@ exports.analytics = async (req, res) => {
       }
 
       const grupo = ESTADO_GRUPO[c.status] || 'pendientes';
-      const valorCita = c._atendido ? c._atendido.total : totalFacturadoDeCita(c);
+      const valorCita = c._atendido.servicios;
       const valor = Number(valorCita) || 0;
       const servicioProg = programaId
         ? clavesDeLaCita(c).map((k) => servicioDelPrograma.get(`${programaId}|${k}`)).find(Boolean)
@@ -715,6 +769,8 @@ exports.analytics = async (req, res) => {
       const pid = String(p._id);
       const r = resumen.get(pid);
       const { gasto, dias } = gastoDelRango(p, desde, hasta);
+      const impuestos = r2(gasto * TASA_IMPUESTO);
+      const gastoTotal = r2(gasto + impuestos);
       diasDelGasto = Math.max(diasDelGasto, dias);
 
       // Una fila por anuncio del programa —también los que no trajeron nada,
@@ -736,16 +792,20 @@ exports.analytics = async (req, res) => {
         _id: p._id,
         name: p.name,
         color: p.color,
+        // `gasto` es lo que escribió el usuario; todos los indicadores usan `gastoTotal`.
         gasto,
+        impuestos,
+        gastoTotal,
         chats: chatsPorPrograma.get(pid)?.size || 0,
         anuncios,
         ...r,
-        // Lo que costó cada cita y cada cita efectiva; ROI = (ingresos - gasto) / gasto.
-        costoPorCita: r.citas ? gasto / r.citas : null,
-        costoPorEfectiva: r.efectivas ? gasto / r.efectivas : null,
-        roi: gasto ? (r.ingresos - gasto) / gasto : null,
+        // Lo que costó cada cita y cada cita efectiva; ROI = (ingresos - gasto) / gasto,
+        // siempre con el gasto total (impuestos incluidos).
+        costoPorCita: r.citas ? gastoTotal / r.citas : null,
+        costoPorEfectiva: r.efectivas ? gastoTotal / r.efectivas : null,
+        roi: gastoTotal ? (r.ingresos - gastoTotal) / gastoTotal : null,
         // Cuánto del ingreso se fue en publicidad: gasto × 100 / ingresos (fracción).
-        pesoPublicidad: r.ingresos ? gasto / r.ingresos : null,
+        pesoPublicidad: r.ingresos ? gastoTotal / r.ingresos : null,
         citasDetalle: detalle.get(String(p._id)).sort((a, b) => new Date(b.creada) - new Date(a.creada)),
         serie: [...seriePorPrograma.get(pid)].map(([fecha, v]) => ({ fecha, ...v })),
       };
@@ -762,6 +822,7 @@ exports.analytics = async (req, res) => {
       origen,
       totales,
       diasDelGasto,
+      tasaImpuesto: TASA_IMPUESTO,
       programas: filas,
       sinPrograma,
       // Los que más citas trajeron primero: son los que vale la pena asignar.
@@ -856,3 +917,4 @@ exports.adChats = async (req, res) => {
 
 // Para los tests: el prorrateo del gasto por día.
 exports._gastoDelRango = gastoDelRango;
+exports._historialDeGasto = historialDeGasto;

@@ -83,7 +83,7 @@ test('16 comparaciones de fecha/servicio concilian estados, totales y los identi
   }
 });
 
-test('una factura de varios servicios reparte importes reales y los productos se cuentan una sola vez', async () => {
+test('una factura de varios servicios reparte importes reales y no cuenta los productos', async () => {
   const s = await seed();
   const products = await Product.create([
     { clinic: s.clinicId, code: 'A', name: 'Servicio A', category: 'servicio', salePrice: 20 },
@@ -101,17 +101,17 @@ test('una factura de varios servicios reparte importes reales y los productos se
     items: products.map((p, i) => ({ product: p._id, category: i < 2 ? 'servicio' : 'producto', lineTotal: p.salePrice })),
   });
   const r = await s.report(date, date);
-  assert.equal(r.programas.find((p) => p.name === 'Programa A').ingresos, 50);
+  assert.equal(r.programas.find((p) => p.name === 'Programa A').ingresos, 20);
   assert.equal(r.programas.find((p) => p.name === 'Programa B').ingresos, 60);
-  assert.equal(r.totales.ingresos, 110);
+  assert.equal(r.totales.ingresos, 80);
   assert.equal(r.totales.efectivas, 1);
   ok(await H.runController(ctrl.update, {
     ...s.req({ name: 'Programa A', servicios: [{ serviceItem: String(s.a._id), name: s.a.name, generaIngresos: false }] }),
     params: { id: String(s.pa._id) },
   }));
   const withFreeService = await s.report(date, date);
-  assert.equal(withFreeService.programas.find((p) => p.name === 'Programa A').ingresos, 30, 'los productos facturados permanecen aunque el servicio no genere ingresos');
-  assert.equal(withFreeService.totales.ingresos, 90);
+  assert.equal(withFreeService.programas.find((p) => p.name === 'Programa A').ingresos, 0, 'ni el servicio gratuito ni los productos suman');
+  assert.equal(withFreeService.totales.ingresos, 60);
 });
 
 test('un servicio compartido entre programas cuenta una asistencia por programa y conserva cada centavo', async () => {

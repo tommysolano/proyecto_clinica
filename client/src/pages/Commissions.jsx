@@ -947,10 +947,11 @@ export default function Commissions() {
                         hint={`Pacientes distintos que atendió este ${T.persona} (un paciente con varias citas cuenta una vez)`}
                       />
                       <Stat
-                        label={d.legacyCalculation ? 'Generado (pacientes)' : 'Servicios configurados'}
+                        label={d.legacyCalculation ? 'Generado (pacientes)' : 'Generado por servicios'}
                         tone="sky"
-                        value={d.legacyCalculation ? money(d.generated) : d.services?.length || 0}
-                        hint={d.legacyCalculation ? `Lo que pagaron los pacientes por las citas que atendió este ${T.persona}` : 'Servicios con tarifa propia para este doctor'}
+                        value={money(d.legacyCalculation ? d.generated : d.servicesGenerated)}
+                        hint={d.legacyCalculation ? `Lo que pagaron los pacientes por las citas que atendió este ${T.persona}`
+                          : `Valor de los servicios que atendió este doctor, sin productos (igual que en Métricas por profesional)${d.servicesWithoutValue ? `. ${d.servicesWithoutValue} cita(s) sin valor identificado no suman` : ''}`}
                       />
                       <Stat
                         label="Comisión ganada"
