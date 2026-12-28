@@ -31,7 +31,9 @@ const commissionPayoutSchema = new mongoose.Schema(
     lines: [
       {
         appointment: { type: mongoose.Schema.Types.ObjectId, ref: 'Appointment' },
-        kind: String, // 'servicio' | 'paciente' | 'derivacion' | 'ajuste'
+        // La venta, en las comisiones por recomendar (no tienen cita).
+        sale: { type: mongoose.Schema.Types.ObjectId, ref: 'Sale' },
+        kind: String, // 'servicio' | 'paciente' | 'derivacion' | 'recomendacion' | 'ajuste'
         concept: String,
         amount: Number,
         ruleId: { type: mongoose.Schema.Types.ObjectId, ref: 'CommissionRule' },

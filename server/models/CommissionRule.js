@@ -135,7 +135,9 @@ const commissionRuleSchema = new mongoose.Schema(
     // derivaciones a ese servicio; sin él es la tarifa base de cualquier
     // derivación que no tenga una propia. Una derivación que el paciente no se
     // hizo no paga nada: no hay cita realizada que la devengue.
-    doctorCommissionScope: { type: String, enum: ['patient', 'service', 'referral'], default: 'service' },
+    // `recommendation` (28-12-2026, solo enfermería): se vendió el servicio con el enfermero
+    // en «Recomendado por». Se paga por cada unidad facturada, la atienda quien la atienda.
+    doctorCommissionScope: { type: String, enum: ['patient', 'service', 'referral', 'recommendation'], default: 'service' },
     // Aplicar la tarifa porcentual base a los servicios sin tarifa propia en
     // una visita que también incluye servicios con tarifas específicas.
     patientRateForUnconfiguredServices: { type: Boolean, default: false },

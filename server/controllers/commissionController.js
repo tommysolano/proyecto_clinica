@@ -9,6 +9,7 @@ const CommissionAdjustment = require('../models/CommissionAdjustment');
 const CommissionPayout = require('../models/CommissionPayout');
 const CallCenterRate = require('../models/CallCenterRate');
 const AppointmentServiceItem = require('../models/AppointmentServiceItem');
+const Clinic = require('../models/Clinic');
 const ClinicalRecord = require('../models/ClinicalRecord');
 const Sale = require('../models/Sale');
 const PrepaidService = require('../models/PrepaidService');
@@ -173,6 +174,7 @@ const saveManagedDoctorRule = async (req, res, scope) => {
     const { doctor, amountType = 'fixed', active = true } = req.body || {};
     const isPatientRule = scope === 'patient';
     const isReferralRule = scope === 'referral';
+    const isRecommendationRule = scope === 'recommendation';
     // La derivación admite tarifa por servicio derivado o base (sin servicio).
     const service = isPatientRule ? null : (req.body?.service || null);
     const sinServicio = isPatientRule || (isReferralRule && !service);
@@ -192,10 +194,12 @@ const saveManagedDoctorRule = async (req, res, scope) => {
     const percentWithoutVat = req.body?.percentWithoutVat === true;
     const rawValue = req.body?.value;
     const value = Number(rawValue);
+    // Recomendar no depende de la sede: la tarifa vale en todas.
     const clinicIds = [...new Set(
-      (Array.isArray(req.body?.clinics) && req.body.clinics.length
-        ? req.body.clinics
-        : [req.body?.clinic || req.clinicId])
+      (isRecommendationRule ? await Clinic.find({ active: { $ne: false } }).distinct('_id')
+        : Array.isArray(req.body?.clinics) && req.body.clinics.length
+          ? req.body.clinics
+          : [req.body?.clinic || req.clinicId])
         .map(String)
         .filter((id) => mongoose.isValidObjectId(id))
     )];
@@ -215,7 +219,7 @@ const saveManagedDoctorRule = async (req, res, scope) => {
     // tarde. Se validan aquí para que el cálculo nunca dude qué tarifa aplica.
     const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
     const timeBands = [];
-    for (const b of Array.isArray(req.body?.timeBands) ? req.body.timeBands : []) {
+    for (const b of Array.isArray(req.body?.timeBands) && !isRecommendationRule ? req.body.timeBands : []) {
       const startTime = String(b?.startTime || '').slice(0, 5);
       const endTime = String(b?.endTime || '').slice(0, 5);
       const bType = b?.amountType === 'percent' ? 'percent' : 'fixed';
@@ -237,7 +241,7 @@ const saveManagedDoctorRule = async (req, res, scope) => {
     }
     timeBands.sort((a, b) => a.startTime.localeCompare(b.startTime));
     // «Gana desde»: hora a partir de la cual se gana (vacío = todo el día).
-    const minStartTime = String(req.body?.minStartTime || '').slice(0, 5);
+    const minStartTime = isRecommendationRule ? '' : String(req.body?.minStartTime || '').slice(0, 5);
     if (minStartTime && !HHMM.test(minStartTime)) {
       return res.status(400).json({ message: 'La hora «gana desde» no es válida (HH:MM)' });
     }
@@ -254,6 +258,9 @@ const saveManagedDoctorRule = async (req, res, scope) => {
       sinServicio ? null : AppointmentServiceItem.findById(service).select('name').lean(),
     ]);
     if (!doctorDoc) return res.status(404).json({ message: 'Doctor no encontrado' });
+    if (isRecommendationRule && !(doctorDoc.clinics || []).some((c) => c.role === NURSE_ROLE)) {
+      return res.status(400).json({ message: 'La comisión por recomendar es solo de enfermería.' });
+    }
     const legacyPolicy = esRosiEcheverria(doctorDoc) || (doctorDoc.clinics || []).some((c) => c.role === NURSE_ROLE);
     if (!legacyPolicy && isPatientRule && (amountType !== 'fixed' || (req.body.timeBands || []).some((b) => b.amountType === 'percent'))) {
       return res.status(400).json({ message: 'La comisión por paciente admite solo valores fijos. Configura los porcentajes por servicio.' });
@@ -272,10 +279,11 @@ const saveManagedDoctorRule = async (req, res, scope) => {
       doctorServiceDoctor: doctor, appointmentService: service, managedFromDoctorCommissions: true,
       $or: [{ doctorCommissionScope: 'service' }, { doctorCommissionScope: { $exists: false } }, { doctorCommissionScope: null }],
     } : identity;
-    const trigger = isReferralRule ? 'referral' : 'appointment_performed';
+    const trigger = isReferralRule ? 'referral' : isRecommendationRule ? 'recommendation' : 'appointment_performed';
     let nombre = `${doctorDoc.name} · ${serviceDoc?.name || ''}`;
     if (isPatientRule) nombre = `${doctorDoc.name} · Paciente atendido`;
     else if (isReferralRule) nombre = `${doctorDoc.name} · Derivación${serviceDoc ? ` a ${serviceDoc.name}` : ''}`;
+    else if (isRecommendationRule) nombre = `${doctorDoc.name} · Recomendar ${serviceDoc.name}`;
     /**
      * LA TARIFA ES DEL DOCTOR, NO DE LA SEDE QUE SE ESTABA MIRANDO (oct-2026).
      * Una sede sin tarifa propia usa la de otra (ver `reglaServicioParaCita`),
@@ -384,6 +392,9 @@ exports.saveDoctorBase = async (req, res) => {
  * sin él, la base para cualquier derivación sin tarifa propia.
  */
 exports.saveDoctorReferralRule = (req, res) => saveManagedDoctorRule(req, res, 'referral');
+
+/** Comisión de un enfermero por cada servicio VENDIDO con él en «Recomendado por». */
+exports.saveNurseRecommendationRule = (req, res) => saveManagedDoctorRule(req, res, 'recommendation');
 
 // ─────────── Cálculo de comisiones devengadas ───────────
 const num = (v) => Number(v) || 0;
@@ -844,6 +855,8 @@ async function computeCommissions(clinicId, startDate, endDate, { recommendation
       : sale.clientName || '—';
     for (const it of sale.items || []) {
       for (const rule of rules) {
+        // Las tarifas de Comisiones > Enfermería se calculan más abajo, con su propio servicio.
+        if (rule.managedFromDoctorCommissions) continue;
         // Una regla puede pagar por vender Y por recomendar: se evalúan las dos.
         const porVenta = hasTrigger(rule, 'sale');
         const porRecomendacion = hasTrigger(rule, 'recommendation');
@@ -914,13 +927,13 @@ async function computeCommissions(clinicId, startDate, endDate, { recommendation
   // Las tarifas gestionadas de doctores/enfermería usan el mismo cálculo que
   // el resumen, el PDF y los pagos. Contabilizar no puede volver a aplicar la
   // tarifa sobre toda la factura ni perder los servicios complementarios.
-  if (!recommendationsOnly && rules.some((r) => r.managedFromDoctorCommissions)) {
+  if (rules.some((r) => r.managedFromDoctorCommissions && (!recommendationsOnly || r.doctorCommissionScope === 'recommendation'))) {
     const managedIds = new Set(rules.filter((r) => r.managedFromDoctorCommissions).map((r) => String(r._id)));
     for (let i = detail.length - 1; i >= 0; i -= 1) {
       if (managedIds.has(String(detail[i].ruleId))) detail.splice(i, 1);
     }
-    for (const area of [AREA_DOCTOR, AREA_ENFERMERIA]) {
-      const calc = await calcularComisionesDoctores(clinicId, { start: startDate, end: endDate, area });
+    for (const area of recommendationsOnly ? [AREA_ENFERMERIA] : [AREA_DOCTOR, AREA_ENFERMERIA]) {
+      const calc = await calcularComisionesDoctores(clinicId, { start: startDate, end: endDate, area, soloRecomendaciones: recommendationsOnly });
       const reglaDe = new Map(calc.reglas.map((r) => [String(r._id), r]));
       for (const l of calc.lineas) {
         const rule = reglaDe.get(l.ruleId);
@@ -929,7 +942,8 @@ async function computeCommissions(clinicId, startDate, endDate, { recommendation
           userId: l.doctorId, userName: user?.name || '', userRole: roleFor(user) || (area === AREA_ENFERMERIA ? 'enfermeria' : 'doctor'),
           ruleName: rule?.name || '', ruleId: l.ruleId, ruleAccount: rule?.account || null,
           amount: l.amount, pendingBase: l.pendingBase, date: l.date, service: l.serviceName, patient: l.patient,
-          source: l.kind === 'derivacion' ? 'derivación realizada' : l.kind === 'paciente' ? 'paciente atendido' : 'cita atendida', apptId: l.apptId,
+          source: l.kind === 'recomendacion' ? 'recomendación' : l.kind === 'derivacion' ? 'derivación realizada' : l.kind === 'paciente' ? 'paciente atendido' : 'cita atendida', apptId: l.apptId,
+          ...(l.kind === 'recomendacion' ? { saleId: l.saleId, invoiceNumber: l.saleNumber || '', productId: l.productId } : {}),
         });
       }
     }
@@ -1639,8 +1653,9 @@ async function calcularComisionesDoctores(clinicIdSesion, params = {}) {
   const doctoresFiltro = parseList(params.doctor);
   const area = areaDe(params.area);
 
+  // `soloRecomendaciones`: sin las citas, que son lo caro (listado de servicios recomendados).
   const POP_DOCTOR = 'name specialty clinics worksInAllClinics companies active';
-  const appts = await Appointment.find(query)
+  const appts = params.soloRecomendaciones ? [] : await Appointment.find(query)
     .select('date startTime status clinic patient doctor turns attendedByNurse serviceItem serviceName additionalServices services serviceAttendants agreedValue advancePayment advanceAmount isCanje isCortesia noChargeServices')
     .populate('doctor', POP_DOCTOR)
     .populate('clinic', 'name nombreComercial')
@@ -1689,6 +1704,13 @@ async function calcularComisionesDoctores(clinicIdSesion, params = {}) {
     const d = a.referral.fromDoctor;
     if (!doctores.has(String(d._id))) doctores.set(String(d._id), d);
   }
+  // Lo que vendió cada enfermero («Recomendado por»), aunque no atendiera ninguna cita.
+  const { lineasRecomendadas, esElServicio } = require('../services/nursingRecommendations');
+  const recomendadas = !esEnfermeria(area) ? [] : await lineasRecomendadas({
+    clinicFilter: query.clinic ? { clinic: query.clinic } : {}, start: startDate, end: endDate,
+    selected: doctoresFiltro, services: parseList(params.service),
+  });
+  for (const r of recomendadas) if (!doctores.has(r.nurseId)) doctores.set(r.nurseId, r.user);
   // Configuration must be editable even when a doctor had no appointments.
   if (doctoresFiltro.length) {
     const selected = await User.find({ _id: { $in: doctoresFiltro } }).select(POP_DOCTOR).lean();
@@ -1793,19 +1815,21 @@ async function calcularComisionesDoctores(clinicIdSesion, params = {}) {
       && !Object.keys(apt._basesPrepagadas || {}).length
       && (valorDeCita(apt) == null || (!(apt._facturado?.ventas > 0) && apt.agreedValue == null && apt.advancePayment === 'abono'));
     const candidates = (pago?.lines || []).map((v, index) => ({ v, index })).filter(({ v, index }) =>
-      idDe(v.appointment) === l.apptId && v.kind === l.kind && !usedPaidLines.has(`${pago._id}|${index}`));
+      (l.saleId ? idDe(v.sale) === l.saleId : idDe(v.appointment) === l.apptId) && v.kind === l.kind && !usedPaidLines.has(`${pago._id}|${index}`));
     const frozen = candidates.find(({ v }) => v.ruleId && idDe(v.ruleId) === l.ruleId)
       || candidates.find(({ v }) => v.serviceName === l.serviceName || v.concept?.endsWith(` · ${l.serviceName}`))
       || (l.kind === 'paciente' && candidates.length === 1 ? candidates[0] : null);
     // A payment freezes its lines; later configuration must not create new
     // supposedly-paid commissions inside an already liquidated period.
-    if (pago && !frozen) return;
+    if (pago && !frozen) return null;
     if (frozen) usedPaidLines.add(`${pago._id}|${frozen.index}`);
-    lineas.push({ ...l, percent: l.percent ?? (cfg.amountType === 'percent' ? cfg.percent : null), ...(frozen ? {
+    const linea = { ...l, percent: l.percent ?? (cfg.amountType === 'percent' ? cfg.percent : null), ...(frozen ? {
       base: frozen.v.base ?? l.base, percent: frozen.v.percent ?? l.percent ?? (cfg.amountType === 'percent' ? cfg.percent : null),
       inventoryPrice: frozen.v.inventoryPrice, priceValidFrom: frozen.v.priceValidFrom, priceIssue: '',
     } : {}), pendingBase: frozen ? false : !!pendingBase, amount: +num(frozen ? frozen.v.amount : l.amount).toFixed(2),
-    pagada: !!pago, payoutId: pago ? String(pago._id) : null });
+    pagada: !!pago, payoutId: pago ? String(pago._id) : null };
+    lineas.push(linea);
+    return linea;
   };
 
   for (const appt of appts) {
@@ -1939,10 +1963,69 @@ async function calcularComisionesDoctores(clinicIdSesion, params = {}) {
     });
   }
 
+  /**
+   * COMISIÓN POR RECOMENDAR (28-12-2026): por cada unidad vendida con el enfermero en
+   * «Recomendado por», según SU tarifa para ese servicio (la de la sede o la de otra). El
+   * porcentaje va sobre lo facturado en esa línea.
+   */
+  const reglasRecomendar = reglas.filter((r) => r.doctorCommissionScope === 'recommendation' && r.appointmentService);
+  const serviciosDeRecomendados = recomendadas.length || reglasRecomendar.length ? await AppointmentServiceItem.find({ $or: [
+    { _id: { $in: reglasRecomendar.map((r) => r.appointmentService) } },
+    { product: { $in: recomendadas.map((r) => r.productId).filter((v) => mongoose.isValidObjectId(v)) } },
+    { name: { $in: recomendadas.map((r) => r.service).filter(Boolean) } },
+  ] }).select('name product').lean() : [];
+  const servicioRecomendado = new Map(serviciosDeRecomendados.map((s) => [String(s._id), s]));
+  const reglasDeRecomendada = (r) => reglasRecomendar.filter((x) => String(x.doctorServiceDoctor) === r.nurseId
+    && servicioRecomendado.has(String(x.appointmentService)) && esElServicio(servicioRecomendado.get(String(x.appointmentService)), r));
+  for (const r of recomendadas) {
+    const suyas = reglasDeRecomendada(r);
+    const rule = suyas.find((x) => String(x.clinic) === r.clinicId) || suyas[0];
+    if (!rule) continue;
+    const cfg = cfgDeRegla(rule);
+    const base = rule.percentWithoutVat ? r.sinIva : r.total;
+    const linea = agregar({ doctorId: r.nurseId, apptId: '', saleId: r.saleId, saleNumber: r.number, productId: r.productId,
+      date: r.date, clinicId: r.clinicId, patient: r.patient, kind: 'recomendacion', ruleId: String(rule._id),
+      serviceKey: r.key, serviceName: r.service, quantity: r.quantity, base, amount: calcAmount(cfg, base, r.quantity) });
+    if (linea) { r.commission = linea.amount; r.paid = linea.pagada; }
+  }
+  /** Lo que vendió un enfermero, por servicio, con su tarifa; también lo configurado sin ventas. */
+  const serviciosRecomendados = (nurseId) => {
+    const porServicio = new Map();
+    for (const r of recomendadas.filter((x) => x.nurseId === nurseId)) {
+      if (!porServicio.has(r.key)) porServicio.set(r.key, { name: r.service, muestra: r, quantity: 0, total: 0, earned: 0, reglas: reglasDeRecomendada(r) });
+      const s = porServicio.get(r.key);
+      s.quantity += r.quantity;
+      s.total += r.total;
+      s.earned += num(r.commission);
+    }
+    for (const rule of reglasRecomendar.filter((x) => String(x.doctorServiceDoctor) === nurseId)) {
+      const ya = [...porServicio.values()].find((s) => s.reglas.some((x) => String(x.appointmentService) === String(rule.appointmentService)));
+      if (ya) { if (!ya.reglas.includes(rule)) ya.reglas.push(rule); continue; }
+      porServicio.set(`regla:${rule.appointmentService}`, { name: servicioRecomendado.get(String(rule.appointmentService))?.name || 'Servicio antiguo',
+        quantity: 0, total: 0, earned: 0, reglas: [rule] });
+    }
+    return [...porServicio.values()].map((s) => ({
+      name: s.name, quantity: s.quantity, total: +s.total.toFixed(2),
+      serviceId: idDe(s.reglas[0]?.appointmentService || serviciosDeRecomendados.find((x) => esElServicio(x, s.muestra))) || null,
+      commission: resumenTarifa(s.reglas, s.earned, s.reglas.length),
+    })).sort((a, b) => b.quantity - a.quantity || a.name.localeCompare(b.name));
+  };
+
   // A paid line survives removal of a rate: the payment is a frozen historical record.
   for (const payment of pagos) {
     for (const [index, paid] of (payment.lines || []).entries()) {
       if (usedPaidLines.has(`${payment._id}|${index}`) || paid.kind === 'ajuste') continue;
+      if (paid.kind === 'recomendacion') {
+        const r = recomendadas.find((x) => x.saleId === idDe(paid.sale) && x.nurseId === idDe(payment.doctor)
+          && x.service === paid.serviceName && x.commission == null);
+        if (!r) continue;
+        r.commission = num(paid.amount);
+        r.paid = true;
+        lineas.push({ doctorId: r.nurseId, apptId: '', saleId: r.saleId, saleNumber: r.number, productId: r.productId, date: r.date,
+          clinicId: r.clinicId, patient: r.patient, kind: paid.kind, ruleId: idDe(paid.ruleId), serviceKey: r.key, serviceName: r.service,
+          quantity: r.quantity, amount: r.commission, base: paid.base, percent: paid.percent, pagada: true, payoutId: idDe(payment), pendingBase: false });
+        continue;
+      }
       const appointment = apptDe.get(idDe(paid.appointment));
       if (!appointment) continue;
       const serviceName = paid.serviceName || String(paid.concept || '').split(' · ').slice(2).join(' · ') || 'Comisión pagada';
@@ -1978,7 +2061,7 @@ async function calcularComisionesDoctores(clinicIdSesion, params = {}) {
   return {
     area, query, estados, startDate, endDate, catalogo, doctoresFiltro,
     appts, derivadas, doctores, reglas, reglasDe, reglaDeServicio, reglaServicioParaCita,
-    lineas, ajustesPorDoctor, pagosPorDoctor,
+    lineas, ajustesPorDoctor, pagosPorDoctor, recomendadas, serviciosRecomendados,
   };
 }
 
@@ -2063,7 +2146,8 @@ exports.doctorSummary = async (req, res) => {
       || (coversClinic(doc, clinicId) ? roleForCoveredClinic(doc, clinicId) : null);
     for (const doc of doctores.values()) {
       const fila = filaDe(doc);
-      const scoped = reglas.filter((r) => String(r.doctorServiceDoctor) === String(doc._id)
+      // La tarifa por recomendar vale en todas las sedes: no dice en cuáles trabaja.
+      const scoped = reglas.filter((r) => String(r.doctorServiceDoctor) === String(doc._id) && r.doctorCommissionScope !== 'recommendation'
         && (!req.query.clinic || req.query.clinic === 'all' || String(r.clinic) === String(req.query.clinic)));
       const clinics = scoped.length ? scoped.map((r) => String(r.clinic))
         : (doc.clinics || []).filter((c) => !req.query.clinic || req.query.clinic === 'all' || String(c.clinic) === String(req.query.clinic)).map((c) => String(c.clinic));
@@ -2251,6 +2335,7 @@ exports.doctorSummary = async (req, res) => {
       const misIndicadas = indicadasPorDoctor.get(doctorId) || [];
       const cuenta = (estado) => misIndicadas.filter((d) => d.estado === estado).length;
 
+      const recommendationServices = calc.serviciosRecomendados(doctorId);
       const adjustments = ajustesPorDoctor.get(doctorId) || [];
       const adjustmentTotal = sumar(adjustments);
       const commissionTotal = sumar(misLineas);
@@ -2289,6 +2374,7 @@ exports.doctorSummary = async (req, res) => {
         priceIssues: [...new Set(misLineas.filter((l) => l.priceIssue).map((l) => `${l.serviceName}: ${l.priceIssue}`))],
         referralCommission,
         referralServices,
+        recommendationServices,
         referrals: {
           realizadasEnPeriodo: f.referralRealizadas,
           earned: sumar(derivLineas),
@@ -2308,7 +2394,8 @@ exports.doctorSummary = async (req, res) => {
         pendingTotal: +(commissionTotalWithAdjustments - paidTotal).toFixed(2),
         payouts,
         hasConfiguredCommissions: services.some((s) => !!s.commission) || !!patientCommission
-          || !!referralCommission || referralServices.some((s) => !!s.commission),
+          || !!referralCommission || referralServices.some((s) => !!s.commission)
+          || recommendationServices.some((s) => !!s.commission),
       };
     }).sort((a, b) => b.total - a.total || b.commissionTotal - a.commissionTotal);
 
@@ -3740,7 +3827,8 @@ exports.createPayouts = async (req, res) => {
         count: lineas.length,
         lines: [
           ...lineas.map((l) => ({
-            appointment: l.apptId,
+            appointment: l.apptId || null,
+            sale: l.saleId || null,
             kind: l.kind,
             concept: `${fmtDia(l.date)} · ${l.patient} · ${l.serviceName}`,
             amount: l.amount,
@@ -3783,23 +3871,24 @@ const escapeHtml = (v) => String(v ?? '')
   .replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;');
 
-/** Los servicios que recomendó un enfermero, en una tabla de sus PDF (ver nursingRecommendations). */
-const tablaRecomendados = (nurse) => `
+/**
+ * Lo que vendió un enfermero y su comisión por cada venta, para sus PDF. Solo eso, a petición
+ * del usuario (28-12-2026): sin paciente, sucursal ni valor facturado.
+ */
+const tablaRecomendados = (lines) => `
   <table>
     <thead>
-      <tr><th>Fecha</th><th>Factura</th><th>Paciente</th><th>Sucursal</th><th>Servicio</th><th class="num">Cantidad</th><th class="num">Valor facturado</th></tr>
+      <tr><th>Fecha</th><th>Venta</th><th>Servicio</th><th class="num">Cantidad</th><th class="num">Comisión</th></tr>
     </thead>
     <tbody>
-      ${[...nurse.lines].sort((a, b) => new Date(a.date) - new Date(b.date)).map((l) => `<tr>
+      ${[...lines].sort((a, b) => new Date(a.date) - new Date(b.date)).map((l) => `<tr>
         <td>${new Date(l.date).toLocaleDateString('es-EC', { timeZone: 'America/Guayaquil', day: '2-digit', month: '2-digit', year: 'numeric' })}</td>
         <td>${escapeHtml(l.number || '—')}</td>
-        <td>${escapeHtml(l.patient)}</td>
-        <td>${escapeHtml(l.clinic)}</td>
-        <td>${escapeHtml(l.service)}${l.payment === 'Pagada' ? '' : ` — ${escapeHtml(l.payment)}`}</td>
+        <td>${escapeHtml(l.service)}</td>
         <td class="num">${l.quantity}</td>
-        <td class="num">$${l.total.toFixed(2)}</td>
+        <td class="num">${l.commission == null ? 'Sin definir' : `$${l.commission.toFixed(2)}`}</td>
       </tr>`).join('')}
-      <tr><td colspan="5"><b>Total</b></td><td class="num"><b>${nurse.quantity}</b></td><td class="num"><b>$${nurse.total.toFixed(2)}</b></td></tr>
+      <tr><td colspan="3"><b>Total</b></td><td class="num"><b>${lines.reduce((t, l) => t + l.quantity, 0)}</b></td><td class="num"><b>$${lines.reduce((t, l) => t + num(l.commission), 0).toFixed(2)}</b></td></tr>
     </tbody>
   </table>`;
 
@@ -3824,9 +3913,9 @@ exports.nursingRecommendationsPdf = async (req, res) => {
 </style></head><body>
   <div class="header">
     <h1>Servicios recomendados por enfermería</h1>
-    <div>Período: <b>${escapeHtml(dia(req.query.start))} — ${escapeHtml(dia(req.query.end || req.query.start))}</b> &nbsp;·&nbsp; ${summary.quantity} servicios en ${summary.sales} ventas &nbsp;·&nbsp; $${summary.total.toFixed(2)} facturado</div>
+    <div>Período: <b>${escapeHtml(dia(req.query.start))} — ${escapeHtml(dia(req.query.end || req.query.start))}</b> &nbsp;·&nbsp; Servicios vendidos: <b>${summary.quantity}</b> &nbsp;·&nbsp; Comisión: <b>$${summary.commission.toFixed(2)}</b></div>
   </div>
-  ${nurses.length ? nurses.map((n) => `<div class="subtitulo">${escapeHtml(n.name)}</div>${tablaRecomendados(n)}`).join('') : '<p>Sin servicios recomendados en el período.</p>'}
+  ${nurses.length ? nurses.map((n) => `<div class="subtitulo">${escapeHtml(n.name)}</div>${tablaRecomendados(n.lines)}`).join('') : '<p>Sin servicios recomendados en el período.</p>'}
   <div class="footer">Generado el ${new Date().toLocaleString('es-EC', { timeZone: 'America/Guayaquil' })} · Sistema de gestión clínica</div>
 </body></html>`;
     const browser = await require('puppeteer').launch({ headless: 'new', args: ['--no-sandbox', '--disable-setuid-sandbox'] });
@@ -3869,6 +3958,7 @@ exports.doctorReportPdf = async (req, res) => {
     // Only actual commission lines belong in the liquidation PDF.
     const lineas = [...lineasConComision]
       .sort((a, b) => new Date(a.date) - new Date(b.date));
+    const lineasAtencion = lineas.filter((l) => l.kind !== 'recomendacion');
     const ajustes = [...calc.ajustesPorDoctor.entries()]
       .filter(([did]) => !doctorId || did === doctorId)
       .flatMap(([, lista]) => lista);
@@ -3882,17 +3972,15 @@ exports.doctorReportPdf = async (req, res) => {
 
     // Lo que recomendó al facturar («Recomendado por»), con el mismo período y filtros.
     const ymdLocal = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    const recomendados = esEnfermeria(area) && doctorId
-      ? (await require('../services/nursingRecommendations')(
-        { ...req, query: { ...req.query, doctor: doctorId } },
-        { start: ymdLocal(startDate), end: ymdLocal(endDate) },
-      )).nurses[0]
-      : null;
+    const recomendados = calc.recomendadas.filter((r) => !doctorId || r.nurseId === doctorId);
+    // El de enfermería son sus ventas; el detalle de atenciones y los totales, solo si los hay.
+    const conDetalle = !esEnfermeria(area) || lineasAtencion.length > 0;
+    const conTotales = conDetalle || ajustes.length > 0 || totalPagado > 0;
 
     const fmtMoney = (v) => `$${Number(v || 0).toFixed(2)}`;
     const fechaCorta = (d) => new Date(d).toISOString().slice(0, 10).split('-').reverse().join('/');
-    const filasDetalle = lineas.length
-      ? lineas.map((l) => {
+    const filasDetalle = lineasAtencion.length
+      ? lineasAtencion.map((l) => {
           const base = l.kind === 'derivacion'
             ? `Derivación: ${l.serviceName}${l.atendidaPor ? ` (atendió ${l.atendidaPor})` : ''}`
             : l.kind === 'paciente' ? `Paciente atendido: ${l.serviceName}`
@@ -3953,12 +4041,17 @@ exports.doctorReportPdf = async (req, res) => {
   </div>
 
   <div class="meta">
-    Período: <b>${rango}</b> &nbsp;·&nbsp; Estados considerados: ${escapeHtml(estadosLabel)} &nbsp;·&nbsp; Citas en el filtro: ${citasDoctor}
+    Período: <b>${rango}</b>${esEnfermeria(area)
+    ? ` &nbsp;·&nbsp; Servicios vendidos: <b>${recomendados.reduce((t, r) => t + r.quantity, 0)}</b>`
+    : ` &nbsp;·&nbsp; Estados considerados: ${escapeHtml(estadosLabel)} &nbsp;·&nbsp; Citas en el filtro: ${citasDoctor}`}
   </div>
 
-  <div class="subtitulo">Detalle de comisiones</div>
+  ${esEnfermeria(area) ? `<div class="subtitulo">Servicios vendidos (recomendados)</div>
+  ${recomendados.length ? tablaRecomendados(recomendados) : '<p>Sin ventas recomendadas en el período.</p>'}` : ''}
+
+  ${conDetalle ? `<div class="subtitulo">${esEnfermeria(area) ? 'Comisiones por atención' : 'Detalle de comisiones'}</div>` : ''}
   ${calc.lineas.some((l) => (!doctorId || l.doctorId === doctorId) && l.pendingBase) ? '<p><b>Liquidación parcial:</b> hay precios históricos pendientes de verificar. Esas filas no se incluyen en el importe liquidable.</p>' : ''}
-  <table>
+  ${conDetalle ? `<table>
     <thead>
       <tr>
         <th>Fecha</th>
@@ -3970,7 +4063,7 @@ exports.doctorReportPdf = async (req, res) => {
       </tr>
     </thead>
     <tbody>${filasDetalle}</tbody>
-  </table>
+  </table>` : ''}
 
   ${ajustes.length ? `
   <div class="subtitulo">Ajustes manuales</div>
@@ -3985,15 +4078,13 @@ exports.doctorReportPdf = async (req, res) => {
     <tbody>${filasAjustes}</tbody>
   </table>` : ''}
 
-  ${recomendados ? `<div class="subtitulo">Servicios recomendados</div>${tablaRecomendados(recomendados)}` : ''}
-
-  <table class="totales">
+  ${conTotales ? `<table class="totales">
     <tr><td class="lbl">Comisiones del período:</td><td class="val">${fmtMoney(totalComisiones)}</td></tr>
     ${ajustes.length ? `<tr><td class="lbl">Ajustes manuales:</td><td class="val">${fmtMoney(totalAjustes)}</td></tr>` : ''}
     <tr><td class="lbl">Total ganado:</td><td class="val">${fmtMoney(totalGanado)}</td></tr>
     <tr><td class="lbl">Ya pagado:</td><td class="val">${fmtMoney(totalPagado)}</td></tr>
     <tr class="final"><td class="lbl">Pendiente por pagar:</td><td class="val">${fmtMoney(totalPendiente)}</td></tr>
-  </table>
+  </table>` : ''}
 
   <div class="footer">
     Generado el ${new Date().toLocaleString('es-EC', { timeZone: 'America/Guayaquil' })} · Sistema de gestión clínica

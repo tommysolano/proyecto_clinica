@@ -16,6 +16,8 @@ router.put('/doctor-patient-rule', requireSuperAdmin, ctrl.saveDoctorPatientRule
 router.put('/doctor-base', requireSuperAdmin, ctrl.saveDoctorBase);
 // Tarifa por derivación realizada (base o por servicio derivado).
 router.put('/doctor-referral-rule', requireSuperAdmin, ctrl.saveDoctorReferralRule);
+// Tarifa de un enfermero por recomendar (vender) un servicio.
+router.put('/nurse-recommendation-rule', requireSuperAdmin, ctrl.saveNurseRecommendationRule);
 // Doctores (general o especialidad) para los filtros, de una sucursal o de todas.
 router.get('/doctors', requireSuperAdmin, ctrl.doctorOptions);
 router.get('/services', requireSuperAdmin, ctrl.commissionServices);
