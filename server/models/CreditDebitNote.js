@@ -7,8 +7,6 @@ const creditDebitNoteSchema = new mongoose.Schema(
   {
     clinic: { type: mongoose.Schema.Types.ObjectId, ref: 'Clinic', required: true, index: true },
     kind: { type: String, enum: ['NC', 'ND'], required: true }, // NC=crédito, ND=débito
-    // Nota de crédito hecha desde la factura: da de baja lo vendido o solo corrige su precio.
-    tipo: { type: String, enum: ['DEVOLUCION', 'PRECIO'], default: 'DEVOLUCION' },
     direction: { type: String, enum: ['EMITIDA', 'RECIBIDA'], required: true },
     // Documento que modifica
     // Las notas históricas de Contífico pueden no traer el comprobante afectado.

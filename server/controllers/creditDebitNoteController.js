@@ -138,7 +138,7 @@ exports.datosDeFactura = async (req, res) => {
   } catch (e) { responder(res, e); }
 };
 
-/** Crea la nota desde la factura y la envía al SRI. Body: { lineas, motivo, tipo }. */
+/** Crea la nota desde la factura y la envía al SRI. Body: { lineas, motivo }. */
 exports.crearDesdeFactura = async (req, res) => {
   let noteId = null;
   try {
@@ -146,7 +146,7 @@ exports.crearDesdeFactura = async (req, res) => {
     if (!invoice) return res.status(404).json({ message: 'Factura no encontrada' });
     // Antes de mover nada: que haya firma y punto de emisión.
     const preparada = await emision.prepararEmision({ invoice, userId: req.user._id });
-    noteId = await notasDeFactura.registrar({ invoice, lineas: req.body.lineas, motivo: req.body.motivo, tipo: req.body.tipo, userId: req.user._id });
+    noteId = await notasDeFactura.registrar({ invoice, lineas: req.body.lineas, motivo: req.body.motivo, userId: req.user._id });
     const note = await emision.emitir(await CreditDebitNote.findById(noteId), req.user._id, preparada);
     res.status(201).json({ note: sinXml(note), message: emision.mensajeDe(note) });
   } catch (e) {
