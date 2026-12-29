@@ -95,3 +95,47 @@ Pendiente de acceso: XML de la factura **001-001-000000805**, del **03/12/2026**
 identificador Contífico `BXdL1OqxBFRvvleJ`. Su enlace devuelve el inicio de sesión
 de Contífico. Los datos de la factura y su PDF sí están importados. Para completar
 ese archivo hace falta exportarlo desde una sesión autorizada de Contífico.
+
+## Actualizaciones posteriores
+
+Para volver a poner Dermazen al día se usa `refreshDermazenContifico.js`; no hay
+que repetir la carga inicial ni sus fases `exclude-local` y `catalog`. Desde `server/`:
+
+```powershell
+node scripts/refreshDermazenContifico.js backup  --run=AAAA-MM-DD
+node scripts/refreshDermazenContifico.js extract --run=AAAA-MM-DD
+node scripts/refreshDermazenContifico.js preview --run=AAAA-MM-DD
+node scripts/refreshDermazenContifico.js apply   --run=AAAA-MM-DD
+node scripts/refreshDermazenContifico.js payroll --run=AAAA-MM-DD   # barrido completo, solo informa
+# Si aparecen roles nuevos:
+node scripts/refreshDermazenContifico.js payroll --run=AAAA-MM-DD --solo-empleados --commit
+node scripts/refreshDermazenContifico.js payroll-apply --run=AAAA-MM-DD --commit
+node scripts/refreshDermazenContifico.js files   --run=AAAA-MM-DD
+node scripts/downloadDermazenContificoFiles.js
+node scripts/importDermazenContifico.js attach-xml --commit
+node scripts/auditDermazenContifico.js
+```
+
+Cada corrida guarda su respaldo y sus reportes en
+`server/storage/dermazen-contifico/<run>/`. Los productos importados se pisan con
+los datos de Contífico: antes de aplicar hay que comprobar que nadie haya
+vendido, comprado o ajustado inventario de Dermazen en este sistema.
+
+Respecto a la primera carga, la actualización además:
+
+- cierra las cuentas por pagar o cobrar que Contífico ya da por pagadas o anuladas;
+- anula, sin borrarlos, los asientos que ya no existen en Contífico;
+- se detiene si desaparece del origen un documento, cobro o movimiento.
+
+En la vista previa, las retenciones de compras nuevas salen como «Compra sin
+proyección nativa»: se resuelven al aplicar, cuando la compra ya existe.
+
+### Actualización del 28/12/2026
+
+- 35 facturas de venta, 30 documentos de compra, 59 cobros/pagos, 10 movimientos
+  bancarios, 2 de inventario, 29 retenciones, 234 asientos y 2 roles de pago (diciembre, pendientes) nuevos.
+- 10 compras pasaron a pagadas y 1 se anuló en origen (publicidad de Meta por
+  $5.556,70, reemplazada por una liquidación de $5.390,00); su asiento quedó anulado.
+- La auditoría posterior terminó sin diferencias: 1.073 ventas, 261 compras, 3.300
+  asientos y 52 saldos pendientes por $14.203,46.
+- Sigue pendiente el XML de la factura 001-001-000000805.

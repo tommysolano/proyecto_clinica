@@ -5,6 +5,7 @@ const path = require('node:path');
 const mongoose = require('mongoose');
 const { targetClinic } = require('./importDermazenContifico');
 const { decodeCompressedJson } = require('../utils/compressedJson');
+const { contificoProductStatus } = require('../utils/contificoProductStatus');
 const { checksum, parseDate } = require('./migrateContifico');
 const { entryDifference } = require('./auditContificoLedger');
 const cents = (value) => Math.round(Number(value) * 100);
@@ -15,7 +16,9 @@ async function audit() {
   const db = mongoose.connection.db;
   const source = await db.collection('contificorecords').find({ clinic: clinic._id }).batchSize(20000).toArray();
   for (const record of source) record.payload = decodeCompressedJson(record.payloadCompressed);
-  const entities = (name) => source.filter((r) => r.entity === name);
+  // Lo que ya no está en Contífico se conserva archivado, pero no es dato vigente.
+  const absent = (r) => r.projection?.status === 'REVIEW' && (r.projection.warnings || []).some((w) => String(w).startsWith('Ausente de la instantánea'));
+  const entities = (name) => source.filter((r) => r.entity === name && !absent(r));
   const summary = {}, differences = [];
   const diff = (entity, id, field, expected, actual) => differences.push({ entity, id, field, expected, actual });
   const equal = (entity, id, field, expected, actual) => {
@@ -23,13 +26,15 @@ async function audit() {
   };
   for (const r of source) if (checksum(r.payload) !== r.checksum) diff(r.entity, r.externalId, 'archiveChecksum', true, false);
   const collections = {};
-  for (const name of ['sales', 'invoices', 'purchaseinvoices', 'journalentries', 'banktransactions', 'payments', 'products', 'chartofaccounts', 'costcenters', 'retentionvouchers', 'inventorylayers', 'payrolls']) {
+  for (const name of ['sales', 'invoices', 'purchaseinvoices', 'journalentries', 'banktransactions', 'payments', 'products', 'chartofaccounts', 'costcenters', 'retentionvouchers', 'inventorylayers', 'payrolls', 'payables', 'receivables', 'accountbalances', 'inventorymovements']) {
     collections[name] = await db.collection(name).find({ clinic: clinic._id }, name === 'invoices' ? { projection: { xmlAutorizado: 0, xmlFirmado: 0 } } : {}).batchSize(20000).toArray();
   }
   const sourceAccounts = new Map(entities('chart_account').map((r) => [r.externalId, r.payload.codigo]));
   const nativeAccounts = new Map(collections.chartofaccounts.map((r) => [String(r._id), r]));
   const sourceCenters = new Map(entities('cost_center').map((r) => [r.externalId, String(r.payload.codigo)]));
   const nativeCenters = new Map(collections.costcenters.map((r) => [String(r._id), r]));
+  const voidedJournals = collections.journalentries.filter((r) => r.status === 'ANULADO');
+  collections.journalentries = collections.journalentries.filter((r) => r.status !== 'ANULADO');
   const journalByRef = new Map(collections.journalentries.map((r) => [String(r.sourceRef), r]));
   for (const record of entities('journal_entry')) {
     const local = journalByRef.get(String(record._id));
@@ -38,7 +43,7 @@ async function audit() {
     if (result.date || result.lines) diff('journal_entry', record.externalId, 'dateOrLines', null, result);
     equal('journal_entry', record.externalId, 'description', String(record.payload.glosa || `Contifico ${record.externalId}`), local.description);
   }
-  summary.journals = { source: entities('journal_entry').length, local: collections.journalentries.length };
+  summary.journals = { source: entities('journal_entry').length, local: collections.journalentries.length, voided: voidedJournals.length };
   const sourceCodes = new Set(entities('chart_account').map((r) => String(r.payload.codigo)));
   const auxiliary = collections.chartofaccounts.filter((a) => !sourceCodes.has(a.code));
   const auxiliaryIds = new Set(auxiliary.map((a) => String(a._id)));
@@ -66,6 +71,26 @@ async function audit() {
     }
   }
   Object.assign(summary, documentSummary);
+  // Cartera: cada saldo pendiente de origen, abierto aquí por el mismo importe, y nada más.
+  const openRows = [...collections.payables, ...collections.receivables].filter((r) => r.sourceModel === 'ContificoRecord' && ['ABIERTO', 'PARCIAL'].includes(r.status));
+  const openByRef = new Map(openRows.map((r) => [String(r.sourceRef), r]));
+  const pending = entities('document').filter((r) => !r.payload.anulado && Number(r.payload.saldo) > 0.005);
+  for (const record of pending) equal('subledger', record.externalId, 'balance', cents(record.payload.saldo), cents(openByRef.get(String(record._id))?.balance ?? NaN));
+  const pendingRefs = new Set(pending.map((r) => String(r._id)));
+  for (const row of openRows) if (!pendingRefs.has(String(row.sourceRef))) diff('subledger', row.number, 'staleOpen', 0, row.balance);
+  summary.openSubledger = { source: pending.length, local: openRows.length, sourceCents: pending.reduce((s, r) => s + cents(r.payload.saldo), 0), localCents: openRows.reduce((s, r) => s + cents(r.balance), 0) };
+  // Saldos resumidos del mayor frente a los asientos de Contífico, cuenta por cuenta.
+  const ledger = new Map(), codeOf = (id) => nativeAccounts.get(String(id))?.code;
+  for (const record of entities('journal_entry')) for (const d of record.payload.detalles || []) {
+    const key = sourceAccounts.get(String(d.cuenta_id)); ledger.set(key, (ledger.get(key) || 0) + (d.tipo === 'D' ? 1 : -1) * cents(d.valor));
+  }
+  const localLedger = new Map();
+  for (const b of collections.accountbalances) localLedger.set(codeOf(b.account), (localLedger.get(codeOf(b.account)) || 0) + cents(b.debit) - cents(b.credit));
+  for (const code of new Set([...ledger.keys(), ...localLedger.keys()])) equal('account_balance', code, 'balance', ledger.get(code) || 0, localLedger.get(code) || 0);
+  summary.accountBalances = { accounts: ledger.size };
+  const movementRefs = new Set(collections.inventorymovements.map((r) => String(r.sourceRef)));
+  for (const record of entities('inventory_movement')) if (!movementRefs.has(String(record._id))) diff('inventory_movement', record.externalId, 'missing', true, false);
+  summary.inventoryMovements = { source: entities('inventory_movement').length };
   const paymentByKey = new Map(collections.payments.map((r) => [r.idempotencyKey, r]));
   for (const record of entities('transaction')) {
     const row = record.payload;
@@ -94,7 +119,7 @@ async function audit() {
     if (!local) { diff('product', record.externalId, 'missing', true, false); continue; }
     equal('product', record.externalId, 'name', row.nombre, local.name);
     equal('product', record.externalId, 'stock', Number(row.cantidad_stock), local.stock);
-    equal('product', record.externalId, 'active', row.estado === 'A', local.active);
+    equal('product', record.externalId, 'status', contificoProductStatus(row), { active: local.active, disabled: Boolean(local.disabled) });
   }
   summary.products = { source: entities('product').length, matched: entities('product').filter((r) => productByCode.has(r.payload.codigo)).length };
   const retentionByPurchase = new Map(collections.retentionvouchers.map((r) => [String(r.purchaseInvoice), r]));

@@ -11,7 +11,7 @@ const Clinic = require('../models/Clinic');
 const Record = require('../models/ContificoRecord');
 const { Projector } = require('../scripts/migrateContificoProject');
 const { targetClinic, CLINIC_ID } = require('../scripts/importDermazenContifico');
-const { retentionFields, excludeLocalFinancial, attachSourceXml, reconcileLocalCatalog } = require('../services/contificoDermazenExtras');
+const { retentionFields, excludeLocalFinancial, attachSourceXml, reconcileLocalCatalog, closeSettledSubledger, voidMissingJournals } = require('../services/contificoDermazenExtras');
 const { ObjectId } = H.mongoose.Types;
 test.before(H.startDb);
 test.after(H.stopDb);
@@ -125,4 +125,46 @@ test('personas de Contífico enlazan fichas compartidas sin sobrescribir nombres
   assert.equal(String(created.clinic), String(clinic._id));
   assert.equal(await Patient.countDocuments(), 2);
   assert.equal((await targetClinic()).name, 'Dermazen');
+});
+
+test('una nueva carga cierra solo la cartera que Contífico ya da por pagada o anulada', async () => {
+  const Payable = require('../models/Payable');
+  const clinic = { _id: new ObjectId() }, foreign = { _id: new ObjectId() };
+  const seed = async (owner, id, payload, extra = {}) => {
+    const record = await Record.create({ clinic: owner._id, entity: 'document', externalId: id, checksum: id,
+      payloadCompressed: zlib.gzipSync(JSON.stringify(payload)) });
+    return Payable.create({ clinic: owner._id, party: { model: 'Supplier', name: 'P' }, sourceModel: 'ContificoRecord', sourceRef: record._id,
+      docType: 'FACTURA', number: id, issueDate: new Date(), total: 100, applied: 0, balance: 100, status: 'ABIERTO', ...extra });
+  };
+  const paid = await seed(clinic, 'pagada', { total: '100.00', saldo: '0.00' });
+  const voided = await seed(clinic, 'anulada', { total: '100.00', saldo: '100.00', anulado: true });
+  const open = await seed(clinic, 'abierta', { total: '100.00', saldo: '40.00' });
+  const unknown = await seed(clinic, 'sin-saldo', { total: '100.00', saldo: null });
+  const other = await seed(foreign, 'ajena', { total: '100.00', saldo: '0.00' });
+  assert.equal((await closeSettledSubledger({ clinic })).payables.closed.length, 2);
+  assert.equal((await Payable.findById(paid._id)).status, 'ABIERTO', 'La vista previa no escribe');
+  await closeSettledSubledger({ clinic, commit: true });
+  const state = async (row) => { const r = await Payable.findById(row._id).lean(); return [r.status, r.balance, r.applied]; };
+  assert.deepEqual(await state(paid), ['PAGADO', 0, 100]);
+  assert.deepEqual(await state(voided), ['ANULADO', 0, 0]);
+  for (const row of [open, unknown, other]) assert.deepEqual(await state(row), ['ABIERTO', 100, 0]);
+});
+
+test('el asiento que ya no está en Contífico se anula sin borrarse y exige una extracción completa', async () => {
+  const JournalEntry = require('../models/JournalEntry');
+  const clinic = { _id: new ObjectId() }, current = new ObjectId(), account = new ObjectId();
+  const lines = [{ account, accountCode: '1', accountName: 'A', debit: 5, credit: 0 }, { account, accountCode: '2', accountName: 'B', debit: 0, credit: 5 }];
+  const seed = async (id, migrationRun) => {
+    const record = await Record.create({ clinic: clinic._id, entity: 'journal_entry', externalId: id, checksum: id, migrationRun, payloadCompressed: zlib.gzipSync('{}') });
+    return JournalEntry.create({ clinic: clinic._id, number: `CTF-${id}`, date: new Date(), description: id, source: 'MIGRACION',
+      sourceModel: 'ContificoRecord', sourceRef: record._id, lines, totalDebit: 5, totalCredit: 5, status: 'CONTABILIZADO' });
+  };
+  const gone = await seed('ausente', new ObjectId()), alive = await seed('vigente', current);
+  const snapshot = { _id: current, status: 'COMPLETED', stages: [{ name: 'journal_entries', status: 'COMPLETED' }] };
+  await assert.rejects(voidMissingJournals({ clinic, snapshot: { ...snapshot, stages: [{ name: 'journal_entries', status: 'INCOMPLETE' }] }, commit: true }), /completa/);
+  assert.equal((await voidMissingJournals({ clinic, snapshot })).voided.length, 1);
+  assert.equal((await JournalEntry.findById(gone._id)).status, 'CONTABILIZADO');
+  await voidMissingJournals({ clinic, snapshot, commit: true });
+  assert.equal((await JournalEntry.findById(gone._id)).status, 'ANULADO');
+  assert.equal((await JournalEntry.findById(alive._id)).status, 'CONTABILIZADO');
 });

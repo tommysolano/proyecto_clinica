@@ -215,4 +215,51 @@ async function reconcileLocalCatalog({ clinic, snapshot, commit = false }) {
   if (commit) await db.collection('products').updateOne({ clinic: clinic._id, code: 'CTF-ITEM-MANUAL' }, { $set: { active: false } });
   return result;
 }
-module.exports = { retentionFields, importRetentions, excludeLocalFinancial, attachSourceXml, reconcileLocalCatalog };
+/**
+ * Cierra la CxC/CxP que una carga anterior dejó abierta y que Contífico ya da por
+ * pagada o anulada. La proyección completa solo escribe documentos CON saldo, así
+ * que sin este paso una deuda saldada en origen seguiría abierta para siempre.
+ */
+async function closeSettledSubledger({ clinic, commit = false }) {
+  const result = { commit };
+  for (const [key, Model] of [['receivables', require('../models/Receivable')], ['payables', require('../models/Payable')]]) {
+    const open = await Model.find({ clinic: clinic._id, sourceModel: 'ContificoRecord', status: { $in: ['ABIERTO', 'PARCIAL'] } }).lean();
+    const records = await Record.find({ clinic: clinic._id, entity: 'document', _id: { $in: open.map((row) => row.sourceRef) } })
+      .select('payloadCompressed').lean();
+    const payloads = new Map(records.map((record) => [String(record._id), decodeCompressedJson(record.payloadCompressed)]));
+    const operations = [], closed = [];
+    for (const row of open) {
+      const source = payloads.get(String(row.sourceRef));
+      if (!source || source.saldo === null || source.saldo === '' || !Number.isFinite(Number(source.saldo))) continue;
+      if (Number(source.saldo) > 0.005 && !source.anulado) continue;
+      const total = Math.max(0, centsValue(source.total) / 100), status = source.anulado ? 'ANULADO' : 'PAGADO';
+      closed.push({ number: row.number, previousBalance: row.balance, status });
+      operations.push({ updateOne: { filter: { _id: row._id, clinic: clinic._id },
+        update: { $set: { total, applied: source.anulado ? 0 : total, balance: 0, status } } } });
+    }
+    if (commit && operations.length) await Model.bulkWrite(operations, { ordered: false });
+    result[key] = { open: open.length, closed };
+  }
+  return result;
+}
+/**
+ * Asientos que ya no están en Contífico (p. ej. los de una compra anulada allí).
+ * Se ANULAN, no se borran: salen de los saldos y reportes, pero queda el rastro.
+ * Solo se admite una instantánea completa: con una parcial se anularían asientos vivos.
+ */
+async function voidMissingJournals({ clinic, snapshot, commit = false }) {
+  const Journal = require('../models/JournalEntry');
+  const stage = (snapshot?.stages || []).find((row) => row.name === 'journal_entries');
+  assert.ok(snapshot?.status === 'COMPLETED' && stage?.status === 'COMPLETED', 'Falta una extracción completa de asientos');
+  const stale = await Record.find({ clinic: clinic._id, entity: 'journal_entry', migrationRun: { $ne: snapshot._id } }).select('_id externalId').lean();
+  const filter = { clinic: clinic._id, sourceModel: 'ContificoRecord', source: 'MIGRACION', status: 'CONTABILIZADO', sourceRef: { $in: stale.map((row) => row._id) } };
+  const entries = await Journal.find(filter).select('number date description totalDebit').lean();
+  if (commit && stale.length) {
+    await Journal.updateMany(filter, { $set: { status: 'ANULADO', reversedAt: new Date() } });
+    await Record.updateMany({ _id: { $in: stale.map((row) => row._id) }, clinic: clinic._id }, { $set: {
+      'projection.status': 'REVIEW', 'projection.projectedAt': new Date(),
+      'projection.warnings': [`Ausente de la instantánea Contífico ${snapshot._id}; asiento anulado.`] } });
+  }
+  return { commit, missing: stale.length, voided: entries };
+}
+module.exports = { retentionFields, importRetentions, excludeLocalFinancial, attachSourceXml, reconcileLocalCatalog, closeSettledSubledger, voidMissingJournals };

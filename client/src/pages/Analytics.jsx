@@ -802,8 +802,7 @@ function PestanaResultados({ programas, onCambio, irAProgramas }) {
       ) : (
         <>
           <div className="grid gap-3 grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
-            <Kpi label="Inversión en publicidad" valor={money(total.gasto)} sub={subGasto} />
-            <KpiImpuestos r={total} tasa={data?.tasaImpuesto} />
+            <KpiInversion r={total} tasa={data?.tasaImpuesto} sub={subGasto} />
             <Kpi
               label="Chats de anuncios"
               valor={data?.chatsAnuncios?.total ?? total.chats}
@@ -926,9 +925,9 @@ function PestanaResultados({ programas, onCambio, irAProgramas }) {
   );
 }
 
-function Kpi({ label, valor, sub }) {
+function Kpi({ label, valor, sub, className = '' }) {
   return (
-    <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 min-w-0">
+    <div className={`bg-white border border-slate-200 rounded-xl px-4 py-3 min-w-0 ${className}`}>
       <div className="text-xs text-slate-500">{label}</div>
       <div className="text-xl font-bold text-slate-800 mt-0.5 break-words">{valor}</div>
       {sub && <div className="text-[11px] text-slate-400 mt-0.5">{sub}</div>}
@@ -936,9 +935,21 @@ function Kpi({ label, valor, sub }) {
   );
 }
 
-/** El impuesto que se suma a la publicidad, con la inversión ya completa. */
-function KpiImpuestos({ r, tasa }) {
-  return <Kpi label={`Impuestos (${pct1(tasa)})`} valor={money(r.impuestos)} sub={`inversión total ${money(r.gastoTotal)}`} />;
+/** Lo que costó la publicidad con impuestos en grande y, debajo, de dónde sale. Ocupa dos columnas. */
+function KpiInversion({ r, tasa, sub }) {
+  return (
+    <Kpi
+      className="col-span-2"
+      label="Inversión total"
+      valor={money(r.gastoTotal)}
+      sub={(
+        <>
+          <span className="block text-slate-600">{money(r.gasto)} de publicidad + {money(r.impuestos)} de impuestos ({pct1(tasa)})</span>
+          {sub && <span className="block">{sub}</span>}
+        </>
+      )}
+    />
+  );
 }
 
 /** Las columnas numéricas comunes a programa, anuncio y «sin programa». */
@@ -991,8 +1002,7 @@ function VistaPrograma({ p, subGasto, data, desde, hasta, por }) {
   return (
     <div className="space-y-4">
       <div className="grid gap-3 grid-cols-2 lg:grid-cols-4">
-        <Kpi label="Inversión" valor={money(p.gasto)} sub={subGasto} />
-        <KpiImpuestos r={p} tasa={data?.tasaImpuesto} />
+        <KpiInversion r={p} tasa={data?.tasaImpuesto} sub={subGasto} />
         <Kpi label="Chats" valor={p.chats} sub="llegaron por sus anuncios" />
         <Kpi label="Citas" valor={p.citas} sub={costoPorCita === null ? '' : `${money(costoPorCita)} por cita`} />
         <Kpi
