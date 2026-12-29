@@ -908,3 +908,67 @@ test('D10) toma por Excel (dic-2026): de -2 en el sistema a 3 contados, el stock
   ok(await confirmar(clinicId, userId, pc._id, { date: '2026-06-15' }));
   assert.equal((await kardex.currentStock({ clinicId, product: prod._id, warehouse: A._id })).qty, 3, 'queda exactamente lo contado');
 });
+
+test('D16) reporte de la toma: faltantes, sobrantes y lo no contado, igual en borrador que ya confirmada', async () => {
+  const ExcelJS = require('exceljs');
+  const { Writable } = require('node:stream');
+  const { clinicId, userId, A, prod, otro } = await tomaSetup();
+  const tercero = await H.makeProduct(clinicId, { code: 'P3', name: 'Tercero' });
+  const cuarto = await H.makeProduct(clinicId, { code: 'P4', name: 'Cuarto' });
+  for (const [p, qty] of [[prod, 10], [otro, 4], [tercero, 7], [cuarto, 6]]) {
+    await entrada(clinicId, userId, { product: p, warehouse: A, qty, cost: 5, date: d('2026-06-01') });
+  }
+  const pc = ok(await iniciar(clinicId, userId, { warehouse: String(A._id) }));
+  ok(await run(ctrl.updateCount, H.mockReq(clinicId, userId, { items: [
+    { product: String(prod._id), countedQty: 8, counted: true, notes: 'dos rotos' },
+    { product: String(otro._id), countedQty: 5, counted: true },
+    { product: String(tercero._id), countedQty: 7, counted: true },
+  ] }, { params: { id: String(pc._id) } })));
+
+  const bajar = async (role) => {
+    const chunks = [];
+    const res = new Writable({ write(c, _e, cb) { chunks.push(Buffer.from(c)); cb(); } });
+    res.setHeader = () => {};
+    res.status = () => res;
+    res.json = (p) => { throw new Error(JSON.stringify(p)); };
+    const fin = new Promise((resolve) => res.on('finish', resolve));
+    await ctrl.countReport(H.mockReq(clinicId, userId, {}, { role, params: { id: String(pc._id) } }), res);
+    await fin;
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(Buffer.concat(chunks));
+    const leer = (hoja, clave) => {
+      const filas = [];
+      let cab = null;
+      wb.getWorksheet(hoja).eachRow((row) => {
+        const v = row.values.slice(1);
+        if (cab) filas.push(Object.fromEntries(cab.map((h, i) => [h, v[i] ?? null])));
+        else if (v[0] === clave) cab = v;
+      });
+      return { cab, filas };
+    };
+    return { wb, dif: leer('Faltantes y sobrantes', 'Código'), todos: leer('Todos los productos', 'Código'), resumen: leer('Resumen', 'Resultado') };
+  };
+  const comprobar = ({ dif, todos, resumen }) => {
+    assert.deepEqual(dif.filas.slice(0, 2).map((f) => [f['Código'], f['Stock del sistema'], f.Contado, f.Diferencia, f.Estado, f['Valor de la diferencia']]),
+      [['P1', 10, 8, -2, 'Faltante', -10], ['P2', 4, 5, 1, 'Sobrante', 5]]);
+    assert.equal(dif.filas[0]['Observación'], 'dos rotos');
+    assert.equal(dif.filas.length, 3, 'dos productos y la fila de totales');
+    const de = (c) => todos.filas.find((f) => f['Código'] === c);
+    assert.equal(de('P3').Estado, 'Sin diferencia');
+    assert.deepEqual([de('P4').Estado, de('P4').Contado, de('P4').Diferencia], ['Sin contar', null, null], 'lo no contado no es un faltante');
+    assert.deepEqual(resumen.filas.slice(0, 4).map((f) => [f.Resultado, f.Productos, f.Unidades, f['Valor al costo']]),
+      [['Faltantes', 1, 2, 10], ['Sobrantes', 1, 1, 5], ['Sin diferencia', 1, null, null], ['Sin contar', 1, null, null]]);
+  };
+  comprobar(await bajar('admin'));
+  assert.equal((await kardex.currentStock({ clinicId, product: prod._id, warehouse: A._id })).qty, 10, 'descargar no ajusta nada');
+
+  // Quien no ve costos recibe las cantidades y ningún importe.
+  const sinCostos = await bajar('cajero');
+  assert.ok(![...sinCostos.dif.cab, ...sinCostos.resumen.cab].some((h) => /costo|valor/i.test(h)));
+  assert.equal(sinCostos.dif.filas[0].Diferencia, -2);
+  sinCostos.wb.eachSheet((ws) => ws.eachRow((row) => assert.ok(!/\$/.test(JSON.stringify(row.values)))));
+
+  // Confirmada: el sistema ya dice lo contado, pero el reporte conserva la diferencia que hubo.
+  ok(await confirmar(clinicId, userId, pc._id, { date: '2026-06-15' }));
+  comprobar(await bajar('admin'));
+});

@@ -1797,6 +1797,17 @@ exports.downloadCountSheet = async (req, res) => {
   } catch (e) { res.status(e.status || 500).json({ message: e.message }); }
 };
 
+/** Reporte de faltantes y sobrantes de una toma (borrador o confirmada), con los permisos de `getCount`. */
+exports.countReport = async (req, res) => {
+  try {
+    const { captureJson, sendWorkbook } = require('../utils/excelReport');
+    const toma = await captureJson(exports.getCount, req);
+    const productos = await Product.find({ _id: { $in: toma.items.map((it) => it.product) } }).select('unit').lean();
+    const wb = require('../services/countReport').libroDeToma(toma, new Map(productos.map((p) => [String(p._id), p.unit])));
+    await sendWorkbook(res, wb, `diferencias_${toma.code}.xlsx`);
+  } catch (e) { res.status(e.status || 500).json({ message: e.message }); }
+};
+
 exports.uploadCountSheet = async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ message: 'Adjunta el Excel de la toma' });

@@ -49,6 +49,8 @@ router.put('/counts/:id', verInventario, requireCap('count.edit'), c.updateCount
 // Toma por Excel: se descarga lo que dice el sistema y se sube lo contado.
 router.post('/counts/:id/refresh', verInventario, requireCap('inventory.view'), c.refreshCount);
 router.get('/counts/:id/sheet.xlsx',verInventario, requireCap('inventory.view'), c.downloadCountSheet);
+// Resultado de la toma: sistema, contado, faltantes y sobrantes (los costos, solo si el rol los ve).
+router.get('/counts/:id/report.xlsx', verInventario, requireCap('inventory.view'), c.countReport);
 router.post('/counts/:id/sheet', verInventario, requireCap('count.edit'), c.uploadMiddleware, c.uploadCountSheet);
 router.post('/counts/:id/confirm', verInventario, requireCap('count.confirm'), c.confirmCount);
 // Eliminar un BORRADOR (no movió nada todavía). Quien puede confirmar tomas, puede descartarlas.

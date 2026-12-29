@@ -9,13 +9,14 @@ import Field from '../../components/Field';
 import JournalEntryViewModal from '../../components/JournalEntryViewModal';
 import {
   HiOutlinePlus, HiOutlineClipboardDocumentCheck, HiOutlineCheck, HiOutlineDocumentText,
-  HiOutlineMagnifyingGlass, HiOutlineTrash,
+  HiOutlineMagnifyingGlass, HiOutlineTrash, HiOutlineArrowDownTray,
 } from 'react-icons/hi2';
 import { useAuth } from '../../context/AuthContext';
 import { fmt, fmtDate, today } from './_utils';
 import NumericInput from '../../components/NumericInput';
 import DateInput from '../../components/DateInput';
 import { soloActivos } from '../../utils/activeUsers';
+import { downloadFile } from '../../utils/download';
 import CountSelectionNotice from './CountSelectionNotice';
 
 /**
@@ -138,6 +139,17 @@ export default function PhysicalCounts() {
     } catch (e) { toast.error(e.response?.data?.message || 'Error'); return null; }
   };
 
+  /** Excel de faltantes y sobrantes. En borrador se guarda antes: el reporte sale de lo guardado. */
+  const descargarReporte = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (selected.status === 'BORRADOR' && !await guardar()) return;
+      await downloadFile(`/inventory-advanced/counts/${selected._id}/report.xlsx`, { filename: `diferencias_${selected.code}.xlsx` });
+    } catch (e) { toast.error(e.message || 'No se pudo descargar el reporte'); }
+    finally { setBusy(false); }
+  };
+
   /** Resumen que se muestra ANTES de confirmar: nadie ajusta el inventario a ciegas. */
   const resumen = useMemo(() => {
     if (!selected) return null;
@@ -254,7 +266,13 @@ export default function PhysicalCounts() {
                   {selected.status === 'BORRADOR' && ' · «Stock del sistema» = lo que el sistema tiene ahora en la bodega'}
                 </p>
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
+                {selected.items.some((it) => it.counted) && (
+                  <button onClick={descargarReporte} disabled={busy} title="Descargar lo faltante y lo sobrante en Excel"
+                    className="px-3 py-1.5 bg-slate-700 text-white rounded-lg text-sm flex items-center gap-1 disabled:opacity-50">
+                    <HiOutlineArrowDownTray className="w-4 h-4" /> Reporte de diferencias
+                  </button>
+                )}
                 {selected.status !== 'BORRADOR' && (
                   <button onClick={() => setViewEntry(selected)}
                     className="px-3 py-1.5 bg-emerald-50 text-emerald-700 rounded-lg text-sm flex items-center gap-1">

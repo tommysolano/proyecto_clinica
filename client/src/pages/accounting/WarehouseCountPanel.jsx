@@ -9,6 +9,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { fmt, fmtDate, today } from './_utils';
 import { downloadFile } from '../../utils/download';
+import ExcelButton from '../../components/ExcelButton';
 import CountSelectionNotice from './CountSelectionNotice';
 
 /**
@@ -249,8 +250,12 @@ export default function WarehouseCountPanel({ warehouses, initialWarehouse = '',
             {toma && (
               <button onClick={descargar}
                 className="px-4 py-2 bg-white border border-emerald-300 text-emerald-700 rounded-xl flex items-center gap-2">
-                <HiOutlineArrowDownTray /> Descargar Excel
+                <HiOutlineArrowDownTray /> Hoja para contar
               </button>
+            )}
+            {toma && totales.contados > 0 && (
+              <ExcelButton url={`/inventory-advanced/counts/${toma._id}/report.xlsx`} filename={`diferencias_${toma.code}.xlsx`}
+                label="Reporte de diferencias" title="Descargar lo faltante y lo sobrante de esta toma" />
             )}
             {esBorrador && (
               <>
@@ -276,8 +281,8 @@ export default function WarehouseCountPanel({ warehouses, initialWarehouse = '',
         </div>
         <p className="text-xs text-slate-500">
           1) <b>Inicia la toma</b> (de toda la bodega o de una sola categoría: entonces el Excel trae solo esos productos y los demás no se tocan).
-          2) <b>Descarga el Excel</b> y llena la columna amarilla «Toma física» con lo que cuentas.
-          3) <b>Súbelo</b>: aquí verás lo del sistema junto a lo contado.
+          2) <b>Descarga la hoja para contar</b> y llena la columna amarilla «Toma física» con lo que cuentas.
+          3) <b>Súbelo</b>: aquí verás lo del sistema junto a lo contado, y con «Reporte de diferencias» descargas lo faltante y lo sobrante.
           Al <b>aprobar</b> la toma, el stock del sistema de cada producto contado queda igual a lo contado.
         </p>
       </div>
