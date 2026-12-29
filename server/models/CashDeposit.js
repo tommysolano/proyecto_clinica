@@ -22,6 +22,11 @@ const cashDepositItemSchema = new mongoose.Schema(
     party: { type: String, default: '' },
     // Importe EN EFECTIVO de ese documento (en una venta mixta no es su total).
     amount: { type: Number, required: true, min: 0 },
+    // De qué sucursal es el documento y de qué CAJA salió el efectivo (dic-2026). El nombre se
+    // guarda: la caja puede renombrarse o cambiar de persona y el depósito no debe cambiar.
+    clinic: { type: mongoose.Schema.Types.ObjectId, ref: 'Clinic', default: null },
+    caja: { type: mongoose.Schema.Types.ObjectId, ref: 'PuntoEmision', default: null },
+    cajaNombre: { type: String, default: '' },
   },
   { _id: false }
 );
@@ -41,6 +46,22 @@ const cashDepositSchema = new mongoose.Schema(
     manualReason: { type: String, default: '' },
     total: { type: Number, required: true, default: 0 },
     journalEntry: { type: mongoose.Schema.Types.ObjectId, ref: 'JournalEntry', default: null },
+    /**
+     * DEPÓSITO DE VARIAS CAJAS (dic-2026). Es una sola papeleta y un solo movimiento de banco,
+     * pero el efectivo puede salir de cajas de distintas sucursales y cada sucursal lleva su
+     * libro: hay un asiento por sucursal, con lo que aportó. `clinic` es la sucursal desde
+     * la que se registró; `clinics`, las que aportaron efectivo.
+     */
+    clinics: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Clinic' }], default: [], index: true },
+    journalEntries: {
+      type: [{
+        _id: false,
+        clinic: { type: mongoose.Schema.Types.ObjectId, ref: 'Clinic' },
+        entry: { type: mongoose.Schema.Types.ObjectId, ref: 'JournalEntry' },
+        amount: { type: Number, default: 0 },
+      }],
+      default: [],
+    },
     bankTransaction: { type: mongoose.Schema.Types.ObjectId, ref: 'BankTransaction', default: null },
     status: { type: String, enum: ['REGISTRADO', 'ANULADO'], default: 'REGISTRADO' },
     voidReason: { type: String, default: '' },

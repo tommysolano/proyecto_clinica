@@ -389,7 +389,7 @@ async function listarSalidas(clinicId, query = {}, { puedeAnularDepositos = fals
   const [movs, deps] = await Promise.all([
     idsMov.length ? CashMovement.find({ clinic, _id: { $in: idsMov } }).select('type voided createdBy').lean() : [],
     idsDep.length
-      ? CashDeposit.find({ clinic, _id: { $in: idsDep } })
+      ? CashDeposit.find({ _id: { $in: idsDep } })
         .select('number status voucherNumber bankAccount').populate('bankAccount', 'name bank').lean()
       : [],
   ]);

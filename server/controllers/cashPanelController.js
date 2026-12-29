@@ -80,7 +80,10 @@ exports.salidas = async (req, res) => {
 exports.depositos = async (req, res) => {
   try {
     const { from, to, start, end } = periodoDe(req.query);
-    const items = await CashDeposit.find({ clinic: req.clinicId, date: { $gte: start, $lte: end } })
+    // También los registrados desde otra sucursal que llevan efectivo de esta (varias cajas).
+    const items = await CashDeposit.find({
+      $or: [{ clinic: req.clinicId }, { clinics: req.clinicId }], date: { $gte: start, $lte: end },
+    })
       .populate('bankAccount', 'name bank accountNumber')
       .populate('createdBy', 'name')
       .populate('journalEntry', 'number date')

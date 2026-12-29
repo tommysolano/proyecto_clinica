@@ -10,7 +10,8 @@ const AccountBalance = require('../models/AccountBalance');
 const mongoose = require('mongoose');
 const { createEntry, reverseEntry, runInTransaction, assertPeriodOpen } = require('../utils/accounting');
 const { getAccount } = require('../utils/accountMap');
-const { normalizeSalePayments } = require('../services/salePayments');
+const { puedeElegirCaja, operadorDeCaja } = require('../middleware/cajaSeleccionada');
+const { efectivoDeVenta, rangoDeDias, nombreDeCaja, cajasDeEmpresa, cajaPorUsuario, pendientesPorCaja } = require('../services/cashDepositPending');
 const {
   readIdempotencyKey, fingerprint, assertSameFingerprint, normalize: N,
 } = require('../utils/idempotency');
@@ -46,14 +47,33 @@ function fechaOperacion(valor) {
   return esHoy ? ahora : new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0, 0);
 }
 
-/** Numeración atómica por clínica y año (misma técnica que liquidaciones y lotes). */
-async function nextDepositNumber(clinicId, session) {
+/**
+ * SUCURSALES QUE ALCANZA QUIEN DEPOSITA (dic-2026). El super administrador y contabilidad
+ * trabajan con las cajas de toda la EMPRESA (la misma regla de «Caja e ingresos»); los demás,
+ * solo con el efectivo de su sucursal activa.
+ */
+async function alcance(req) {
+  if (!puedeElegirCaja(req)) return [String(req.clinicId)];
+  return require('../utils/planEmpresa').hermanas(req.clinicId);
+}
+
+/** Depósitos registrados en esas sucursales o que llevan efectivo de ellas. */
+const deSucursales = (ids) => ({ $or: [{ clinic: { $in: ids } }, { clinics: { $in: ids } }] });
+
+/**
+ * Numeración atómica por EMPRESA y año: el listado reúne los depósitos de todas las
+ * sucursales y dos con el mismo número no se distinguirían.
+ */
+async function nextDepositNumber(clinicaActiva, session) {
+  const { clinicaDelPlan, hermanas } = require('../utils/planEmpresa');
+  const clinicId = await clinicaDelPlan(clinicaActiva);
+  const sedes = await hermanas(clinicaActiva);
   const year = new Date().getFullYear();
   const key = `cash-deposit-${year}`;
   const prefix = `DEP-${year}-`;
   const existing = await Counter.findOne({ clinic: clinicId, key }).session(session || null);
   if (!existing) {
-    const last = await CashDeposit.findOne({ clinic: clinicId, number: new RegExp(`^${prefix}`) })
+    const last = await CashDeposit.findOne({ clinic: { $in: sedes }, number: new RegExp(`^${prefix}`) })
       .sort({ number: -1 }).select('number').session(session || null);
     const start = last ? (parseInt(String(last.number).match(/(\d+)$/)?.[1] || '0', 10) || 0) : 0;
     try { await Counter.create([{ clinic: clinicId, key, seq: start }], { session: session || undefined }); }
@@ -67,32 +87,27 @@ async function nextDepositNumber(clinicId, session) {
   return `${prefix}${String(updated.seq).padStart(5, '0')}`;
 }
 
-/** Parte EN EFECTIVO de una venta (en una venta mixta no es su total). */
-function efectivoDeVenta(sale) {
-  const { rows } = normalizeSalePayments(sale);
-  return round2(rows.filter((r) => r.method === 'efectivo').reduce((s, r) => s + r.amount, 0));
-}
-
 // La ruta histórica collectSale registra el abono en un asiento COBRO sin crear Payment.
 // Se ofrece como documento independiente; los abonos transferidos ya están en Banco.
-async function directCashCollections(clinicId, range = {}, session = null) {
-  const query = JournalEntry.find({ clinic: clinicId, source: 'COBRO', sourceModel: 'Sale',
+async function directCashCollections(clinicas, range = {}, session = null) {
+  const ids = [].concat(clinicas);
+  const query = JournalEntry.find({ clinic: { $in: ids }, source: 'COBRO', sourceModel: 'Sale',
     sourceAction: /^COLLECT:/, status: 'CONTABILIZADO', isReversed: false, cashDeposit: null,
     ...(Object.keys(range).length ? { date: range } : {}) })
-    .select('_id number date sourceRef lines').sort({ date: 1 }).lean();
+    .select('_id clinic number date sourceRef lines createdBy').sort({ date: 1 }).lean();
   const entries = await (session ? query.session(session) : query);
   if (!entries.length) return [];
-  const bankQuery = BankTransaction.find({ clinic: { $in: await require('../utils/bancosEmpresa').sedesEmpresa(clinicId) }, journalEntry: { $in: entries.map((e) => e._id) }, voided: false })
+  const bankQuery = BankTransaction.find({ clinic: { $in: await require('../utils/bancosEmpresa').sedesEmpresa(ids[0]) }, journalEntry: { $in: entries.map((e) => e._id) }, voided: false })
     .select('journalEntry').lean();
   const bankTx = await (session ? bankQuery.session(session) : bankQuery);
   const bankIds = new Set(bankTx.map((b) => String(b.journalEntry)));
-  const saleQuery = Sale.find({ clinic: clinicId, _id: { $in: entries.map((e) => e.sourceRef) }, status: 'completada' })
+  const saleQuery = Sale.find({ clinic: { $in: ids }, _id: { $in: entries.map((e) => e.sourceRef) }, status: 'completada' })
     .select('_id saleNumber clientName').lean();
   const sales = await (session ? saleQuery.session(session) : saleQuery);
   const saleMap = new Map(sales.map((s) => [String(s._id), s]));
   return entries.filter((e) => !bankIds.has(String(e._id)) && saleMap.has(String(e.sourceRef)))
     .map((e) => ({ docModel: 'JournalEntry', docRef: e._id,
-      sourceSale: e.sourceRef,
+      sourceSale: e.sourceRef, clinic: e.clinic, createdBy: e.createdBy,
       number: saleMap.get(String(e.sourceRef)).saleNumber || e.number,
       docDate: e.date, party: saleMap.get(String(e.sourceRef)).clientName || '',
       amount: round2(e.lines?.reduce((n, l) => n + Number(l.debit || 0), 0)) }))
@@ -110,7 +125,7 @@ async function manualCashAvailable(clinicId, session = null) {
   const querySales = Sale.find({
     clinic: clinicId, status: 'completada', cashDeposit: null,
     $or: [{ paymentMethod: 'efectivo' }, { 'payments.method': 'efectivo' }],
-  }).select('paymentMethod payments total');
+  }).select('paymentMethod payments total balance');
   const queryPayments = Payment.find({
     clinic: clinicId, type: 'COBRO', method: 'EFECTIVO', status: 'REGISTRADO', cashDeposit: null,
   }).select('total');
@@ -129,17 +144,25 @@ async function manualCashAvailable(clinicId, session = null) {
  * en ningún depósito.
  *
  * GET /cash-deposits/pending?cutDate=&startDate=
+ *
+ * Con `porCaja=1` (página de Depósitos) trae el efectivo de todas las cajas que alcanza quien
+ * pregunta, con la caja de cada documento; `importadas=1` suma lo importado de Contífico.
  */
 exports.pending = async (req, res) => {
   try {
-    const hasta = req.query.cutDate
-      ? new Date(`${String(req.query.cutDate).slice(0, 10)}T23:59:59.999`)
-      : null;
-    const desde = req.query.startDate ? new Date(req.query.startDate) : null;
-
-    const rangoVenta = {};
-    if (desde) rangoVenta.$gte = desde;
-    if (hasta) rangoVenta.$lte = hasta;
+    if (req.query.porCaja) {
+      return res.json(await pendientesPorCaja({
+        clinicId: req.clinicId,
+        clinicIds: await alcance(req),
+        desde: req.query.startDate,
+        hasta: req.query.cutDate,
+        conImportadas: ['1', 'true'].includes(String(req.query.importadas)),
+        cobrosDirectos: directCashCollections,
+      }));
+    }
+    const rangoVenta = rangoDeDias(req.query.startDate, req.query.cutDate);
+    const desde = rangoVenta.$gte;
+    const hasta = rangoVenta.$lte;
 
     const filtroVenta = {
       clinic: req.clinicId,
@@ -161,7 +184,7 @@ exports.pending = async (req, res) => {
 
     const [ventas, cobros] = await Promise.all([
       Sale.find(filtroVenta)
-        .select('saleNumber createdAt clientName total paymentMethod payments patient')
+        .select('saleNumber createdAt clientName total balance paymentMethod payments patient')
         .populate('patient', 'firstName lastName')
         .sort({ createdAt: 1 })
         .limit(2000)
@@ -209,18 +232,14 @@ exports.pending = async (req, res) => {
 exports.list = async (req, res) => {
   try {
     const { bankAccount, startDate, endDate, status, q } = req.query;
-    const filter = { clinic: req.clinicId };
+    const filter = { $and: [deSucursales(await alcance(req))] };
     if (bankAccount) filter.bankAccount = bankAccount;
     if (status) filter.status = status;
     if (q && q.trim()) {
       const rx = new RegExp(escaparRegex(q), 'i');
       filter.$or = [{ number: rx }, { voucherNumber: rx }, { description: rx }];
     }
-    if (startDate || endDate) {
-      filter.date = {};
-      if (startDate) filter.date.$gte = new Date(startDate);
-      if (endDate) filter.date.$lte = new Date(`${String(endDate).slice(0, 10)}T23:59:59.999`);
-    }
+    if (startDate || endDate) filter.date = rangoDeDias(startDate, endDate);
     const paging = require('../utils/listPage').listPage(req.query);
     const query = CashDeposit.find(filter)
       .populate('bankAccount', 'name bank accountNumber')
@@ -243,10 +262,12 @@ exports.list = async (req, res) => {
 };
 
 exports.get = async (req, res) => {
-  const d = await CashDeposit.findOne({ _id: req.params.id, clinic: req.clinicId })
+  const d = await CashDeposit.findOne({ _id: req.params.id, ...deSucursales(await alcance(req)) })
     .populate('bankAccount', 'name bank accountNumber')
     .populate('createdBy', 'name')
-    .populate('journalEntry', 'number date');
+    .populate('journalEntry', 'number date')
+    .populate('journalEntries.clinic', 'name')
+    .populate('journalEntries.entry', 'number');
   if (!d) return res.status(404).json({ message: 'Depósito no encontrado' });
   res.json(d);
 };
@@ -254,6 +275,9 @@ exports.get = async (req, res) => {
 /**
  * Registra el depósito: mueve el efectivo de Caja al banco (débito banco / crédito caja), deja
  * el movimiento en el libro de bancos con su papeleta y marca los documentos incluidos.
+ *
+ * Los documentos pueden ser de varias cajas (y de varias sucursales): es UNA papeleta y UN
+ * movimiento de banco, con un asiento en el libro de cada sucursal por lo que salió de ella.
  *
  * Body: { date, bankAccount, voucherNumber, description, items: [{docModel, docRef}] }
  */
@@ -306,11 +330,26 @@ exports.create = async (req, res) => {
       if (!bank.chartAccount) throw Object.assign(new Error('La cuenta bancaria no tiene cuenta contable asociada'), { status: 400 });
 
       // Se recalcula el importe de CADA documento en el servidor: lo que manda el navegador
-      // sirve para saber QUÉ se deposita, nunca CUÁNTO.
+      // sirve para saber QUÉ se deposita, nunca CUÁNTO. Se leen de una vez por tipo: un depósito
+      // de varias cajas junta cientos de documentos.
+      const sucursales = await alcance(req);
+      const idsDe = (modelo) => seleccion.filter((i) => i.docModel === modelo && mongoose.Types.ObjectId.isValid(i.docRef)).map((i) => i.docRef);
+      const porId = (docs, id = (d) => d._id) => new Map(docs.map((d) => [String(id(d)), d]));
+      const ventasSel = porId(await Sale.find({ _id: { $in: idsDe('Sale') }, clinic: { $in: sucursales }, status: 'completada' })
+        .select('clinic saleNumber createdAt clientName total balance paymentMethod payments cashDeposit puntoEmision').session(session).lean());
+      const cobrosSel = porId(await Payment.find({
+        _id: { $in: idsDe('Payment') }, clinic: { $in: sucursales }, type: 'COBRO', method: 'EFECTIVO', status: 'REGISTRADO',
+      }).select('clinic number date partyName total cashDeposit createdBy').session(session).lean());
+      const directosSel = idsDe('JournalEntry').length
+        ? porId(await directCashCollections(sucursales, {}, session), (d) => d.docRef) : new Map();
+      const cajas = await cajasDeEmpresa(req.clinicId, session);
+      const cajaDe = await cajaPorUsuario([...cobrosSel.values(), ...directosSel.values()].map((d) => d.createdBy), cajas, session);
+      const datosDeCaja = (id) => ({ caja: id || null, cajaNombre: nombreDeCaja(cajas.find((c) => String(c._id) === String(id || ''))) });
+
       const items = [];
       for (const sel of seleccion) {
         if (sel.docModel === 'Sale') {
-          const s = await Sale.findOne({ _id: sel.docRef, clinic: req.clinicId, status: 'completada' }).session(session);
+          const s = ventasSel.get(String(sel.docRef));
           if (!s) throw Object.assign(new Error('Una de las ventas seleccionadas ya no está disponible'), { status: 400 });
           if (s.cashDeposit) throw Object.assign(new Error(`La venta ${s.saleNumber} ya fue depositada`), { status: 400 });
           const efectivo = efectivoDeVenta(s);
@@ -318,22 +357,22 @@ exports.create = async (req, res) => {
           items.push({
             docModel: 'Sale', docRef: s._id, number: s.saleNumber || '',
             docDate: s.createdAt, party: s.clientName || '', amount: efectivo,
+            clinic: s.clinic, ...datosDeCaja(s.puntoEmision),
           });
         } else if (sel.docModel === 'Payment') {
-          const p = await Payment.findOne({
-            _id: sel.docRef, clinic: req.clinicId, type: 'COBRO', method: 'EFECTIVO', status: 'REGISTRADO',
-          }).session(session);
+          const p = cobrosSel.get(String(sel.docRef));
           if (!p) throw Object.assign(new Error('Uno de los cobros seleccionados ya no está disponible'), { status: 400 });
           if (p.cashDeposit) throw Object.assign(new Error(`El cobro ${p.number} ya fue depositado`), { status: 400 });
           items.push({
             docModel: 'Payment', docRef: p._id, number: p.number,
             docDate: p.date, party: p.partyName || '', amount: round2(p.total),
+            clinic: p.clinic, ...datosDeCaja(cajaDe(p.createdBy, p.date)),
           });
         } else if (sel.docModel === 'JournalEntry') {
-          const available = await directCashCollections(req.clinicId, {}, session);
-          const source = available.find((i) => String(i.docRef) === String(sel.docRef));
+          const source = directosSel.get(String(sel.docRef));
           if (!source) throw Object.assign(new Error('El cobro de venta ya no está disponible para depósito'), { status: 409 });
-          items.push(source);
+          const { createdBy, ...cobro } = source;
+          items.push({ ...cobro, ...datosDeCaja(cajaDe(createdBy, cobro.docDate)) });
         } else {
           throw Object.assign(new Error('Documento no válido para un depósito de efectivo'), { status: 400 });
         }
@@ -348,9 +387,16 @@ exports.create = async (req, res) => {
       const total = round2(items.reduce((s, i) => s + i.amount, 0) + manualAmount);
       if (total <= 0) throw Object.assign(new Error('El depósito no puede ser de cero'), { status: 400 });
 
+      // Lo que aportó cada sucursal (el saldo libre sale siempre de la sucursal activa).
+      const porSucursal = new Map();
+      const aporta = (clinica, importe) => porSucursal.set(String(clinica), round2((porSucursal.get(String(clinica)) || 0) + importe));
+      for (const i of items) aporta(i.clinic, i.amount);
+      if (manualAmount > 0) aporta(req.clinicId, manualAmount);
+
       const number = await nextDepositNumber(req.clinicId, session);
       const [deposit] = await CashDeposit.create([{
         clinic: req.clinicId,
+        clinics: [...porSucursal.keys()],
         number,
         date: txDate,
         bankAccount: bank._id,
@@ -365,24 +411,31 @@ exports.create = async (req, res) => {
         createdBy: req.user._id,
       }], { session });
 
-      const caja = await getAccount(req.clinicId, 'caja', { session });
       const bankChart = await ChartOfAccount.findById(bank.chartAccount).session(session);
-      const entry = await createEntry({
-        clinicId: req.clinicId,
-        date: txDate,
-        description: `${deposit.description} — papeleta ${deposit.voucherNumber}`,
-        source: 'BANCO',
-        sourceModel: 'CashDeposit',
-        sourceRef: deposit._id,
-        sourceAction: 'DEPOSIT',
-        lines: [
-          { account: bankChart._id, debit: total, credit: 0, description: `Depósito ${number}` },
-          { account: caja._id, debit: 0, credit: total, description: `Depósito ${number}` },
-        ],
-        // Desde una caja escogida (super admin / contabilidad): a nombre del dueño de la caja.
-        userId: require('../middleware/cajaSeleccionada').operadorDeCaja(req),
-        session,
-      });
+      // Un asiento por sucursal: el efectivo sale de la Caja de SU libro. El libro del banco
+      // suma las copias de la cuenta en todas las sucursales (services/bankJournalLedger).
+      const asientos = [];
+      for (const [clinica, importe] of porSucursal) {
+        const caja = await getAccount(clinica, 'caja', { session });
+        const asiento = await createEntry({
+          clinicId: clinica,
+          date: txDate,
+          description: `${deposit.description} — papeleta ${deposit.voucherNumber}`,
+          source: 'BANCO',
+          sourceModel: 'CashDeposit',
+          sourceRef: deposit._id,
+          sourceAction: 'DEPOSIT',
+          lines: [
+            { account: bankChart._id, debit: importe, credit: 0, description: `Depósito ${number}` },
+            { account: caja._id, debit: 0, credit: importe, description: `Depósito ${number}` },
+          ],
+          // Desde una caja escogida (super admin / contabilidad): a nombre del dueño de la caja.
+          userId: operadorDeCaja(req),
+          session,
+        });
+        asientos.push({ clinic: clinica, entry: asiento._id, amount: importe });
+      }
+      const entry = (asientos.find((a) => a.clinic === String(req.clinicId)) || asientos[0]).entry;
 
       const [tx] = await BankTransaction.create([{
         clinic: bank.clinic,   // sede del banco: donde se concilia
@@ -394,13 +447,14 @@ exports.create = async (req, res) => {
         description: deposit.description,
         reference: deposit.voucherNumber,
         voucherNumber: deposit.voucherNumber,
-        journalEntry: entry._id,
+        journalEntry: entry,
         sourceModel: 'CashDeposit',
         sourceRef: deposit._id,
         createdBy: req.user._id,
       }], { session });
 
-      deposit.journalEntry = entry._id;
+      deposit.journalEntry = entry;
+      deposit.journalEntries = asientos;
       deposit.bankTransaction = tx._id;
       await deposit.save({ session });
 
@@ -409,14 +463,12 @@ exports.create = async (req, res) => {
       const ventas = items.filter((i) => i.docModel === 'Sale').map((i) => i.docRef);
       const pagos = items.filter((i) => i.docModel === 'Payment').map((i) => i.docRef);
       const directos = items.filter((i) => i.docModel === 'JournalEntry').map((i) => i.docRef);
-      if (ventas.length) {
-        await Sale.updateMany({ _id: { $in: ventas }, clinic: req.clinicId }, { $set: { cashDeposit: deposit._id } }, { session });
-      }
-      if (pagos.length) {
-        await Payment.updateMany({ _id: { $in: pagos }, clinic: req.clinicId }, { $set: { cashDeposit: deposit._id } }, { session });
-      }
-      if (directos.length) {
-        await JournalEntry.updateMany({ _id: { $in: directos }, clinic: req.clinicId, cashDeposit: null }, { $set: { cashDeposit: deposit._id } }, { session });
+      for (const [Modelo, ids] of [[Sale, ventas], [Payment, pagos], [JournalEntry, directos]]) {
+        if (!ids.length) continue;
+        const r = await Modelo.updateMany({ _id: { $in: ids }, cashDeposit: null }, { $set: { cashDeposit: deposit._id } }, { session });
+        if (r.matchedCount !== ids.length) {
+          throw Object.assign(new Error('Otro depósito acaba de incluir alguno de estos documentos. Actualiza la lista e inténtalo de nuevo.'), { status: 409 });
+        }
       }
       return deposit._id;
     });
@@ -439,8 +491,12 @@ exports.create = async (req, res) => {
 exports.void = async (req, res) => {
   try {
     const result = await runInTransaction(async (session) => {
-      const d = await CashDeposit.findOne({ _id: req.params.id, clinic: req.clinicId }).session(session);
+      const sucursales = await alcance(req);
+      const d = await CashDeposit.findOne({ _id: req.params.id, ...deSucursales(sucursales) }).session(session);
       if (!d) throw Object.assign(new Error('Depósito no encontrado'), { status: 404 });
+      if (d.clinics.some((c) => !sucursales.includes(String(c)))) {
+        throw Object.assign(new Error('Este depósito reúne efectivo de otras sucursales: lo anula contabilidad o el super administrador.'), { status: 403 });
+      }
       if (d.status === 'ANULADO') throw Object.assign(new Error('Ya está anulado'), { status: 400 });
 
       const reversalDate = fechaOperacion(req.body?.date);
@@ -466,10 +522,12 @@ exports.void = async (req, res) => {
           );
         }
       }
-      if (d.journalEntry) {
+      const asientos = d.journalEntries.length ? d.journalEntries
+        : (d.journalEntry ? [{ clinic: d.clinic, entry: d.journalEntry }] : []);
+      for (const asiento of asientos) {
         await reverseEntry({
-          clinicId: req.clinicId,
-          entryId: d.journalEntry,
+          clinicId: asiento.clinic,
+          entryId: asiento.entry,
           userId: req.user._id,
           reason: `Anulación depósito ${d.number}`,
           date: reversalDate,
@@ -477,17 +535,9 @@ exports.void = async (req, res) => {
         });
       }
 
-      const ventas = d.items.filter((i) => i.docModel === 'Sale').map((i) => i.docRef);
-      const pagos = d.items.filter((i) => i.docModel === 'Payment').map((i) => i.docRef);
-      const directos = d.items.filter((i) => i.docModel === 'JournalEntry').map((i) => i.docRef);
-      if (ventas.length) {
-        await Sale.updateMany({ _id: { $in: ventas }, clinic: req.clinicId }, { $set: { cashDeposit: null } }, { session });
-      }
-      if (pagos.length) {
-        await Payment.updateMany({ _id: { $in: pagos }, clinic: req.clinicId }, { $set: { cashDeposit: null } }, { session });
-      }
-      if (directos.length) {
-        await JournalEntry.updateMany({ _id: { $in: directos }, clinic: req.clinicId, cashDeposit: d._id }, { $set: { cashDeposit: null } }, { session });
+      for (const Modelo of [Sale, Payment, JournalEntry]) {
+        const ids = d.items.filter((i) => i.docModel === Modelo.modelName).map((i) => i.docRef);
+        if (ids.length) await Modelo.updateMany({ _id: { $in: ids }, cashDeposit: d._id }, { $set: { cashDeposit: null } }, { session });
       }
 
       d.status = 'ANULADO';
