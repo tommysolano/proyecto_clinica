@@ -895,6 +895,7 @@ exports.createSale = async (req, res) => {
             date: saleDate,
             bankAccount: p.method === 'transferencia' ? (p.bankAccount || null) : null,
             reference: String(p.reference || '').trim(),
+            creditNote: p.method === 'anticipo' && p.creditNote ? String(p.creditNote) : null,
             creditCard: p.method === 'tarjeta' ? (p.creditCard || null) : null,
             // Tipo elegido por el cajero (débito/crédito). Solo se acepta un valor del catálogo.
             cardType: p.method === 'tarjeta' && CARD_TYPES.has(String(p.cardType || '').toUpperCase())
@@ -951,9 +952,10 @@ exports.createSale = async (req, res) => {
          * paciente (tiene que haber de quién es) y solo con dinero que de verdad entra:
          * un excedente «a crédito» o pagado con el mismo saldo no es un anticipo.
          *
-         * Y puede pagar CON su saldo (método 'anticipo'), hasta lo que tenga.
+         * Y puede pagar CON su saldo (método 'anticipo'), hasta lo que tenga: lo que había
+         * pagado de más o, con `creditNote`, lo que le dejó esa nota de crédito.
          */
-        const { saldoDisponible, registrar: registrarSaldo } = require('../utils/saldoAFavor');
+        const { saldosDelPaciente, notasConSaldo, registrar: registrarSaldo } = require('../utils/saldoAFavor');
         const excedente = +(paidSum - txTotals.total).toFixed(2);
         const anticipoUsado = +txPayments.filter((p) => p.method === 'anticipo').reduce((s, p) => s + p.amount, 0).toFixed(2);
         if (excedente > 0.01) {
@@ -975,13 +977,27 @@ exports.createSale = async (req, res) => {
         if (anticipoUsado > 0 && !patient) {
           throw Object.assign(new Error('Pagar con saldo a favor requiere la venta de un paciente'), { status: 400 });
         }
-        if (patient) {
-          const disponible = await saldoDisponible(req.clinicId, patient, { session });
-          if (anticipoUsado > disponible + 0.01) {
-            throw Object.assign(new Error(
-              `El paciente tiene $${disponible.toFixed(2)} de saldo a favor; no alcanza para $${anticipoUsado.toFixed(2)}.`
+        // Cuánto se usa de cada origen: '' = lo pagado de más; si no, el id de la nota.
+        const usoDeSaldo = new Map();
+        for (const p of txPayments.filter((x) => x.method === 'anticipo')) {
+          const k = p.creditNote || '';
+          usoDeSaldo.set(k, +((usoDeSaldo.get(k) || 0) + p.amount).toFixed(2));
+        }
+        const numeroDeNota = new Map();
+        if (patient && usoDeSaldo.size) {
+          const saldos = await saldosDelPaciente(req.clinicId, patient, { session });
+          const notas = await notasConSaldo(saldos.notas, { session });
+          for (const n of notas) numeroDeNota.set(String(n._id), n.numero);
+          for (const [nota, usado] of usoDeSaldo) {
+            const disponible = nota ? saldos.notas.get(nota) || 0 : saldos.libre;
+            if (usado <= disponible + 0.01) continue;
+            const enNotas = notas.reduce((s, n) => s + n.disponible, 0);
+            throw Object.assign(new Error(nota
+              ? `La nota de crédito ${numeroDeNota.get(nota) || ''} del paciente tiene $${disponible.toFixed(2)} disponibles; no alcanza para $${usado.toFixed(2)}.`.replace('  ', ' ')
+              : `El paciente tiene $${disponible.toFixed(2)} de saldo a favor; no alcanza para $${usado.toFixed(2)}.${enNotas > 0.005 ? ` Tiene además $${enNotas.toFixed(2)} en notas de crédito, que se eligen aparte.` : ''}`
             ), { status: 400, code: 'SALDO_A_FAVOR_INSUFICIENTE' });
           }
+          for (const p of txPayments) if (p.creditNote) p.reference = numeroDeNota.get(p.creditNote) || '';
         }
 
         /**
@@ -1273,7 +1289,7 @@ exports.createSale = async (req, res) => {
             acc = await getAccount(req.clinicId, role, { session });
           }
           if (p.method === 'credito') clientesAcc = acc;
-          txLines.push({ account: acc._id, debit: p.amount, credit: 0, description: `Venta ${txSale.saleNumber} (${p.method})` });
+          txLines.push({ account: acc._id, debit: p.amount, credit: 0, description: `Venta ${txSale.saleNumber} (${p.creditNote ? `nota de crédito ${p.reference}`.trim() : p.method})` });
         }
 
         // Ingreso diferido (paquetes): la base de los ítems marcados como
@@ -1461,10 +1477,11 @@ exports.createSale = async (req, res) => {
             sale: txSale._id, description: `Excedente de la venta ${txSale.saleNumber}`, createdBy: req.user._id,
           }, { session });
         }
-        if (anticipoUsado > 0) {
+        for (const [nota, usado] of usoDeSaldo) {
           await registrarSaldo({
-            clinic: req.clinicId, patient, type: 'APLICACION', amount: -anticipoUsado, date: saleDate,
-            sale: txSale._id, description: `Pago de la venta ${txSale.saleNumber}`, createdBy: req.user._id,
+            clinic: req.clinicId, patient, type: 'APLICACION', amount: -usado, date: saleDate, creditNote: nota || null,
+            sale: txSale._id, createdBy: req.user._id,
+            description: `Pago de la venta ${txSale.saleNumber}${nota ? ` con la nota de crédito ${numeroDeNota.get(nota) || ''}`.trimEnd() : ''}`,
           }, { session });
         }
 
@@ -1659,7 +1676,7 @@ async function reverseSaleTx(session, { clinicId, saleId, userId, reversalDate, 
   const CardSettlement = require('../models/CardSettlement');
   const Payment = require('../models/Payment');
   const JournalEntry = require('../models/JournalEntry');
-  const activeDeposit = sale.cashDeposit && await CashDeposit.exists({ _id: sale.cashDeposit, clinic: clinicId, status: 'REGISTRADO' }).session(session);
+  const activeDeposit = sale.cashDeposit && await CashDeposit.exists({ _id: sale.cashDeposit, status: 'REGISTRADO' }).session(session);
   const depositedCollection = await JournalEntry.exists({ clinic: clinicId, sourceModel: 'Sale', sourceRef: sale._id,
     source: 'COBRO', cashDeposit: { $ne: null }, isReversed: false }).session(session);
   if (activeDeposit || depositedCollection) {

@@ -8,15 +8,8 @@ import Spinner from '../../components/Spinner';
 import NumericInput from '../../components/NumericInput';
 import BuscadorDocumento from './BuscadorDocumento';
 import { fmt } from './_utils';
-
-const r2 = (n) => Math.round(Number(n || 0) * 100 + 1e-7) / 100;
-
-/** Mismo cálculo que el servidor (services/creditNotes#valoresDe), que es el que manda. */
-function valores(linea, cantidad) {
-  if (cantidad >= linea.disponible) return { base: linea.base, iva: linea.iva };
-  const base = Math.min(linea.base, r2(linea.taxBase * cantidad / linea.quantity));
-  return { base, iva: Math.min(linea.iva, r2(base * linea.taxRate / 100)) };
-}
+import { vatRateOptions } from '../../constants/vatRates';
+import { r2, tocada, valores } from './notaCreditoValores';
 
 const Dato = ({ label, children }) => (
   <div>
@@ -25,28 +18,82 @@ const Dato = ({ label, children }) => (
   </div>
 );
 
+/** Hay algo que quitarle al paciente (sesiones, guardado) o que devolver al inventario. */
+const dejoAlgo = (linea) => !!(linea.sesiones?.libres || linea.guardado?.quedan || linea.inventario.puede);
+
 /** Qué pasa con lo vendido en la línea, en palabras. */
-function Baja({ linea, pedido, onInventario }) {
+function Baja({ linea, pedido, onCambio }) {
   const avisos = [];
-  if (linea.sesiones) avisos.push(`Sesiones sin usar: ${linea.sesiones.libres} de ${linea.sesiones.total}. Se quitan solo las que no usó.`);
-  if (linea.guardado) avisos.push(`Guardado en la clínica: ${linea.guardado.quedan}. Se le quita lo que no se haya aplicado.`);
-  if (linea.inventario.aviso) avisos.push(linea.inventario.aviso);
+  const elegir = linea.menor && dejoAlgo(linea);
+  const seDaDeBaja = !linea.menor || (elegir && pedido.conserva === false);
+  if (seDaDeBaja) {
+    if (linea.sesiones) avisos.push(`Sesiones sin usar: ${linea.sesiones.libres} de ${linea.sesiones.total}. Se quitan solo las que no usó.`);
+    if (linea.guardado) avisos.push(`Guardado en la clínica: ${linea.guardado.quedan}. Se le quita lo que no se haya aplicado.`);
+    if (linea.inventario.aviso) avisos.push(linea.inventario.aviso);
+  }
   return (
     <div className="space-y-1">
-      {linea.inventario.puede && (
+      {elegir && (
+        <fieldset className="mt-1 space-y-1 rounded-lg bg-amber-50 px-2.5 py-2 text-xs text-slate-700">
+          <legend className="sr-only">Qué pasa con {linea.name}</legend>
+          <p className="font-medium">Se acredita menos de lo cobrado. ¿Qué pasa con lo que compró?</p>
+          {[[true, 'Lo conserva: solo se acredita el valor'], [false, 'Se da de baja']].map(([valor, texto]) => (
+            <label key={texto} className="flex items-center gap-2">
+              <input type="radio" required name={`conserva-${linea.index}`} checked={pedido.conserva === valor} onChange={() => onCambio({ conserva: valor })} />
+              {texto}
+            </label>
+          ))}
+        </fieldset>
+      )}
+      {seDaDeBaja && linea.inventario.puede && (
         <label className="inline-flex items-center gap-2 text-xs text-slate-700">
-          <input type="checkbox" checked={pedido.alInventario} onChange={(e) => onInventario(e.target.checked)} />
+          <input type="checkbox" checked={pedido.alInventario} onChange={(e) => onCambio({ alInventario: e.target.checked })} />
           Vuelve al inventario
         </label>
       )}
       {avisos.map((a) => <p key={a} className="text-[11px] text-slate-500">{a}</p>)}
+      {linea.excede != null && (
+        <p role="alert" className="text-[11px] text-rose-600">Con el IVA son ${fmt(linea.base + linea.iva)}, más de lo cobrado (${fmt(linea.excede)}). Baje el precio o suba el descuento.</p>
+      )}
+      {Number(pedido.tarifa) !== linea.taxRate && (
+        <p className="text-[11px] text-amber-700">La factura se emitió con {linea.taxRate}% de IVA.</p>
+      )}
+    </div>
+  );
+}
+
+const CAMPO = 'border border-slate-200 rounded-lg px-2 py-1.5 text-right text-sm bg-white';
+
+/** Precio unitario sin IVA: se escribe o se elige de los precios de la ficha del producto. */
+function Precio({ linea, pedido, onCambio }) {
+  const opciones = [{ nombre: 'Facturado', precio: linea.precio }, ...linea.precios];
+  return (
+    <div className="inline-flex">
+      <NumericInput
+        aria-label={`Precio unitario de ${linea.name}`}
+        value={pedido.precio}
+        onChange={(e) => onCambio({ precio: e.target.value })}
+        className={`${CAMPO} w-24 rounded-r-none`}
+      />
+      {/* Solo se ve la flecha: la lista se abre con los precios y su nombre. */}
+      <select
+        aria-label={`Elegir un precio de ${linea.name}`}
+        title="Precios del producto"
+        value=""
+        onChange={(e) => onCambio({ precio: opciones[Number(e.target.value)].precio })}
+        className="w-7 border border-l-0 border-slate-200 rounded-r-lg bg-slate-50 px-1 text-sm cursor-pointer"
+      >
+        <option value="" disabled hidden />
+        {opciones.map((o, i) => <option key={i} value={i}>{o.nombre} — ${o.precio.toFixed(Number.isInteger(r2(o.precio * 100)) && r2(o.precio) === o.precio ? 2 : 4)}</option>)}
+      </select>
     </div>
   );
 }
 
 /**
  * NOTA DE CRÉDITO A UN CLIENTE (dic-2026): se elige la factura y todo se llena solo. No se
- * escribe ningún número: lo pone el sistema al enviarla al SRI.
+ * escribe ningún número: lo pone el sistema al enviarla al SRI. El precio, el descuento y el
+ * IVA vienen de la factura y se pueden cambiar en cada línea.
  */
 export default function NotaCreditoCliente({ isOpen, onClose, onDone }) {
   const [datos, setDatos] = useState(null);
@@ -63,14 +110,18 @@ export default function NotaCreditoCliente({ isOpen, onClose, onDone }) {
     try {
       const { data } = await api.get(`/credit-debit-notes/facturas/${factura._id}`);
       setDatos(data);
-      setPedido(Object.fromEntries(data.lineas.map((l) => [l.index, { cantidad: l.disponible, alInventario: l.inventario.porDefecto }])));
+      setPedido(Object.fromEntries(data.lineas.map((l) => [l.index, {
+        cantidad: l.disponible, precio: l.precio, descuento: l.descuento, tarifa: l.taxRate,
+        alInventario: l.inventario.porDefecto, conserva: null,
+      }])));
     } catch (e) {
       toast.error(e.response?.data?.message || 'No se pudo abrir la factura');
     } finally { setCargando(false); }
   };
 
   const cambiar = (index, cambio) => setPedido((p) => ({ ...p, [index]: { ...p[index], ...cambio } }));
-  const lineas = (datos?.lineas || []).map((l) => ({ ...l, ...valores(l, Number(pedido[l.index]?.cantidad) || 0) }));
+  const lineas = (datos?.lineas || []).map((l) => ({ ...l, ...valores(l, pedido[l.index]) }));
+  const excede = lineas.some((l) => l.excede != null);
   const subtotal = r2(lineas.reduce((s, l) => s + l.base, 0));
   const iva = r2(lineas.reduce((s, l) => s + l.iva, 0));
   const total = r2(subtotal + iva);
@@ -85,7 +136,15 @@ export default function NotaCreditoCliente({ isOpen, onClose, onDone }) {
     try {
       const { data } = await api.post(`/credit-debit-notes/facturas/${invoice._id}`, {
         motivo,
-        lineas: datos.lineas.map((l) => ({ index: l.index, cantidad: Number(pedido[l.index]?.cantidad) || 0, alInventario: !!pedido[l.index]?.alInventario })),
+        lineas: lineas.map((l) => {
+          const p = pedido[l.index];
+          return {
+            index: l.index, cantidad: Number(p.cantidad) || 0, alInventario: !!p.alInventario,
+            // Si no dejó nada que quitar, basta con acreditar el valor.
+            conserva: l.menor && (!dejoAlgo(l) || p.conserva === true),
+            cambio: tocada(l, p) ? { precio: Number(p.precio) || 0, descuento: Number(p.descuento) || 0, tarifa: Number(p.tarifa) } : undefined,
+          };
+        }),
       }, { timeout: 90000 });
       if (data.note.estado === 'AUTORIZADO') toast.success(`${data.message} N.º ${data.note.serie}`);
       else toast(data.message, { icon: '⚠️', duration: 9000 });
@@ -99,7 +158,7 @@ export default function NotaCreditoCliente({ isOpen, onClose, onDone }) {
   };
 
   return (
-    <Modal isOpen={isOpen} onClose={cerrar} title="Nota de crédito a un cliente" size="xl">
+    <Modal isOpen={isOpen} onClose={cerrar} title="Nota de crédito a un cliente" size="2xl">
       {!datos && !cargando && (
         <BuscadorDocumento
           url="/credit-debit-notes/facturas"
@@ -143,7 +202,10 @@ export default function NotaCreditoCliente({ isOpen, onClose, onDone }) {
                     <th className="px-2 sm:px-3 py-2 text-left">Producto o servicio</th>
                     <th className="px-2 sm:px-3 py-2 text-right hidden sm:table-cell">Facturado</th>
                     <th className="px-2 sm:px-3 py-2 text-right">Se da de baja</th>
-                    <th className="px-2 sm:px-3 py-2 text-right hidden sm:table-cell">IVA</th>
+                    <th className="px-2 sm:px-3 py-2 text-right" title="Sin IVA">Precio unit.</th>
+                    <th className="px-2 sm:px-3 py-2 text-right">Desc. %</th>
+                    <th className="px-2 sm:px-3 py-2 text-right">Descuento</th>
+                    <th className="px-2 sm:px-3 py-2 text-right">IVA</th>
                     <th className="px-2 sm:px-3 py-2 text-right">Valor</th>
                   </tr></thead>
                   <tbody>
@@ -152,7 +214,7 @@ export default function NotaCreditoCliente({ isOpen, onClose, onDone }) {
                         <td className="px-2 sm:px-3 py-2">
                           <div className="text-sm text-slate-800">{l.name}</div>
                           {l.disponible > 0 && Number(pedido[l.index]?.cantidad) > 0 && (
-                            <Baja linea={l} pedido={pedido[l.index]} onInventario={(v) => cambiar(l.index, { alInventario: v })} />
+                            <Baja linea={l} pedido={pedido[l.index]} onCambio={(c) => cambiar(l.index, c)} />
                           )}
                         </td>
                         <td className="px-2 sm:px-3 py-2 text-right text-sm hidden sm:table-cell">{l.quantity}</td>
@@ -166,7 +228,32 @@ export default function NotaCreditoCliente({ isOpen, onClose, onDone }) {
                             />
                           ) : <span className="text-xs text-slate-400">Ya acreditado</span>}
                         </td>
-                        <td className="px-2 sm:px-3 py-2 text-right text-sm hidden sm:table-cell">{l.taxRate}%</td>
+                        {l.disponible > 0 ? (
+                          <>
+                            <td className="px-2 sm:px-3 py-2 text-right whitespace-nowrap">
+                              <Precio linea={l} pedido={pedido[l.index]} onCambio={(c) => cambiar(l.index, c)} />
+                            </td>
+                            <td className="px-2 sm:px-3 py-2 text-right">
+                              <NumericInput
+                                aria-label={`Descuento en porcentaje de ${l.name}`}
+                                value={pedido[l.index].descuento}
+                                onChange={(e) => cambiar(l.index, { descuento: Number(e.target.value) > 100 ? 100 : e.target.value })}
+                                className={`${CAMPO} w-16`}
+                              />
+                            </td>
+                            <td className="px-2 sm:px-3 py-2 text-right font-mono text-sm">{fmt(l.descuentoValor)}</td>
+                            <td className="px-2 sm:px-3 py-2 text-right">
+                              <select
+                                aria-label={`IVA de ${l.name}`}
+                                value={pedido[l.index].tarifa}
+                                onChange={(e) => cambiar(l.index, { tarifa: Number(e.target.value) })}
+                                className={`${CAMPO} w-20`}
+                              >
+                                {vatRateOptions(l.taxRate).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                              </select>
+                            </td>
+                          </>
+                        ) : <td colSpan={4} />}
                         <td className="px-2 sm:px-3 py-2 text-right font-mono text-sm">{fmt(l.base)}</td>
                       </tr>
                     ))}
@@ -201,7 +288,7 @@ export default function NotaCreditoCliente({ isOpen, onClose, onDone }) {
 
               <div className="flex justify-end gap-2">
                 <button type="button" onClick={cerrar} disabled={enviando} className="px-4 py-2 bg-slate-200 rounded-xl">Cancelar</button>
-                <button disabled={enviando || total <= 0} className="px-4 py-2 bg-emerald-600 text-white rounded-xl shadow-sm shadow-emerald-600/20 disabled:opacity-50 inline-flex items-center gap-2">
+                <button disabled={enviando || total <= 0 || excede} className="px-4 py-2 bg-emerald-600 text-white rounded-xl shadow-sm shadow-emerald-600/20 disabled:opacity-50 inline-flex items-center gap-2">
                   {enviando && <Spinner className="h-4 w-4" />}{enviando ? 'Enviando al SRI…' : 'Emitir nota de crédito'}
                 </button>
               </div>

@@ -121,6 +121,9 @@ const salePaymentSchema = new mongoose.Schema(
     // 'anticipo' = se paga con el SALDO A FAVOR del paciente (ver models/PatientCredit).
     method: { type: String, enum: ['efectivo', 'tarjeta', 'transferencia', 'credito', 'anticipo'], required: true },
     amount: { type: Number, required: true, min: 0 },
+    // Con 'anticipo': la NOTA DE CRÉDITO de la que sale (su número va en `reference`).
+    // null = lo que el paciente había pagado de más.
+    creditNote: { type: mongoose.Schema.Types.ObjectId, ref: 'CreditDebitNote', default: null },
     // Fecha del pago (por defecto la de la venta). Un cobro posterior de la CxC NO va aquí:
     // vive en su propio `Payment` y se une al reporte desde allí.
     date: { type: Date, default: null },

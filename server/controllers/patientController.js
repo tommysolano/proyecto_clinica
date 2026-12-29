@@ -731,7 +731,7 @@ exports.bulkTag = async (req, res) => {
 exports.getSaldoAFavor = async (req, res) => {
   try {
     const PatientCredit = require('../models/PatientCredit');
-    const { saldoDisponible, sucursalesDelSaldo } = require('../utils/saldoAFavor');
+    const { saldosDelPaciente, notasConSaldo, sucursalesDelSaldo } = require('../utils/saldoAFavor');
     // De toda la EMPRESA (nov-2026): el paciente paga de más en una sede y lo usa en otra.
     // `saldo` es lo que se puede COBRAR aquí: el de la empresa activa (cada empresa tiene su
     // RUC y su contabilidad, el anticipo de una no paga una venta de la otra).
@@ -739,8 +739,10 @@ exports.getSaldoAFavor = async (req, res) => {
     // `?todas=1` (ficha del paciente, dic-2026): la información de facturación del paciente
     // es visible desde cualquier empresa, indicando en cuál está cada saldo.
     const todas = req.query.todas === '1' || req.query.todas === 'true';
-    const [saldo, movimientos, etiqueta] = await Promise.all([
-      saldoDisponible(req.clinicId, req.params.id),
+    // `saldo` es lo que pagó de más; lo de las notas de crédito va aparte en `notasCredito`.
+    const [{ saldo, notasCredito }, movimientos, etiqueta] = await Promise.all([
+      saldosDelPaciente(req.clinicId, req.params.id)
+        .then(async (s) => ({ saldo: s.libre, notasCredito: await notasConSaldo(s.notas) })),
       PatientCredit.find({ ...(todas ? {} : { clinic: { $in: sedes } }), patient: req.params.id })
         .populate('clinic', 'name')
         .populate('sale', 'saleNumber total')
@@ -751,7 +753,7 @@ exports.getSaldoAFavor = async (req, res) => {
         .lean(),
       etiquetaDeEmpresa(req),
     ]);
-    if (!todas) return res.json({ saldo, movimientos });
+    if (!todas) return res.json({ saldo, notasCredito, movimientos });
 
     const porSucursal = await PatientCredit.aggregate([
       { $match: { patient: new (require('mongoose').Types.ObjectId)(String(req.params.id)) } },
@@ -771,6 +773,7 @@ exports.getSaldoAFavor = async (req, res) => {
       .sort((a, b) => Number(b.actual) - Number(a.actual) || b.saldo - a.saldo);
     res.json({
       saldo,
+      notasCredito,
       porEmpresa,
       movimientos: movimientos.map((m) => ({ ...m, ...etiqueta(m.clinic?._id || m.clinic) })),
     });
@@ -878,7 +881,10 @@ exports.getPatientInvoices = async (req, res) => {
         .filter((p) => p.method !== 'anticipo' && p.method !== 'credito')
         .reduce((s, p) => s + (Number(p.amount) || 0), 0).toFixed(2),
       conSaldo: +(v.payments || [])
-        .filter((p) => p.method === 'anticipo')
+        .filter((p) => p.method === 'anticipo' && !p.creditNote)
+        .reduce((s, p) => s + (Number(p.amount) || 0), 0).toFixed(2),
+      conNota: +(v.payments || [])
+        .filter((p) => p.creditNote)
         .reduce((s, p) => s + (Number(p.amount) || 0), 0).toFixed(2),
       invoice: v.invoice
         ? {

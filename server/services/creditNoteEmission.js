@@ -66,7 +66,8 @@ function armarNota({ note, invoice, config, clinic }) {
     detalles: items.map((i) => ({
       codigoInterno: String(i.codigoInterno || 'NC').slice(0, 25),
       descripcion: String(i.descripcion || 'Ítem').slice(0, 300),
-      cantidad: i.cantidad, precioUnitario: +(i.base / i.cantidad).toFixed(6), descuento: 0, precioTotalSinImpuesto: i.base,
+      cantidad: i.cantidad, precioUnitario: +((i.base + (i.descuentoNota || 0)) / i.cantidad).toFixed(6),
+      descuento: i.descuentoNota || 0, precioTotalSinImpuesto: i.base,
       impuestos: [{ codigo: '2', codigoPorcentaje: i.codigoPorcentaje, tarifa: i.tarifa, baseImponible: i.base, valor: i.iva }],
     })),
     infoAdicional: [

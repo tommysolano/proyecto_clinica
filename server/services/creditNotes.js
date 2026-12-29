@@ -3,6 +3,9 @@
  *
  * Quien la emite solo elige la FACTURA y qué se da de baja (líneas y cantidades). Lo demás
  * sale solo: el cliente, los valores, la fecha (hoy) y el número (del punto de emisión).
+ * El precio unitario, el descuento y el IVA de cada línea vienen de la factura y se pueden
+ * cambiar (29-12-2026, como en Contífico): la nota vale cantidad × precio − descuento + IVA,
+ * sin pasar de lo cobrado en la línea.
  *
  * En una sola transacción:
  *   · asiento: baja el ingreso (la misma cuenta con la que se vendió) y el IVA; lo que la
@@ -37,6 +40,7 @@ const { configDeEmpresa } = require('./puntoEmision');
 
 const EPS = 1e-6;
 const r2 = (n) => Math.round((Number(n) || 0) * 100 + 1e-7) / 100;
+const r4 = (n) => +Number(n || 0).toFixed(4);
 const r6 = (n) => +Number(n || 0).toFixed(6);
 const idDe = (v) => (v ? String(v._id || v) : null);
 const err = (status, message, code) => Object.assign(new Error(message), { status, code });
@@ -114,38 +118,93 @@ async function leerContexto(invoice, session = null) {
   return { invoice, sale, notas, productos, salido, paquetes, guardados };
 }
 
-/** Lo ya acreditado de una línea por las notas vigentes. */
+/**
+ * Lo ya acreditado de una línea por las notas vigentes.
+ *   · `soloValor`: el paciente conservó lo comprado. Baja el valor, no las unidades.
+ *   · Unidades devueltas por menos de lo cobrado: gastan TODO su valor de factura
+ *     (`*Facturada`), para que lo no reconocido no se le sume a las unidades que siguen.
+ */
 function acreditadoDe(notas, idx) {
   const t = { cantidad: 0, base: 0, iva: 0, descuento: 0 };
   for (const n of notas) {
     for (const it of n.items || []) {
       if (it.lineIndex !== idx) continue;
-      t.cantidad = r6(t.cantidad + Number(it.cantidad || 0));
-      t.base = r2(t.base + Number(it.base || 0));
-      t.iva = r2(t.iva + Number(it.iva || 0));
-      t.descuento = r2(t.descuento + Number(it.descuento || 0));
+      if (!it.soloValor) t.cantidad = r6(t.cantidad + Number(it.cantidad || 0));
+      t.base = r2(t.base + Number(it.baseFacturada ?? it.base ?? 0));
+      t.iva = r2(t.iva + Number(it.ivaFacturado ?? it.iva ?? 0));
+      t.descuento = r2(t.descuento + Number(it.descuentoFacturado ?? it.descuento ?? 0));
     }
   }
   return t;
 }
 
-/** Valores de acreditar `cantidad`; si es todo lo que queda, exactamente lo que queda. */
+/** Lo COBRADO por `cantidad` unidades; si es todo lo que queda, exactamente lo que queda. */
 function valoresDe(item, ya, cantidad) {
+  const tarifa = Number(item.taxRate || 0);
   const queda = {
     cantidad: r6(item.quantity - ya.cantidad),
     base: r2(item.taxBase - ya.base),
     iva: r2(item.taxAmount - ya.iva),
-    descuento: r2((item.discountTaxBase || 0) - ya.descuento),
+    descuento: Math.max(0, r2((item.discountTaxBase || 0) - ya.descuento)),
   };
+  // Una nota con otra tarifa de IVA reparte distinto base e IVA: vale el total que queda.
+  if (queda.base < 0 || queda.iva < 0) {
+    const total = Math.max(0, r2(queda.base + queda.iva));
+    queda.base = r2(total / (1 + tarifa / 100));
+    queda.iva = r2(total - queda.base);
+  }
   if (cantidad >= queda.cantidad - EPS) return queda;
-  const p = cantidad / Number(item.quantity);
-  const base = Math.min(queda.base, r2(item.taxBase * p));
+  const p = cantidad / queda.cantidad;
+  const base = Math.min(queda.base, r2(queda.base * p));
   return {
     cantidad,
     base,
-    iva: Math.min(queda.iva, r2(base * Number(item.taxRate || 0) / 100)),
-    descuento: Math.min(queda.descuento, r2((item.discountTaxBase || 0) * p)),
+    iva: Math.min(queda.iva, r2(base * tarifa / 100)),
+    descuento: Math.min(queda.descuento, r2(queda.descuento * p)),
   };
+}
+
+/** Las tarifas que se pueden elegir, además de la de la factura (VAT_RATES en el cliente). */
+const TARIFAS_VIGENTES = [0, 5, 15];
+
+/** Precio unitario SIN IVA y descuento (%) con los que está cobrado hoy lo que queda de la línea. */
+function precioCobrado(queda) {
+  const bruto = r2(queda.base + queda.descuento);
+  return {
+    precio: queda.cantidad > EPS ? r4(bruto / queda.cantidad) : 0,
+    descuento: bruto > 0 ? r2(queda.descuento / bruto * 100) : 0,
+  };
+}
+
+/** Los precios de la ficha del producto, sin IVA, para elegirlos en la nota. */
+function preciosDe(item, product) {
+  const lista = product?.salePrices?.length ? product.salePrices
+    : Number(product?.salePrice) > 0 ? [{ name: 'General', price: product.salePrice }] : [];
+  const factor = product?.priceIncludesVat !== false ? 1 + Number(item.taxRate || 0) / 100 : 1;
+  return lista.map((p) => ({ nombre: p.name || 'General', precio: r4(Number(p.price) / factor) }));
+}
+
+/**
+ * Valores de la línea con otro precio, descuento o IVA: cantidad × precio − descuento, más el
+ * IVA. Espejo de `valores` en client/src/pages/accounting/notaCreditoValores.js: si cambias
+ * uno, cambia el otro. Nunca más de lo que se cobró por esas unidades.
+ */
+function valoresConPrecio({ item, cobrado, precio, descuento, tarifa, cantidad }) {
+  const bruto = r2(precio * cantidad);
+  const descuentoNota = r2(bruto * descuento / 100);
+  const base = r2(bruto - descuentoNota);
+  const iva = r2(base * tarifa / 100);
+  const tope = r2(cobrado.base + cobrado.iva);
+  const exceso = r2(base + iva - tope);
+  // El precio sin IVA lleva 4 decimales: por ese redondeo puede sobrar un centavo.
+  const mismaTarifa = tarifa === Number(item.taxRate || 0);
+  if (mismaTarifa && (Math.abs(base - cobrado.base) < 0.005 || (exceso > 0 && exceso <= 0.011))) {
+    return { base: cobrado.base, iva: cobrado.iva, descuentoNota };
+  }
+  if (exceso > 0.009) {
+    throw err(400, `«${item.productName}»: con ese precio, descuento e IVA son $${r2(base + iva).toFixed(2)}, más de lo cobrado en la factura ($${tope.toFixed(2)}).`);
+  }
+  return { base, iva, descuentoNota };
 }
 
 /** Sesiones del paquete que dejó cada unidad vendida de la línea. */
@@ -225,7 +284,8 @@ async function facturaParaNota(invoice) {
       quantity: item.quantity,
       disponible: queda.cantidad,
       taxRate: Number(item.taxRate || 0),
-      taxBase: item.taxBase,
+      ...precioCobrado(queda),
+      precios: preciosDe(item, product),
       base: queda.base,
       iva: queda.iva,
       total: r2(queda.base + queda.iva),
@@ -252,7 +312,8 @@ async function facturaParaNota(invoice) {
     disponible: r2(invoice.importeTotal - acreditado),
     notas: notas.map((n) => ({ _id: n._id, serie: n.serie, total: n.total, estado: n.estado })),
     lineas,
-    bloqueo: motivoBloqueo(invoice, sale, acreditado),
+    bloqueo: motivoBloqueo(invoice, sale, acreditado)
+      || (lineas.every((l) => l.disponible <= EPS) ? 'Ya se devolvió todo lo de esta factura.' : ''),
   };
 }
 
@@ -327,7 +388,10 @@ async function ponerSaldo({ saleId, invoiceId, balance, session }) {
   await Invoice.updateOne({ _id: invoiceId }, { $set }, { session });
 }
 
-/** Líneas pedidas por el usuario: Map(index → { cantidad, alInventario }). */
+/**
+ * Líneas pedidas por el usuario: Map(index → { cantidad, alInventario, conserva, cambio }).
+ * `cambio` = { precio, descuento, tarifa } solo si se tocó algo; sin él, vale lo cobrado.
+ */
 function leerPedido(lineas) {
   const pedidas = new Map();
   for (const l of Array.isArray(lineas) ? lineas : []) {
@@ -335,7 +399,15 @@ function leerPedido(lineas) {
     const cantidad = Number(l.cantidad);
     if (!Number.isInteger(index) || !Number.isFinite(cantidad) || cantidad < 0) throw err(400, 'Hay una cantidad que no es válida.');
     if (pedidas.has(index)) throw err(400, 'Hay una línea repetida.');
-    if (cantidad > 0) pedidas.set(index, { cantidad: r6(cantidad), alInventario: !!l.alInventario });
+    let cambio = null;
+    if (l.cambio) {
+      const [precio, descuento, tarifa] = [Number(l.cambio.precio), Number(l.cambio.descuento || 0), Number(l.cambio.tarifa)];
+      if (!Number.isFinite(precio) || precio < 0) throw err(400, 'Hay un precio que no es válido.');
+      if (!Number.isFinite(descuento) || descuento < 0 || descuento > 100) throw err(400, 'El descuento tiene que estar entre 0 y 100 %.');
+      if (!Number.isFinite(tarifa)) throw err(400, 'Hay un IVA que no es válido.');
+      cambio = { precio, descuento, tarifa };
+    }
+    if (cantidad > 0) pedidas.set(index, { cantidad: r6(cantidad), alInventario: !!l.alInventario, conserva: !!l.conserva, cambio });
   }
   if (!pedidas.size) throw err(400, 'Elige al menos un producto o servicio de la factura.');
   return pedidas;
@@ -428,7 +500,11 @@ async function darDeBaja({ ctx, items, note, userId, date, session }) {
   return costos;
 }
 
-/** REGISTRA la nota (todavía sin número ni SRI). `lineas`: [{ index, cantidad, alInventario }]. */
+/**
+ * REGISTRA la nota (todavía sin número ni SRI). `lineas`: [{ index, cantidad, alInventario,
+ * conserva, cambio: { precio, descuento, tarifa } }]. Con `conserva` y un valor menor que el
+ * cobrado solo se acredita el valor: no se quitan sesiones ni vuelve nada al inventario.
+ */
 async function registrar({ invoice, lineas, motivo, userId }) {
   const texto = String(motivo || '').trim();
   if (texto.length < 5) throw err(400, 'Escribe el motivo de la nota de crédito (mínimo 5 letras).');
@@ -453,13 +529,29 @@ async function registrar({ invoice, lineas, motivo, userId }) {
       const ya = acreditadoDe(ctx.notas, index);
       const queda = r6(item.quantity - ya.cantidad);
       if (pedido.cantidad > queda + EPS) throw err(400, `De «${item.productName}» solo quedan ${queda} por acreditar.`);
-      const v = valoresDe(item, ya, pedido.cantidad);
-      const tarifa = Number(item.taxRate || 0);
+      const cobrado = valoresDe(item, ya, pedido.cantidad);
+      const tarifaFactura = Number(item.taxRate || 0);
+      const tarifa = pedido.cambio ? pedido.cambio.tarifa : tarifaFactura;
+      if (tarifa !== tarifaFactura && !TARIFAS_VIGENTES.includes(tarifa)) throw err(400, `El IVA del ${tarifa} % no está vigente.`);
+      let v = { ...cobrado, descuentoNota: cobrado.descuento };
+      let menor = false;
+      if (pedido.cambio) {
+        const nuevo = valoresConPrecio({ item, cobrado, ...pedido.cambio, cantidad: pedido.cantidad });
+        menor = r2(nuevo.base + nuevo.iva) < r2(cobrado.base + cobrado.iva);
+        // En la contabilidad, el descuento de la venta se deshace en la proporción acreditada.
+        const parte = cobrado.base > 0 ? Math.min(1, nuevo.base / cobrado.base) : 0;
+        v = { ...cobrado, ...nuevo, descuento: r2(cobrado.descuento * parte) };
+      }
+      const soloValor = menor && pedido.conserva;
       items.push({
         lineIndex: index, product: item.product, codigoInterno: item.productCode || idDe(item.product),
         descripcion: item.productName || 'Ítem', cantidad: v.cantidad, base: v.base, iva: v.iva,
-        descuento: v.descuento, total: r2(v.base + v.iva), tarifa,
-        codigoPorcentaje: sriVatCode(item.taxCategory, tarifa, item.taxCodeSri), alInventario: pedido.alInventario,
+        descuento: v.descuento, descuentoNota: v.descuentoNota, total: r2(v.base + v.iva), tarifa,
+        // La categoría (exento, no objeto) es de la tarifa facturada: con otra, manda la elegida.
+        codigoPorcentaje: tarifa === tarifaFactura ? sriVatCode(item.taxCategory, tarifa, item.taxCodeSri) : sriVatCode('', tarifa),
+        alInventario: !soloValor && pedido.alInventario,
+        ...(soloValor && { soloValor }),
+        ...(menor && !soloValor && { baseFacturada: cobrado.base, ivaFacturado: cobrado.iva, descuentoFacturado: cobrado.descuento }),
       });
     }
     const suma = (campo) => r2(items.reduce((s, i) => s + i[campo], 0));
@@ -530,7 +622,7 @@ async function registrar({ invoice, lineas, motivo, userId }) {
       }
     }
 
-    const costos = await darDeBaja({ ctx, items, note, userId, date, session });
+    const costos = await darDeBaja({ ctx, items: items.filter((i) => !i.soloValor), note, userId, date, session });
     const asiento = (sourceAction, ls, description) => createEntry({
       clinicId, date, description, source: 'NC', sourceRef: note._id, sourceModel: 'CreditDebitNote', sourceAction,
       lines: ls.map((l) => ({ ...l, costCenter: note.costCenter })), userId, costCenter: note.costCenter, session,
@@ -545,7 +637,7 @@ async function registrar({ invoice, lineas, motivo, userId }) {
 /** DESHACE lo que movió una nota hecha desde la factura (dentro de la transacción). */
 async function deshacer(note, { userId, date, session }) {
   await Invoice.updateOne({ _id: note.refDoc }, { $inc: { creditNoteRevision: 1 } }, { session });
-  await saldoAFavor.revertirDe({ clinicId: note.clinic, filtro: { creditNote: note._id }, userId, date, session });
+  await saldoAFavor.revertirDe({ clinicId: note.clinic, filtro: { creditNote: note._id, type: 'ANTICIPO' }, userId, date, session });
   for (const r of note.receivables || []) {
     await unapplyFromReceivable({ clinicId: note.clinic, sourceModel: r.sourceModel, sourceRef: r.sourceRef, amount: r.amount }, { session });
   }

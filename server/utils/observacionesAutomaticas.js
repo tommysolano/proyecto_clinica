@@ -69,7 +69,10 @@ function textoDeVenta(sale) {
   }
   lineas.push(`Total: ${dinero(sale.total)}`);
   // Saldo a favor (nov-2026): sin esto nadie se enteraba de que el paciente dejó dinero.
-  const conSaldo = (sale.payments || []).filter((p) => p.method === 'anticipo').reduce((t, p) => t + (Number(p.amount) || 0), 0);
+  const conSaldo = (sale.payments || []).filter((p) => p.method === 'anticipo' && !p.creditNote).reduce((t, p) => t + (Number(p.amount) || 0), 0);
+  for (const p of (sale.payments || []).filter((x) => x.creditNote)) {
+    lineas.push(`Pagado con la nota de crédito${p.reference ? ` ${p.reference}` : ''}: ${dinero(p.amount)}`);
+  }
   if (conSaldo > 0.005) lineas.push(`Pagado con saldo a favor: ${dinero(conSaldo)}`);
   if (Number(sale.advanceCreated) > 0.005) {
     lineas.push(`Pagó ${dinero(Number(sale.total) + Number(sale.advanceCreated))}: quedan ${dinero(sale.advanceCreated)} A FAVOR del paciente`);

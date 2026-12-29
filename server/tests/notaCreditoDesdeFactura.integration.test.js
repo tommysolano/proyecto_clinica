@@ -14,6 +14,7 @@ const { runInvoiceRetryQueue } = require('../utils/invoiceRetry');
 const { buildRideHtml } = require('../modules/invoicing/ec/ride');
 const kardex = require('../utils/kardex');
 const saldo = require('../utils/saldoAFavor');
+const patients = require('../controllers/patientController');
 const M = (n) => require(`../models/${n}`);
 
 const sri = { envios: [], recepcion: null, caido: false };
@@ -186,6 +187,132 @@ test('con descuento y dos tarifas de IVA en la misma nota', async () => {
   assert.equal(await stock(p), 5);
 });
 
+/** Lo que mostraría la pantalla para ese pedido (client/.../notaCreditoValores.js). */
+async function enPantalla(linea, cambio, cantidad) {
+  const { valores } = await import('../../client/src/pages/accounting/notaCreditoValores.js');
+  return valores(linea, { cantidad, precio: linea.precio, descuento: linea.descuento, tarifa: linea.taxRate, ...cambio });
+}
+
+test('precio, descuento e IVA de la línea: vienen de la factura y salen en el XML y el PDF', async () => {
+  const s = await preparar();
+  const p = await conStock(s, 5, 2);
+  await M('Product').updateOne({ _id: p._id }, { $set: { salePrices: [{ name: 'Normal', price: 11.5, active: true }, { name: 'Corporativo', price: 9.2, active: false }] } });
+  const { invoice } = await s.vender([{ product: String(p._id), quantity: 2, discount: 2.3 }], { discountReason: 'Cortesía', warehouse: String(s.warehouse._id) });
+  const l = (await s.ver(invoice)).lineas[0];
+  assert.deepEqual([l.precio, l.descuento, l.taxRate, l.base, l.iva], [10, 10, 15, 18, 2.7]);
+  assert.deepEqual(l.precios, [{ nombre: 'Normal', precio: 10 }, { nombre: 'Corporativo', precio: 8 }]);
+  const r = await s.acreditar(invoice, [{ index: 0, cantidad: 2, alInventario: true }]);
+  assert.deepEqual([r.payload.note.subtotal, r.payload.note.iva], [18, 2.7]);
+  assert.match(sri.envios[0], /<precioUnitario>10\.000000<\/precioUnitario><descuento>2\.00<\/descuento><precioTotalSinImpuesto>18\.00</);
+  const html = buildRideHtml({ invoice: await M('CreditDebitNote').findById(r.payload.note._id), config: {}, clinic: {} });
+  assert.match(html, /TOTAL DESCUENTO<\/td>\s*<td[^>]*>2\.00</);
+  assert.equal(await s.cuenta('4.1.03'), 0);
+});
+
+test('la pantalla calcula lo mismo que el servidor', async () => {
+  const s = await preparar();
+  const p = await conStock(s, 60, 2, { salePrice: 29.99 });
+  const casos = [
+    [3, {}], [2, {}], [3, { precio: 20 }], [1, { precio: 13.3333, descuento: 7.5 }], [3, { descuento: 33.33 }],
+    [2, { tarifa: 0 }], [3, { precio: 26.0783, tarifa: 5 }], [3, { precio: 26.0783, descuento: 0 }], [3, { precio: 26.08 }],
+  ];
+  for (const [cantidad, cambio] of casos) {
+    const { invoice } = await s.vender([{ product: String(p._id), quantity: 3 }], { warehouse: String(s.warehouse._id) });
+    const l = (await s.ver(invoice)).lineas[0];
+    const v = await enPantalla(l, cambio, cantidad);
+    const caso = JSON.stringify([cantidad, cambio]);
+    assert.equal(v.excede, null, caso);
+    const pedido = { index: 0, cantidad, alInventario: true };
+    if (Object.keys(cambio).length) pedido.cambio = { precio: l.precio, descuento: l.descuento, tarifa: l.taxRate, ...cambio };
+    const r = await s.acreditar(invoice, [pedido]);
+    assert.equal(r.statusCode, 201, caso + JSON.stringify(r.payload));
+    assert.deepEqual([r.payload.note.subtotal, r.payload.note.iva], [v.base, v.iva], caso);
+  }
+  assert.ok((await H.assertLedgerBalanced(s.clinicId)).balanced);
+});
+
+test('por menos de lo cobrado y lo conserva: no se da nada de baja y después se devuelve lo que quedó', async () => {
+  const s = await preparar();
+  const p = await conStock(s, 10, 4);
+  const { sale, invoice } = await s.vender([{ product: String(p._id), quantity: 2 }], { warehouse: String(s.warehouse._id) });
+  const costo = await s.cuenta('5.1.01');
+  const r = await s.acreditar(invoice, [{ index: 0, cantidad: 2, alInventario: true, conserva: true, cambio: { precio: 2, descuento: 0, tarifa: 15 } }]);
+  assert.equal(r.statusCode, 201, JSON.stringify(r.payload));
+  assert.equal(r.payload.note.total, 4.6);
+  assert.equal(await stock(p), 8);
+  assert.equal(await s.cuenta('5.1.01'), costo);
+  assert.equal(await saldo.saldoDisponible(s.clinicId, s.patient._id), 4.6);
+  const l = (await s.ver(invoice)).lineas[0];
+  assert.deepEqual([l.disponible, l.total, l.precio], [2, 18.4, 8]);
+  const d = [];
+  for (let i = 0; i < 2; i += 1) d.push((await s.acreditar(invoice, [{ index: 0, cantidad: 1, alInventario: true }])).payload.note.total);
+  assert.deepEqual(d, [9.2, 9.2]);
+  assert.equal(+(4.6 + 18.4).toFixed(2), sale.total);
+  assert.equal(await stock(p), 10);
+  assert.equal(await s.cuenta('4.1.02'), 0);
+  assert.ok((await H.assertLedgerBalanced(s.clinicId)).balanced);
+});
+
+test('por menos de lo cobrado y se da de baja: lo no reconocido no pasa a la otra unidad', async () => {
+  const s = await preparar();
+  const p = await conStock(s, 10, 4);
+  const { invoice } = await s.vender([{ product: String(p._id), quantity: 2 }], { warehouse: String(s.warehouse._id) });
+  const uno = (cambio) => s.acreditar(invoice, [{ index: 0, cantidad: 1, alInventario: true, cambio }]);
+  const r = await uno({ precio: 8, descuento: 0, tarifa: 15 });
+  assert.equal(r.payload.note.total, 9.2);
+  assert.equal(await stock(p), 9);
+  const l = (await s.ver(invoice)).lineas[0];
+  assert.deepEqual([l.disponible, l.total], [1, 11.5]);
+  assert.equal((await uno({ precio: 10, descuento: 50, tarifa: 15 })).payload.note.total, 5.75);
+  assert.equal((await s.ver(invoice)).bloqueo, 'Ya se devolvió todo lo de esta factura.');
+  const ok = await s.anular(r.payload.note._id, { anuladaEnSri: true, motivo: 'Se hizo por error' });
+  assert.equal(ok.statusCode, 200, JSON.stringify(ok.payload));
+  assert.equal((await s.ver(invoice)).lineas[0].total, 11.5);
+  assert.ok((await H.assertLedgerBalanced(s.clinicId)).balanced);
+});
+
+test('sesiones prepagadas por menos de lo cobrado: se conservan o se quitan según se elija', async () => {
+  const s = await preparar();
+  const serv = await H.makeProduct(s.clinicId, { name: 'Suero', category: 'servicio', unlimited: true, salePrice: 50, taxCategory: 'IVA_0', taxRate: 0 });
+  for (const [conserva, quedan] of [[true, 4], [false, 0]]) {
+    const { sale, invoice } = await s.vender([{ product: String(serv._id), quantity: 4, prepaid: true }]);
+    const r = await s.acreditar(invoice, [{ index: 0, cantidad: 4, conserva, cambio: { precio: 50, descuento: 40, tarifa: 0 } }]);
+    assert.equal(r.payload.note.total, 120, JSON.stringify(r.payload));
+    assert.equal((await M('PrepaidService').findOne({ sale: sale._id })).quantity, quedan);
+  }
+});
+
+test('otro IVA: cambia el código del SRI y nunca se acredita más de lo cobrado', async () => {
+  const s = await preparar();
+  const p = await conStock(s, 10, 4);
+  const { invoice } = await s.vender([{ product: String(p._id), quantity: 2 }], { warehouse: String(s.warehouse._id) });
+  const pedir = (cambio, extra = {}) => s.acreditar(invoice, [{ index: 0, cantidad: 2, alInventario: true, cambio: { precio: 10, descuento: 0, tarifa: 15, ...cambio }, ...extra }]);
+  assert.match((await pedir({ precio: 12 })).payload.message, /más de lo cobrado en la factura \(\$23\.00\)/);
+  assert.match((await pedir({ tarifa: 12 })).payload.message, /no está vigente/);
+  assert.equal((await pedir({ descuento: 101 })).statusCode, 400);
+  assert.equal((await pedir({ precio: -1 })).statusCode, 400);
+  assert.equal(sri.envios.length, 0);
+
+  // Todo el valor pasa a la base: después no puede quedar base negativa por acreditar.
+  const r = await pedir({ precio: 11, tarifa: 0 }, { conserva: true });
+  assert.deepEqual([r.payload.note.total, r.payload.note.iva, r.payload.note.taxBreakdown.base0, r.payload.note.ivaRate], [22, 0, 22, 0]);
+  assert.match(sri.envios[0], /<codigoPorcentaje>0<\/codigoPorcentaje><tarifa>0\.00</);
+  const l = (await s.ver(invoice)).lineas[0];
+  assert.deepEqual([l.disponible, l.total, l.base, l.iva], [2, 1, 0.87, 0.13]);
+  const resto = await s.acreditar(invoice, [{ index: 0, cantidad: 2, alInventario: true }]);
+  assert.equal(resto.payload.note.total, 1, JSON.stringify(resto.payload));
+
+  // Factura al 0 %: con 15 % solo cabe bajando el precio.
+  const serv = await H.makeProduct(s.clinicId, { name: 'Consulta', category: 'servicio', unlimited: true, salePrice: 39, taxCategory: 'IVA_0', taxRate: 0 });
+  const otra = await s.vender([{ product: String(serv._id), quantity: 1 }]);
+  const con15 = (precio) => s.acreditar(otra.invoice, [{ index: 0, cantidad: 1, cambio: { precio, descuento: 0, tarifa: 15 } }]);
+  assert.match((await con15(39)).payload.message, /44\.85/);
+  const n15 = await con15(30);
+  assert.deepEqual([n15.payload.note.subtotal, n15.payload.note.iva], [30, 4.5]);
+  assert.match(sri.envios.at(-1), /<codigoPorcentaje>4<\/codigoPorcentaje><tarifa>15\.00</);
+  assert.ok((await H.assertLedgerBalanced(s.clinicId)).balanced);
+});
+
 test('SRI caído: queda en cola y la cola la envía con el MISMO número', async () => {
   const s = await preparar();
   const serv = await H.makeProduct(s.clinicId, { name: 'Consulta', category: 'servicio', unlimited: true, salePrice: 29, taxCategory: 'IVA_0', taxRate: 0 });
@@ -257,10 +384,81 @@ test('saldo a favor ya gastado: la nota no se puede anular', async () => {
   const serv = await H.makeProduct(s.clinicId, { name: 'Consulta', category: 'servicio', unlimited: true, salePrice: 29, taxCategory: 'IVA_0', taxRate: 0 });
   const { invoice } = await s.vender([{ product: String(serv._id), quantity: 1 }]);
   const r = await s.acreditar(invoice, [{ index: 0, cantidad: 1 }]);
-  await s.vender([{ product: String(serv._id), quantity: 1 }], { paymentMethod: undefined, payments: [{ method: 'anticipo', amount: 29 }] });
+  await s.vender([{ product: String(serv._id), quantity: 1 }], { paymentMethod: undefined, payments: [{ method: 'anticipo', creditNote: r.payload.note._id, amount: 29 }] });
   const no = await s.anular(r.payload.note._id, { anuladaEnSri: true, motivo: 'Se hizo por error' });
   assert.equal(no.payload.code, 'SALDO_A_FAVOR_USADO');
   assert.equal((await M('CreditDebitNote').findById(r.payload.note._id)).estado, 'AUTORIZADO');
+});
+
+/** Venta de $100 que se acredita entera (nota de $100) y otra pagada con $50 de más. */
+async function conNotaYSaldo(s) {
+  const serv = await H.makeProduct(s.clinicId, { name: 'Consulta', category: 'servicio', unlimited: true, salePrice: 100, taxCategory: 'IVA_0', taxRate: 0 });
+  const { invoice } = await s.vender([{ product: String(serv._id), quantity: 1 }]);
+  const note = (await s.acreditar(invoice, [{ index: 0, cantidad: 1 }])).payload.note;
+  const item = [{ product: String(serv._id), quantity: 1 }];
+  const excedente = await s.vender(item, { paymentMethod: undefined, payments: [{ method: 'efectivo', amount: 150 }] });
+  const cobrar = (payments, extra = {}) => H.runController(sales.createSale, H.mockReq(s.clinicId, s.userId, {
+    patient: s.patient._id, clientName: 'Ana Paz', clientCedula: '0912345678', items: item, payments, recommendedByNoAplica: true, ...extra,
+  }));
+  const aFavor = async () => {
+    const d = (await H.runController(patients.getSaldoAFavor, s.req({}, { id: String(s.patient._id) }, {}))).payload;
+    return { saldo: d.saldo, notas: d.notasCredito.map((n) => [n.numero, n.disponible]) };
+  };
+  return { note, excedente, cobrar, aFavor };
+}
+
+test('al cobrar, la nota de crédito va aparte del saldo a favor y se usa por partes', async () => {
+  const s = await preparar();
+  const { note, excedente, cobrar, aFavor } = await conNotaYSaldo(s);
+  assert.deepEqual(await aFavor(), { saldo: 50, notas: [[note.serie, 100]] });
+
+  // El saldo a favor no toca la nota, ni al revés.
+  const demas = await cobrar([{ method: 'anticipo', amount: 60 }, { method: 'efectivo', amount: 40 }]);
+  assert.equal(demas.statusCode, 400);
+  assert.match(demas.payload.message, /\$50\.00 de saldo a favor.*\$100\.00 en notas de crédito/);
+
+  const v = await cobrar([{ method: 'anticipo', creditNote: note._id, amount: 30 }, { method: 'anticipo', amount: 20 }, { method: 'efectivo', amount: 50 }]);
+  assert.equal(v.statusCode, 201, JSON.stringify(v.payload));
+  assert.deepEqual(await aFavor(), { saldo: 30, notas: [[note.serie, 70]] });
+  const venta = await M('Sale').findById(v.payload._id);
+  assert.deepEqual(venta.payments.map((p) => [p.method, p.creditNote ? p.reference : '', p.amount]), [['anticipo', note.serie, 30], ['anticipo', '', 20], ['efectivo', '', 50]]);
+  assert.equal(await s.cuenta('2.1.01.03'), -100);
+  assert.ok((await H.assertLedgerBalanced(s.clinicId)).balanced);
+
+  const muchos = await cobrar([{ method: 'anticipo', creditNote: note._id, amount: 80 }, { method: 'efectivo', amount: 20 }]);
+  assert.match(muchos.payload.message, /tiene \$70\.00 disponibles/);
+  assert.equal((await cobrar([{ method: 'anticipo', creditNote: 'inventada', amount: 100 }])).statusCode, 400);
+  // La nota de un paciente no paga la venta de otro.
+  const otro = await M('Patient').create({ clinic: s.clinicId, firstName: 'Luis', lastName: 'Rey', cedula: '0912345679' });
+  assert.equal((await cobrar([{ method: 'anticipo', creditNote: note._id, amount: 10 }, { method: 'efectivo', amount: 90 }], { patient: otro._id })).statusCode, 400);
+
+  // Usada en parte: no se anula, aunque el paciente tenga otro saldo. Al anular la venta vuelve a SU nota.
+  assert.equal((await s.anular(note._id, { anuladaEnSri: true, motivo: 'Se hizo por error' })).payload.code, 'SALDO_A_FAVOR_USADO');
+  // Lo pagado de más ya se usó en parte: tampoco lo cubre la nota.
+  const cancelar = (id) => H.runController(sales.cancelSale, H.mockReq(s.clinicId, s.userId, {}, { role: 'admin', params: { id: String(id) } }));
+  assert.equal((await cancelar(excedente.sale._id)).statusCode, 400);
+  const a = await cancelar(v.payload._id);
+  assert.equal(a.statusCode, 200, JSON.stringify(a.payload));
+  assert.deepEqual(await aFavor(), { saldo: 50, notas: [[note.serie, 100]] });
+  const ok = await s.anular(note._id, { anuladaEnSri: true, motivo: 'Se hizo por error' });
+  assert.equal(ok.statusCode, 200, JSON.stringify(ok.payload));
+  assert.deepEqual(await aFavor(), { saldo: 50, notas: [] });
+  assert.equal(await s.cuenta('2.1.01.03'), -50);
+});
+
+test('la nota usada como saldo a favor ANTES de separarlos se descuenta de la nota', () => {
+  const id = (i) => String(i).padStart(24, '0');
+  const mov = (i, type, amount, extra = {}) => ({ _id: id(i), type, amount, ...extra });
+  const ver = (movs) => { const d = saldo.desglosar(movs); return [d.libre, [...d.notas.values()], d.total]; };
+  const nota = { creditNote: id(900) };
+  // El caso real: nota de 158,10 y 21 usados sin decir de dónde.
+  const base = [mov(1, 'ANTICIPO', 158.1, nota), mov(2, 'APLICACION', -21)];
+  assert.deepEqual(ver(base), [0, [137.1], 137.1]);
+  // Lo que pague de más después no tapa ese uso, y anularlo lo devuelve a la nota.
+  assert.deepEqual(ver([...base, mov(3, 'ANTICIPO', 10)]), [10, [137.1], 147.1]);
+  assert.deepEqual(ver([...base, mov(3, 'REVERSO', 21, { reverses: id(2) })]), [0, [158.1], 158.1]);
+  // Con saldo libre primero se gasta ese.
+  assert.deepEqual(ver([mov(1, 'ANTICIPO', 100, nota), mov(2, 'ANTICIPO', 15), mov(3, 'APLICACION', -20)]), [0, [95], 95]);
 });
 
 test('nota recibida de un proveedor: baja lo que se le debe y al anularla vuelve', async () => {

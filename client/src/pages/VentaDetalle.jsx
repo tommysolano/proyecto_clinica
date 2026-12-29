@@ -42,6 +42,7 @@ const ESTADO_FACTURA = {
 const PENDIENTES = ['PENDIENTE_EMISION', 'EN_COLA', 'RECIBIDA', 'EN_PROCESO', 'ERROR', 'DEVUELTA', 'NO_AUTORIZADO'];
 const CORREO = { NO_CONFIGURADO: 'Envío automático no configurado', SIN_CORREO: 'Sin correo del comprador', PENDIENTE: 'Pendiente de envío', ENVIANDO: 'Enviando', ENVIADO: 'Enviado', ERROR: 'Error de envío' };
 const METODO = { efectivo: 'Efectivo', tarjeta: 'Tarjeta', transferencia: 'Transferencia', credito: 'Crédito (por cobrar)', anticipo: 'Saldo a favor / anticipo' };
+const metodoDe = (p) => (p.creditNote ? 'Nota de crédito' : METODO[p.method] || p.method);
 const METODO_COBRO = { EFECTIVO: 'Efectivo', TRANSFERENCIA: 'Transferencia', CHEQUE: 'Cheque', TARJETA: 'Tarjeta', DEPOSITO: 'Depósito', OTRO: 'Otro' };
 const TIPO_TARJETA = { DEBITO: 'Débito', CREDITO: 'Crédito', CORRIENTE: 'Corriente' };
 const DIFERIDO = { CORRIENTE: 'Corriente', SIN_INTERES: 'Diferido sin intereses', CON_INTERES: 'Diferido con intereses' };
@@ -101,7 +102,7 @@ function FilaPago({ p }) {
   ].filter(Boolean);
   return (
     <tr className="border-t align-top">
-      <td className="px-3 py-2 font-medium text-slate-800 whitespace-nowrap">{METODO[p.method] || p.method}</td>
+      <td className="px-3 py-2 font-medium text-slate-800 whitespace-nowrap">{metodoDe(p)}</td>
       <td className="px-3 py-2 text-xs text-slate-600">{detalle.length ? detalle.map((d) => <div key={d}>{d}</div>) : <span className="text-slate-400">—</span>}</td>
       <td className="px-3 py-2 text-right font-mono font-semibold whitespace-nowrap">{money(p.amount)}</td>
     </tr>
@@ -220,7 +221,7 @@ export default function VentaDetalle() {
     cardPos: sale.cardPos, cardLote: sale.cardLote, cardVoucher: sale.cardVoucher,
     cardDeferredType: sale.cardDeferredType, cardDeferredMonths: sale.cardDeferredMonths,
   }] : [];
-  const metodos = [...new Set(pagos.map((p) => METODO[p.method] || p.method))];
+  const metodos = [...new Set(pagos.map(metodoDe))];
   const pac = sale?.patient && typeof sale.patient === 'object' ? sale.patient : null;
   const subtotales = sale ? [
     ['Subtotal con IVA', sale.taxableSubtotal], ['Subtotal 0 %', sale.subtotal0],

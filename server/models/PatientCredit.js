@@ -17,6 +17,9 @@ const mongoose = require('mongoose');
  *  · APLICACION (−) se usó para pagar una venta.
  *  · REVERSO    (±) se anuló la venta o el cobro que lo movió.
  *
+ * `creditNote`: la nota de crédito que lo dejó o de la que se usó. Al cobrar, lo de las notas
+ * se ofrece aparte de lo que pagó de más (utils/saldoAFavor#desglosar).
+ *
  * Nunca se edita ni se borra: cada corrección es otro movimiento.
  */
 const patientCreditSchema = new mongoose.Schema(

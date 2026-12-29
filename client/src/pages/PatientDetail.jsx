@@ -5426,6 +5426,21 @@ function EmpresaTag({ fila }) {
   );
 }
 
+/** Notas de crédito con saldo (dic-2026): aparte de lo que pagó de más; al cobrar se elige cuál usar. */
+function NotasConSaldo({ notas }) {
+  if (!notas?.length) return null;
+  return (
+    <ul className="m-0 p-0 list-none space-y-0.5 text-xs text-violet-900">
+      {notas.map((n) => (
+        <li key={n._id}>
+          Nota de crédito <span className="font-mono">{n.numero || 'sin número'}</span>{n.factura ? ` de la factura ${n.factura}` : ''}: <b>${Number(n.disponible).toFixed(2)}</b>
+        </li>
+      ))}
+    </ul>
+  );
+}
+const totalEnNotas = (datos) => (datos?.notasCredito || []).reduce((s, n) => s + Number(n.disponible || 0), 0);
+
 /** Lo que el paciente tiene a favor en OTRAS empresas: se ve, pero se usa allá. */
 function SaldoOtrasEmpresas({ porEmpresa }) {
   const otras = (porEmpresa || []).filter((e) => !e.actual);
@@ -5456,23 +5471,25 @@ function SaldoAFavorChip({ patientId }) {
   }, [patientId]);
   if (!datos || (!(datos.saldo > 0.005) && !(datos.movimientos || []).length)) return null;
   const otras = (datos.porEmpresa || []).filter((e) => !e.actual);
+  const enNotas = totalEnNotas(datos);
   return (
     <>
       <button
         type="button"
         onClick={() => setAbierto(true)}
         className={`mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-xs font-semibold border cursor-pointer ${
-          datos.saldo > 0.005 ? 'bg-sky-50 text-sky-800 border-sky-200' : 'bg-slate-50 text-slate-500 border-slate-200'
+          datos.saldo > 0.005 || enNotas > 0 ? 'bg-sky-50 text-sky-800 border-sky-200' : 'bg-slate-50 text-slate-500 border-slate-200'
         }`}
       >
         Saldo a favor: ${Number(datos.saldo || 0).toFixed(2)}
+        {enNotas > 0 && <span className="text-violet-800"> · Nota de crédito: ${enNotas.toFixed(2)}</span>}
         {otras.length > 0 && <span className="font-normal text-amber-700"> · +{otras.length === 1 ? otras[0].company || 'otra empresa' : `${otras.length} empresas`}</span>}
       </button>
       <Modal isOpen={abierto} onClose={() => setAbierto(false)} title="Saldo a favor del paciente" size="md">
         <p className="m-0 mb-3 text-sm text-slate-700">
           Disponible en esta empresa: <b>${Number(datos.saldo || 0).toFixed(2)}</b>. Se usa al cobrar con la forma de pago «Saldo a favor».
         </p>
-        <div className="mb-3"><SaldoOtrasEmpresas porEmpresa={datos.porEmpresa} /></div>
+        <div className="mb-3 space-y-2"><NotasConSaldo notas={datos.notasCredito} /><SaldoOtrasEmpresas porEmpresa={datos.porEmpresa} /></div>
         <ul className="m-0 p-0 list-none divide-y divide-slate-100 border border-slate-200 rounded-xl">
           {(datos.movimientos || []).map((m) => (
             <li key={m._id} className="flex items-center justify-between gap-3 px-3 py-2 text-xs">
@@ -8091,7 +8108,7 @@ function FacturasTab({ patientId }) {
             <p className="text-[11px] text-sky-800 m-0">
               Lo que pagó de más en esta empresa. Se descuenta al cobrar con la forma de pago «Saldo a favor», en cualquiera de sus sucursales.
             </p>
-            <div className="w-full"><SaldoOtrasEmpresas porEmpresa={saldo.porEmpresa} /></div>
+            <div className="w-full space-y-1"><NotasConSaldo notas={saldo.notasCredito} /><SaldoOtrasEmpresas porEmpresa={saldo.porEmpresa} /></div>
           </header>
           <ul className="m-0 p-0 list-none divide-y divide-slate-100 bg-white border-t border-sky-100">
             {(saldo.movimientos || []).slice(0, 10).map((m) => (
@@ -8279,6 +8296,9 @@ function FacturasTab({ patientId }) {
                   )}
                   {v.conSaldo > 0.005 && (
                     <span className="block text-[11px] text-sky-700">Con saldo a favor ${Number(v.conSaldo).toFixed(2)}</span>
+                  )}
+                  {v.conNota > 0.005 && (
+                    <span className="block text-[11px] text-violet-800">Con nota de crédito ${Number(v.conNota).toFixed(2)}</span>
                   )}
                 </td>
                 <td data-cell="estado" className="md:px-4 py-2.5">

@@ -127,7 +127,8 @@ function parseInvoiceXml(xml) {
       direccionComprador: texto(inf, 'direccionComprador'),
       guiaRemision: texto(inf, 'guiaRemision'),
       totalSinImpuestos: num(texto(inf, 'totalSinImpuestos')),
-      totalDescuento: num(texto(inf, 'totalDescuento')),
+      // El XML de la nota de crédito no trae el total: es la suma de sus líneas.
+      totalDescuento: esNota ? productos.reduce((s, p) => s + p.descuento, 0) : num(texto(inf, 'totalDescuento')),
       propina: num(texto(inf, 'propina')),
       importeTotal: num(texto(inf, esNota ? 'valorModificacion' : 'importeTotal')),
     },

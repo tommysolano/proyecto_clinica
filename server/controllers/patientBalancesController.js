@@ -5,7 +5,7 @@ const PrepaidService = require('../models/PrepaidService');
 const Patient = require('../models/Patient');
 const Sale = require('../models/Sale');
 const Clinic = require('../models/Clinic');
-const { sucursalesDelSaldo } = require('../utils/saldoAFavor');
+const { sucursalesDelSaldo, desglosar } = require('../utils/saldoAFavor');
 const { clasificarUsos } = require('../utils/sesionesPrepagadas');
 const { canReq } = require('../utils/permissions');
 
@@ -36,9 +36,12 @@ async function collect(req) {
       { $match: { clinic: { $in: clinics } } },
       { $sort: { date: 1 } },
       { $group: { _id: '$patient', patient: { $first: '$patient' }, remaining: { $sum: '$amount' },
-        date: { $max: '$date' }, uses: { $push: { at: '$date', quantity: '$amount', detail: '$description', sale: '$sale', clinic: '$clinic', by: '$createdBy' } } } },
+        date: { $max: '$date' }, movs: { $push: { _id: '$_id', type: '$type', amount: '$amount', creditNote: '$creditNote', reverses: '$reverses' } },
+        uses: { $push: { at: '$date', quantity: '$amount', detail: '$description', sale: '$sale', clinic: '$clinic', by: '$createdBy' } } } },
       { $match: { remaining: { $gt: 0.005 } } }, { $sort: { remaining: -1, _id: 1 } },
     ]);
+    // Cuánto de ese saldo es de notas de crédito (al cobrar se eligen aparte).
+    rows = rows.map(({ movs, ...r }) => ({ ...r, creditNotes: +[...desglosar(movs).notas.values()].reduce((n, v) => n + v, 0).toFixed(2) }));
   } else {
     const packages = await PrepaidService.find({ clinic, status: 'activo' }).sort({ createdAt: 1, _id: 1 }).lean();
     const classified = await clasificarUsos(packages);
@@ -70,7 +73,7 @@ async function collect(req) {
       clinic: r.clinic, clinicName: branchMap.get(String(r.clinic)) || '', date: r.date,
       sale: r.sale, saleNumber: s?.saleNumber || r.saleNumber || '', saleBalance: Number(s?.balance || 0),
       quantity: r.quantity, remaining: +Number(r.remaining).toFixed(type === 'money' ? 2 : 4), used: r.used || 0,
-      delivered: r.delivered || 0, scheduled: r.scheduled || 0, transferred: r.transferred || 0,
+      creditNotes: r.creditNotes || 0, delivered: r.delivered || 0, scheduled: r.scheduled || 0, transferred: r.transferred || 0,
       uses: r.uses || [], status: r.remaining > 0 ? 'pendiente' : r.scheduled ? 'agendado' : 'completado',
     };
   });
@@ -91,6 +94,7 @@ exports.list = async (req, res) => {
         { header: 'Producto / Servicio', key: 'productName', width: 35 }, { header: 'Sucursal de origen', key: 'clinicName', width: 22 },
         { header: 'Venta', key: 'saleNumber', width: 23 }, { header: 'Fecha', key: 'date', width: 20 },
         { header: data.type === 'money' ? 'Saldo ($)' : 'Pendiente (unidades)', key: 'remaining', width: 24 },
+        ...(data.type === 'money' ? [{ header: 'De notas de crédito ($)', key: 'creditNotes', width: 24 }] : []),
         { header: 'Entregado', key: 'delivered', width: 15 }, { header: 'Agendado', key: 'scheduled', width: 15 },
         { header: 'Comprado', key: 'quantity', width: 15 }, { header: 'Aplicado / utilizado', key: 'applied', width: 22 },
         { header: 'Cedido', key: 'transferred', width: 15 },
