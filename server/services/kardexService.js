@@ -237,8 +237,12 @@ async function buildKardex(clinicId, {
 /**
  * Existencias VIVAS por bodega, leídas de las CAPAS (la fuente real del stock por bodega).
  * `Product.stock` es un agregado global de apoyo y NO se usa para decidir por bodega.
+ *
+ * `unitCost` es el promedio de las unidades que EXISTEN (29-12-2026). Los déficits restan en
+ * `qty` y `value`, pero no en el costo: +10 a $5 con −9 a $60 daba 1 unidad a −$490, y la toma
+ * física valoraba con eso los sobrantes (TF-00032: −$1.021,83 en su asiento).
  */
-async function stockByWarehouse({ clinicId, product = null, warehouse = null }) {
+async function stockByWarehouse({ clinicId, product = null, warehouse = null, session = null }) {
   // Una capa negativa importada expresa un deficit real de esa bodega.
   const match = { clinic: oid(clinicId), qtyRemaining: { $ne: 0 } };
   if (product) match.product = oid(product);
@@ -247,22 +251,26 @@ async function stockByWarehouse({ clinicId, product = null, warehouse = null }) 
   // Central con la sucursal que vendió. Recortar por sucursal dejaba esos déficits fuera de la
   // toma física: se confirmaba y el producto seguía por debajo de lo contado.
   if (warehouse) { match.warehouse = oid(warehouse); delete match.clinic; }
-  const agg = await InventoryLayer.aggregate([
+  const q = InventoryLayer.aggregate([
     { $match: match },
     {
       $group: {
         _id: { product: '$product', warehouse: '$warehouse' },
         qty: { $sum: '$qtyRemaining' },
         value: { $sum: { $multiply: ['$qtyRemaining', '$unitCost'] } },
+        qtyReal: { $sum: { $max: ['$qtyRemaining', 0] } },
+        valueReal: { $sum: { $multiply: [{ $max: ['$qtyRemaining', 0] }, '$unitCost'] } },
       },
     },
   ]);
+  if (session) q.session(session);
+  const agg = await q;
   return agg.map((a) => ({
     product: a._id.product,
     warehouse: a._id.warehouse,
     qty: r4(a.qty),
     value: r2(a.value),
-    unitCost: a.qty > 0 ? r4(a.value / a.qty) : 0,
+    unitCost: a.qtyReal > 0 ? r4(Math.max(0, a.valueReal) / a.qtyReal) : 0,
   }));
 }
 

@@ -909,7 +909,7 @@ test('D10) toma por Excel (dic-2026): de -2 en el sistema a 3 contados, el stock
   assert.equal((await kardex.currentStock({ clinicId, product: prod._id, warehouse: A._id })).qty, 3, 'queda exactamente lo contado');
 });
 
-test('D16) reporte de la toma: faltantes, sobrantes y lo no contado, igual en borrador que ya confirmada', async () => {
+test('D30) reporte de la toma: faltantes, sobrantes y lo no contado, igual en borrador que ya confirmada', async () => {
   const ExcelJS = require('exceljs');
   const { Writable } = require('node:stream');
   const { clinicId, userId, A, prod, otro } = await tomaSetup();
@@ -971,4 +971,25 @@ test('D16) reporte de la toma: faltantes, sobrantes y lo no contado, igual en bo
   // Confirmada: el sistema ya dice lo contado, pero el reporte conserva la diferencia que hubo.
   ok(await confirmar(clinicId, userId, pc._id, { date: '2026-06-15' }));
   comprobar(await bajar('admin'));
+});
+
+test('D31) el sobrante se valora al costo de lo que existe, nunca a un costo negativo por los déficits', async () => {
+  const { clinicId, userId, A, prod } = await tomaSetup();
+  await entrada(clinicId, userId, { product: prod, warehouse: A, qty: 10, cost: 5, date: d('2026-06-01') });
+  // Venta sin stock que dejó su déficit a un costo inflado: 1 unidad neta y −$490 de «valor».
+  await InventoryLayer.create({ clinic: clinicId, product: prod._id, warehouse: A._id, qtyInitial: 0, qtyRemaining: -9, unitCost: 60, date: d('2026-06-02'), exhausted: true });
+  const pc = ok(await iniciar(clinicId, userId, { warehouse: String(A._id) }));
+  const de = (toma) => toma.items.find((x) => String(x.product) === String(prod._id));
+  assert.equal(de(pc).systemQty, 1);
+  assert.equal(de(pc).unitCost, 5);
+
+  // Un borrador iniciado antes del arreglo trae el costo negativo congelado: se rehace al abrirlo o confirmarlo.
+  await PhysicalCount.updateOne({ _id: pc._id, 'items.product': prod._id }, { $set: { 'items.$.unitCost': -490 } });
+  ok(await run(ctrl.updateCount, H.mockReq(clinicId, userId, { items: [{ product: String(prod._id), countedQty: 4, counted: true }] }, { params: { id: String(pc._id) } })));
+  const hecha = ok(await confirmar(clinicId, userId, pc._id, { date: '2026-06-15' }));
+  assert.equal(de(hecha).unitCost, 5);
+  assert.equal(de(hecha).adjustmentValue, 15);
+  const asiento = await JournalEntry.findById(hecha.adjustmentEntry).lean();
+  assert.equal(asiento.totalDebit, 15, 'sobrante de 3 a $5: entra al inventario, no sale');
+  assert.equal((await kardex.currentStock({ clinicId, product: prod._id, warehouse: A._id })).qty, 4);
 });

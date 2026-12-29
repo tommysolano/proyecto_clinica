@@ -1600,7 +1600,8 @@ exports.updateCount = async (req, res) => {
  * `systemQty` congelado al INICIAR la toma: si entre el inicio y la aprobación había ventas o
  * compras, el stock final no quedaba igual a lo contado. Ahora, mientras la toma está en
  * borrador, «Stock sistema» es el saldo vivo de la bodega (capas, incluidos los déficits) y al
- * aprobar se ajusta exactamente hasta lo contado. El costo (`unitCost`) sigue siendo el del snapshot.
+ * aprobar se ajusta exactamente hasta lo contado. El costo (`unitCost`) sigue siendo el del snapshot, salvo que sea
+ * negativo (no es un costo).
  */
 async function alDiaConLaBodega(pc, { session = null } = {}) {
   if (!pc?.warehouse || !pc.items?.length) return pc;
@@ -1610,6 +1611,13 @@ async function alDiaConLaBodega(pc, { session = null } = {}) {
   ]);
   if (session) q.session(session);
   const saldo = new Map((await q).map((b) => [String(b._id), kardex.round4(b.qty)]));
+  // Borradores iniciados antes del 29-12-2026: su costo congelado puede ser negativo. Se rehace.
+  if (pc.items.some((it) => it.unitCost < 0)) {
+    const costos = new Map((await kardexService.stockByWarehouse({
+      clinicId: pc.clinic?._id || pc.clinic, warehouse: pc.warehouse._id || pc.warehouse, session,
+    })).map((e) => [String(e.product), e.unitCost]));
+    for (const it of pc.items) if (it.unitCost < 0) it.unitCost = costos.get(String(it.product)) || 0;
+  }
   for (const it of pc.items) {
     it.systemQty = saldo.get(String(it.product)) || 0;
     if (it.automaticZero) continue;
