@@ -24,17 +24,16 @@ export function valores(linea, pedido) {
     iva = Math.min(linea.iva, r2(base * linea.taxRate / 100));
     descuento = r2(descuento * p);
   }
-  if (!cantidad || !tocada(linea, pedido)) return { base, iva, descuentoValor: Math.max(0, descuento), menor: false, excede: null };
+  if (!cantidad || !tocada(linea, pedido)) return { base, iva, descuentoValor: Math.max(0, descuento), menor: false };
 
-  const tope = r2(base + iva);
   const tarifa = Number(pedido.tarifa);
   const bruto = r2(Number(pedido.precio || 0) * cantidad);
   const descuentoValor = r2(bruto * Number(pedido.descuento || 0) / 100);
   const nueva = r2(bruto - descuentoValor);
   const ivaNuevo = r2(nueva * tarifa / 100);
-  const exceso = r2(nueva + ivaNuevo - tope);
+  const exceso = r2(nueva + ivaNuevo - base - iva);
   if (tarifa === linea.taxRate && (Math.abs(nueva - base) < 0.005 || (exceso > 0 && exceso <= 0.011))) {
-    return { base, iva, descuentoValor, menor: false, excede: null };
+    return { base, iva, descuentoValor, menor: false };
   }
-  return { base: nueva, iva: ivaNuevo, descuentoValor, menor: exceso < 0, excede: exceso > 0.009 ? tope : null };
+  return { base: nueva, iva: ivaNuevo, descuentoValor, menor: exceso < 0 };
 }

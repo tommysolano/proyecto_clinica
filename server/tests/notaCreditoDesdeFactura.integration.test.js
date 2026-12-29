@@ -215,13 +215,13 @@ test('la pantalla calcula lo mismo que el servidor', async () => {
   const casos = [
     [3, {}], [2, {}], [3, { precio: 20 }], [1, { precio: 13.3333, descuento: 7.5 }], [3, { descuento: 33.33 }],
     [2, { tarifa: 0 }], [3, { precio: 26.0783, tarifa: 5 }], [3, { precio: 26.0783, descuento: 0 }], [3, { precio: 26.08 }],
+    [2, { precio: 30 }],
   ];
   for (const [cantidad, cambio] of casos) {
     const { invoice } = await s.vender([{ product: String(p._id), quantity: 3 }], { warehouse: String(s.warehouse._id) });
     const l = (await s.ver(invoice)).lineas[0];
     const v = await enPantalla(l, cambio, cantidad);
     const caso = JSON.stringify([cantidad, cambio]);
-    assert.equal(v.excede, null, caso);
     const pedido = { index: 0, cantidad, alInventario: true };
     if (Object.keys(cambio).length) pedido.cambio = { precio: l.precio, descuento: l.descuento, tarifa: l.taxRate, ...cambio };
     const r = await s.acreditar(invoice, [pedido]);
@@ -282,12 +282,12 @@ test('sesiones prepagadas por menos de lo cobrado: se conservan o se quitan seg�
   }
 });
 
-test('otro IVA: cambia el código del SRI y nunca se acredita más de lo cobrado', async () => {
+test('otro IVA: cambia el código del SRI y nunca se acredita más de lo facturado', async () => {
   const s = await preparar();
   const p = await conStock(s, 10, 4);
   const { invoice } = await s.vender([{ product: String(p._id), quantity: 2 }], { warehouse: String(s.warehouse._id) });
   const pedir = (cambio, extra = {}) => s.acreditar(invoice, [{ index: 0, cantidad: 2, alInventario: true, cambio: { precio: 10, descuento: 0, tarifa: 15, ...cambio }, ...extra }]);
-  assert.match((await pedir({ precio: 12 })).payload.message, /más de lo cobrado en la factura \(\$23\.00\)/);
+  assert.match((await pedir({ precio: 12 })).payload.message, /supera lo que queda por acreditar de la factura \(\$23\.00\)/);
   assert.match((await pedir({ tarifa: 12 })).payload.message, /no está vigente/);
   assert.equal((await pedir({ descuento: 101 })).statusCode, 400);
   assert.equal((await pedir({ precio: -1 })).statusCode, 400);
@@ -311,6 +311,45 @@ test('otro IVA: cambia el código del SRI y nunca se acredita más de lo cobrado
   assert.deepEqual([n15.payload.note.subtotal, n15.payload.note.iva], [30, 4.5]);
   assert.match(sri.envios.at(-1), /<codigoPorcentaje>4<\/codigoPorcentaje><tarifa>15\.00</);
   assert.ok((await H.assertLedgerBalanced(s.clinicId)).balanced);
+});
+
+test('una línea puede pasar de lo que se cobró por ella; la nota no pasa de la factura', async () => {
+  const s = await preparar();
+  // El caso del usuario: 5 sesiones a $65 con 20 % de descuento ($52 cada una) y se acredita una a $65.
+  const serv = await H.makeProduct(s.clinicId, { name: 'Plasma', category: 'servicio', unlimited: true, salePrice: 65, taxCategory: 'IVA_0', taxRate: 0 });
+  const { sale, invoice } = await s.vender([{ product: String(serv._id), quantity: 5, prepaid: true, discount: 65 }], { discountReason: 'Paquete' });
+  const antes = (await s.ver(invoice)).lineas[0];
+  assert.deepEqual([antes.precio, antes.descuento, antes.total], [65, 20, 260]);
+  const descuentoVenta = await s.cuenta('4.1.03');
+  const una = (precio) => s.acreditar(invoice, [{ index: 0, cantidad: 1, cambio: { precio, descuento: 0, tarifa: 0 } }]);
+  const r = await una(65);
+  assert.equal(r.statusCode, 201, JSON.stringify(r.payload));
+  assert.equal(r.payload.note.total, 65);
+  assert.match(sri.envios[0], /<precioUnitario>65\.000000<\/precioUnitario><descuento>0\.00<\/descuento><precioTotalSinImpuesto>65\.00</);
+  assert.equal((await M('PrepaidService').findOne({ sale: sale._id })).quantity, 4);
+  assert.equal(await saldo.saldoDisponible(s.clinicId, s.patient._id), 65);
+  // Baja el ingreso de una sesión a precio completo; su descuento no se deshace otra vez.
+  assert.equal((await M('JournalEntry').findById(r.payload.note.journalEntry).lean()).totalDebit, 65);
+  assert.equal(await s.cuenta('4.1.03'), descuentoVenta);
+
+  // Las otras cuatro valen lo que queda de la factura, y de ahí la nota no pasa.
+  const l = (await s.ver(invoice)).lineas[0];
+  assert.deepEqual([l.disponible, l.precio, l.total], [4, 65, 195]);
+  assert.match((await una(195.02)).payload.message, /supera lo que queda por acreditar de la factura \(\$195\.00\)/);
+  const resto = await s.acreditar(invoice, [{ index: 0, cantidad: 4 }]);
+  assert.equal(resto.payload.note.total, 195, JSON.stringify(resto.payload));
+  assert.equal(await s.cuenta('4.1.03'), 0, 'acreditada toda la factura, no queda descuento');
+  assert.equal(await s.cuenta('4.1.01'), 0, 'ni ingreso');
+  assert.ok((await H.assertLedgerBalanced(s.clinicId)).balanced);
+
+  // Con dos líneas, una puede tomar más de su parte si el total cabe en la factura.
+  const otro = await H.makeProduct(s.clinicId, { name: 'Ozono', category: 'servicio', unlimited: true, salePrice: 65, taxCategory: 'IVA_0', taxRate: 0 });
+  const otra = await s.vender([{ product: String(serv._id), quantity: 1 }, { product: String(otro._id), quantity: 1 }]);
+  const linea = (index, precio) => ({ index, cantidad: 1, cambio: { precio, descuento: 0, tarifa: 0 } });
+  assert.equal((await s.acreditar(otra.invoice, [linea(0, 100)])).payload.note.total, 100);
+  assert.equal((await s.ver(otra.invoice)).disponible, 30);
+  assert.match((await s.acreditar(otra.invoice, [{ index: 1, cantidad: 1 }])).payload.message, /supera lo que queda/);
+  assert.equal((await s.acreditar(otra.invoice, [linea(1, 30)])).payload.note.total, 30);
 });
 
 test('SRI caído: queda en cola y la cola la envía con el MISMO número', async () => {

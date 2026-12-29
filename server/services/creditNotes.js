@@ -4,8 +4,8 @@
  * Quien la emite solo elige la FACTURA y qué se da de baja (líneas y cantidades). Lo demás
  * sale solo: el cliente, los valores, la fecha (hoy) y el número (del punto de emisión).
  * El precio unitario, el descuento y el IVA de cada línea vienen de la factura y se pueden
- * cambiar (29-12-2026, como en Contífico): la nota vale cantidad × precio − descuento + IVA,
- * sin pasar de lo cobrado en la línea.
+ * cambiar (29-12-2026, como en Contífico): la nota vale cantidad × precio − descuento + IVA.
+ * Una línea puede pasar de lo que se cobró por ella; la nota, de lo que queda de la factura, no.
  *
  * En una sola transacción:
  *   · asiento: baja el ingreso (la misma cuenta con la que se vendió) y el IVA; lo que la
@@ -187,22 +187,18 @@ function preciosDe(item, product) {
 /**
  * Valores de la línea con otro precio, descuento o IVA: cantidad × precio − descuento, más el
  * IVA. Espejo de `valores` en client/src/pages/accounting/notaCreditoValores.js: si cambias
- * uno, cambia el otro. Nunca más de lo que se cobró por esas unidades.
+ * uno, cambia el otro. Puede pasar de lo cobrado por esas unidades: el tope es la factura.
  */
 function valoresConPrecio({ item, cobrado, precio, descuento, tarifa, cantidad }) {
   const bruto = r2(precio * cantidad);
   const descuentoNota = r2(bruto * descuento / 100);
   const base = r2(bruto - descuentoNota);
   const iva = r2(base * tarifa / 100);
-  const tope = r2(cobrado.base + cobrado.iva);
-  const exceso = r2(base + iva - tope);
+  const exceso = r2(base + iva - cobrado.base - cobrado.iva);
   // El precio sin IVA lleva 4 decimales: por ese redondeo puede sobrar un centavo.
   const mismaTarifa = tarifa === Number(item.taxRate || 0);
   if (mismaTarifa && (Math.abs(base - cobrado.base) < 0.005 || (exceso > 0 && exceso <= 0.011))) {
     return { base: cobrado.base, iva: cobrado.iva, descuentoNota };
-  }
-  if (exceso > 0.009) {
-    throw err(400, `«${item.productName}»: con ese precio, descuento e IVA son $${r2(base + iva).toFixed(2)}, más de lo cobrado en la factura ($${tope.toFixed(2)}).`);
   }
   return { base, iva, descuentoNota };
 }
@@ -539,8 +535,12 @@ async function registrar({ invoice, lineas, motivo, userId }) {
         const nuevo = valoresConPrecio({ item, cobrado, ...pedido.cambio, cantidad: pedido.cantidad });
         menor = r2(nuevo.base + nuevo.iva) < r2(cobrado.base + cobrado.iva);
         // En la contabilidad, el descuento de la venta se deshace en la proporción acreditada.
-        const parte = cobrado.base > 0 ? Math.min(1, nuevo.base / cobrado.base) : 0;
-        v = { ...cobrado, ...nuevo, descuento: r2(cobrado.descuento * parte) };
+        // Si se acredita MÁS de lo cobrado (vendido a $65 con descuento en $52, nota por $65), lo
+        // que pasa de lo cobrado ya es ese descuento: solo se deshace lo que falte.
+        const descuento = nuevo.base > cobrado.base
+          ? Math.max(0, r2(cobrado.base + cobrado.descuento - nuevo.base))
+          : cobrado.base > 0 ? r2(cobrado.descuento * nuevo.base / cobrado.base) : 0;
+        v = { ...cobrado, ...nuevo, descuento };
       }
       const soloValor = menor && pedido.conserva;
       items.push({

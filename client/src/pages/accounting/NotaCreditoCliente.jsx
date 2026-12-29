@@ -52,9 +52,6 @@ function Baja({ linea, pedido, onCambio }) {
         </label>
       )}
       {avisos.map((a) => <p key={a} className="text-[11px] text-slate-500">{a}</p>)}
-      {linea.excede != null && (
-        <p role="alert" className="text-[11px] text-rose-600">Con el IVA son ${fmt(linea.base + linea.iva)}, más de lo cobrado (${fmt(linea.excede)}). Baje el precio o suba el descuento.</p>
-      )}
       {Number(pedido.tarifa) !== linea.taxRate && (
         <p className="text-[11px] text-amber-700">La factura se emitió con {linea.taxRate}% de IVA.</p>
       )}
@@ -121,10 +118,11 @@ export default function NotaCreditoCliente({ isOpen, onClose, onDone }) {
 
   const cambiar = (index, cambio) => setPedido((p) => ({ ...p, [index]: { ...p[index], ...cambio } }));
   const lineas = (datos?.lineas || []).map((l) => ({ ...l, ...valores(l, pedido[l.index]) }));
-  const excede = lineas.some((l) => l.excede != null);
   const subtotal = r2(lineas.reduce((s, l) => s + l.base, 0));
   const iva = r2(lineas.reduce((s, l) => s + l.iva, 0));
   const total = r2(subtotal + iva);
+  // El tope es la factura, no cada línea.
+  const excede = !!datos && r2(total - datos.disponible) > 0.009;
   const aLaDeuda = Math.min(total, datos?.saldoPendiente || 0);
   const aFavor = r2(total - aLaDeuda);
 
@@ -273,6 +271,9 @@ export default function NotaCreditoCliente({ isOpen, onClose, onDone }) {
                   <div className="flex justify-between"><span>Subtotal</span><span className="font-mono">{fmt(subtotal)}</span></div>
                   <div className="flex justify-between"><span>IVA</span><span className="font-mono">{fmt(iva)}</span></div>
                   <div className="flex justify-between font-bold text-base border-t pt-1"><span>Total de la nota</span><span className="font-mono">${fmt(total)}</span></div>
+                  {excede && (
+                    <p role="alert" className="text-xs text-rose-600">La nota pasa de lo que queda por acreditar de la factura (${fmt(datos.disponible)}). Baje algún precio o cantidad.</p>
+                  )}
                 </div>
               </div>
 
