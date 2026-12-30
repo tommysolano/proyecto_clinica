@@ -347,7 +347,10 @@ function TreeSection({ title, nodes = [], total: totalValue = 0, totalClass = ''
             {renderTree(nodes, 0, onAccountClick, columns)}
             {extraRows.map((r) => (
               <tr key={r.label} className="border-t border-slate-100 bg-slate-50">
-                <td colSpan={colSpan} className="px-3 py-1.5 text-right font-semibold">{r.label}</td>
+                <td colSpan={2} className="px-3 py-1.5 text-right font-semibold">{r.label}</td>
+                {columns.map((c) => (
+                  <td key={c.key} className="px-3 py-1.5 text-right font-mono font-semibold whitespace-nowrap">${fmt(r.values?.[c.key] || 0)}</td>
+                ))}
                 <td className="px-3 py-1.5 text-right font-mono font-semibold">${fmt(r.amount)}</td>
               </tr>
             ))}
@@ -442,13 +445,14 @@ function BalanceSheet({ data, onAccountClick }) {
     );
   }
   const columns = data.columns || [];
+  const totalesCol = (campo) => Object.fromEntries(columns.map((c) => [c.key, data.porColumna?.[c.key]?.[campo] || 0]));
   return (
     <div className="space-y-3">
-      <TreeSection title="Activos" nodes={t.activos || []} total={totalActivos} totalClass="text-emerald-700" onAccountClick={onAccountClick} columns={columns} />
-      <TreeSection title="Pasivos" nodes={t.pasivos || []} total={totalPasivos} totalClass="text-rose-600" onAccountClick={onAccountClick} columns={columns} />
-      <TreeSection title="Patrimonio" nodes={t.patrimonio || []} total={totalPatrimonio} totalClass="text-blue-700" onAccountClick={onAccountClick} columns={columns}
-        extraRows={money(utilidad) ? [{ label: 'Resultado del ejercicio', amount: utilidad }] : []} />
-      <TotalBand label="Total Pasivo + Patrimonio" value={totalPasivoPatrimonio} prominent />
+      <TreeSection title="Activos" nodes={t.activos || []} total={totalActivos} totalClass="text-emerald-700" onAccountClick={onAccountClick} columns={columns} totalsByColumn={totalesCol('totalActivos')} />
+      <TreeSection title="Pasivos" nodes={t.pasivos || []} total={totalPasivos} totalClass="text-rose-600" onAccountClick={onAccountClick} columns={columns} totalsByColumn={totalesCol('totalPasivos')} />
+      <TreeSection title="Patrimonio" nodes={t.patrimonio || []} total={totalPatrimonio} totalClass="text-blue-700" onAccountClick={onAccountClick} columns={columns} totalsByColumn={totalesCol('totalPatrimonio')}
+        extraRows={money(utilidad) ? [{ label: 'Resultado del ejercicio', amount: utilidad, values: totalesCol('utilidadEjercicio') }] : []} />
+      <TotalBand label="Total Pasivo + Patrimonio" value={totalPasivoPatrimonio} columns={columns} valuesByColumn={totalesCol('totalPasivoPatrimonio')} prominent />
       {Math.abs(descuadre) > 0.01 && (
         <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
           ⚠ El balance no cuadra por <b>${fmt(descuadre)}</b> (Activo ≠ Pasivo + Patrimonio). Revisa Salud Contable o recalcula saldos.

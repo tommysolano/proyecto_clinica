@@ -450,9 +450,21 @@ exports.balanceSheet = async (req, res) => {
     const totalPasivos = round2(pasivos.reduce((s, a) => s + a.balance, 0));
     const utilidad = round2(ingresos.reduce((s, a) => s + a.balance, 0) - gastos.reduce((s, a) => s + a.balance, 0));
     const totalPatrimonio = round2(patrimonio.reduce((s, a) => s + a.balance, 0) + utilidad);
+    // Los mismos totales por centro o sede.
+    const sumaCol = (lista, key) => round2(lista.reduce((s, a) => s + (a.byColumn?.[key] || 0), 0));
+    const porColumna = Object.fromEntries(columns.map(({ key }) => {
+      const resultado = round2(sumaCol(ingresos, key) - sumaCol(gastos, key));
+      const pas = sumaCol(pasivos, key);
+      const pat = round2(sumaCol(patrimonio, key) + resultado);
+      return [key, {
+        totalActivos: sumaCol(activos, key), totalPasivos: pas, utilidadEjercicio: resultado,
+        totalPatrimonio: pat, totalPasivoPatrimonio: round2(pas + pat),
+      }];
+    }));
     res.json({
       breakdown: mode,
       columns,
+      porColumna,
       tree: {
         activos: buildAccountTree(balances, ['ACTIVO']),
         pasivos: buildAccountTree(balances, ['PASIVO']),
@@ -2666,159 +2678,87 @@ exports.atsExcel = XL.excelHandler(async (req, res) => {
 // pantalla no puedan discrepar nunca: hay una sola consulta y una sola aritmética.
 
 /** Aplana el árbol de cuentas de los estados financieros a filas con nivel de sangría. */
-function flattenAccountTree(nodes, level = 0, out = [], columns = []) {
+function flattenAccountTree(nodes, level = 0, out = []) {
   for (const n of nodes || []) {
-    const fila = {
-      code: n.code || '',
-      name: `${'    '.repeat(level)}${n.name || ''}`,
-      balance: n.balance ?? n.total ?? 0,
-      level,
-    };
-    // Desglose en columnas (mes / centro de costo / sede): el Excel sale igual que la
-    // pantalla, que es lo que se pidió — no una versión recortada.
-    for (const c of columns) fila[`col_${c.key}`] = n.values?.[c.key] || 0;
-    out.push(fila);
-    if (n.children?.length) flattenAccountTree(n.children, level + 1, out, columns);
+    out.push({
+      code: n.code || '', name: n.name || '', level, value: n.total, values: n.values || {},
+      group: !n.allowsMovement || n.children?.length > 0,
+    });
+    flattenAccountTree(n.children, level + 1, out);
   }
   return out;
 }
 
-const ACCOUNT_TREE_COLUMNS = [
-  { header: 'Código', key: 'code', width: 16 },
-  { header: 'Cuenta', key: 'name', width: 52 },
-  { header: 'Saldo', key: 'balance', width: 18, money: true },
-];
-
-/** Columnas del Excel cuando el reporte viene desglosado: una por mes/centro/sede + Total. */
-const accountTreeColumnsWith = (columns = []) => (
-  columns.length
-    ? [
-      { header: 'Código', key: 'code', width: 16 },
-      { header: 'Cuenta', key: 'name', width: 52 },
-      ...columns.map((c) => ({ header: c.label, key: `col_${c.key}`, width: 16, money: true })),
-      { header: 'Total', key: 'balance', width: 18, money: true },
-    ]
-    : ACCOUNT_TREE_COLUMNS
-);
+/** Los importes de `campo` en cada columna del desglose. */
+const porColumnaDe = (d, campo) => Object.fromEntries((d.columns || []).map((c) => [c.key, d.porColumna?.[c.key]?.[campo] || 0]));
 
 const BREAKDOWN_LABELS = { month: 'Mes', costCenter: 'Centro de costo', clinic: 'Sede' };
 
-/** ESTADO DE RESULTADOS en Excel (jerárquico + cascada tributaria). */
+/**
+ * ESTADO DE RESULTADOS en Excel: una sola hoja con todo lo de la pantalla y en su mismo orden
+ * (IncomeStatement en client/src/pages/accounting/FinancialReports.jsx): si cambia una, cambia la otra.
+ */
 exports.incomeStatementExcel = XL.excelHandler(async (req, res) => {
   const d = await XL.captureJson(exports.incomeStatement, req);
   const wb = XL.newWorkbook();
-  const meta = [['Reporte', 'Estado de Resultados'], ['Período', XL.periodLabel(req.query)]];
-
   const columns = d.columns || [];
+  const meta = [['Reporte', 'Estado de Resultados'], ['Período', XL.periodLabel(req.query)]];
   if (columns.length) meta.push(['Desglose', BREAKDOWN_LABELS[d.breakdown] || d.breakdown]);
 
-  XL.addSheet(wb, {
+  const cifra = (campo) => ({ value: d[campo], values: porColumnaDe(d, campo) });
+  const seccion = (section, type, campo) => ({
+    section, rows: flattenAccountTree(d.tree.filter((n) => n.type === type)), total: cifra(campo),
+  });
+  const pct = (tasa) => Math.round((Number(tasa) || 0) * 100);
+
+  XL.addStatementSheet(wb, {
     title: 'Estado de Resultados',
     meta,
-    columns: accountTreeColumnsWith(columns),
-    rows: flattenAccountTree(d.tree, 0, [], columns),
-    notes: ['Cuentas jerárquicas: los grupos muestran el subtotal de sus cuentas hijas.'],
-    autoTotals: false, // sumar el árbol contaría cada cuenta dos veces (la hija y su grupo)
-  });
-
-  // Hoja con la lectura por columna: ventas, costos, gastos, utilidad y margen de
-  // cada mes / centro de costo / sede, que es como se revisa el reporte.
-  if (columns.length) {
-    XL.addSheet(wb, {
-      title: 'Por columna',
-      meta,
-      columns: [
-        { header: BREAKDOWN_LABELS[d.breakdown] || 'Columna', key: 'label', width: 30 },
-        { header: 'Ingresos', key: 'totalIngresos', width: 16, money: true },
-        { header: 'Costos', key: 'totalCostos', width: 16, money: true },
-        { header: 'Utilidad bruta', key: 'utilidadBruta', width: 16, money: true },
-        { header: 'Gastos', key: 'totalGastos', width: 16, money: true },
-        { header: 'Utilidad operacional', key: 'utilidadOperacional', width: 20, money: true },
-        { header: 'Margen %', key: 'margen', width: 12 },
-      ],
-      rows: columns.map((c) => ({ label: c.label, ...(d.porColumna?.[c.key] || {}) })),
-      totals: {
-        totalIngresos: d.totalIngresos,
-        totalCostos: d.totalCostos,
-        utilidadBruta: d.utilidadBruta,
-        totalGastos: d.totalGastos,
-        utilidadOperacional: d.utilidadOperacional,
-      },
-      totalsLabel: 'TOTAL',
-    });
-  }
-
-  XL.addKeyValueSheet(wb, {
-    title: 'Resumen',
-    meta,
-    sections: [
-      {
-        title: 'RESULTADO DEL EJERCICIO',
-        rows: [
-          ['Ingresos', d.totalIngresos],
-          ['(−) Costos', d.totalCostos],
-          ['(=) Utilidad bruta', d.utilidadBruta],
-          ['(−) Gastos', d.totalGastos],
-        ],
-        total: ['(=) Utilidad operacional', d.utilidadOperacional],
-      },
-      {
-        title: 'CASCADA TRIBUTARIA (estimada)',
-        rows: [
-          ['Utilidad antes de participación', d.utilidadAntesParticipacion],
-          [`(−) Participación trabajadores (${((d.profitSharingRate || 0) * 100).toFixed(0)}%)`, d.participacionTrabajadores],
-          ['(=) Utilidad antes de impuesto a la renta', d.utilidadAntesImpuesto],
-          [`(−) Impuesto a la renta (${((d.incomeTaxRate || 0) * 100).toFixed(0)}%)`, d.impuestoRenta],
-        ],
-        total: ['(=) UTILIDAD NETA', d.utilidadNeta],
-      },
+    columns,
+    blocks: [
+      seccion('Ingresos', 'INGRESO', 'totalIngresos'),
+      seccion('Costo de ventas', 'COSTO', 'totalCostos'),
+      { band: 'Utilidad bruta', ...cifra('utilidadBruta') },
+      seccion('Gastos operativos', 'GASTO', 'totalGastos'),
+      { band: 'Utilidad operacional', ...cifra('utilidadOperacional') },
+      ...(columns.length ? [{ line: '% sobre ventas', percent: true, ...cifra('margen') }] : []),
+      // La cascada tributaria es de la empresa: no se reparte por columna.
+      { line: 'Utilidad antes de participación e impuestos', value: d.utilidadAntesParticipacion },
+      { line: `(−) ${pct(d.profitSharingRate)}% participación trabajadores (estimado)`, value: -d.participacionTrabajadores },
+      { line: 'Utilidad antes de impuesto a la renta', value: d.utilidadAntesImpuesto },
+      { line: `(−) Impuesto a la renta ${pct(d.incomeTaxRate)}% (estimado)`, value: -d.impuestoRenta },
+      { band: 'Utilidad neta del ejercicio', value: d.utilidadNeta, prominent: true },
     ],
-    notes: ['La cascada tributaria es una ESTIMACIÓN con las tasas configuradas; no sustituye la declaración.'],
+    notes: [`La participación de trabajadores (${pct(d.profitSharingRate)}%) y el impuesto a la renta (${pct(d.incomeTaxRate)}%) son estimados sobre la utilidad del período; el valor definitivo se calcula con la conciliación tributaria anual.`],
   });
 
   await XL.sendWorkbook(res, wb, `estado_resultados_${Date.now()}.xlsx`);
 });
 
-/** BALANCE GENERAL en Excel (activo / pasivo / patrimonio + comprobación del cuadre). */
+/** BALANCE GENERAL en Excel: una sola hoja, igual que la pantalla (BalanceSheet en FinancialReports.jsx). */
 exports.balanceSheetExcel = XL.excelHandler(async (req, res) => {
   const d = await XL.captureJson(exports.balanceSheet, req);
   const wb = XL.newWorkbook();
+  const columns = d.columns || [];
   const meta = [['Reporte', 'Balance General'], ['Corte', req.query.date ? XL.xlsDate(req.query.date) : 'A la fecha']];
+  if (columns.length) meta.push(['Desglose', BREAKDOWN_LABELS[d.breakdown] || d.breakdown]);
 
-  const columnsBg = d.columns || [];
-  if (columnsBg.length) meta.push(['Desglose', BREAKDOWN_LABELS[d.breakdown] || d.breakdown]);
-
-  for (const [title, nodes, total] of [
-    ['Activos', d.tree?.activos, d.totalActivos],
-    ['Pasivos', d.tree?.pasivos, d.totalPasivos],
-    ['Patrimonio', d.tree?.patrimonio, d.totalPatrimonio],
-  ]) {
-    XL.addSheet(wb, {
-      title,
-      meta,
-      columns: accountTreeColumnsWith(columnsBg),
-      rows: flattenAccountTree(nodes, 0, [], columnsBg),
-      totals: { balance: total },
-      totalsLabel: `TOTAL ${title.toUpperCase()}`,
-    });
-  }
-
-  XL.addKeyValueSheet(wb, {
-    title: 'Cuadre',
+  const cifra = (campo) => ({ value: d[campo], values: porColumnaDe(d, campo) });
+  XL.addStatementSheet(wb, {
+    title: 'Balance General',
     meta,
-    sections: [{
-      title: 'ECUACIÓN CONTABLE',
-      rows: [
-        ['Total activos', d.totalActivos],
-        ['Total pasivos', d.totalPasivos],
-        ['Utilidad del ejercicio', d.utilidadEjercicio],
-        ['Total patrimonio (incluye utilidad)', d.totalPatrimonio],
-        ['Pasivo + Patrimonio', d.totalPasivoPatrimonio],
-      ],
-      total: ['DESCUADRE (debe ser 0)', d.descuadre],
-    }],
-    notes: [Math.abs(Number(d.descuadre) || 0) > 0.005
-      ? '⚠ El balance NO cuadra. Revise el Libro Mayor de las cuentas afectadas antes de presentar este reporte.'
+    columns,
+    blocks: [
+      { section: 'Activos', rows: flattenAccountTree(d.tree.activos), total: cifra('totalActivos') },
+      { section: 'Pasivos', rows: flattenAccountTree(d.tree.pasivos), total: cifra('totalPasivos') },
+      {
+        section: 'Patrimonio', rows: flattenAccountTree(d.tree.patrimonio),
+        extra: [{ label: 'Resultado del ejercicio', ...cifra('utilidadEjercicio') }], total: cifra('totalPatrimonio'),
+      },
+      { band: 'Total Pasivo + Patrimonio', ...cifra('totalPasivoPatrimonio'), prominent: true },
+    ],
+    notes: [Math.abs(d.descuadre) > 0.01
+      ? `⚠ El balance no cuadra por $${d.descuadre.toFixed(2)} (Activo ≠ Pasivo + Patrimonio). Revise Salud Contable o recalcule saldos.`
       : 'El balance cuadra: Activo = Pasivo + Patrimonio.'],
   });
 

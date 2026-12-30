@@ -183,28 +183,71 @@ test('LIBRO DIARIO en Excel exporta una fila POR LÍNEA de asiento y cuadra debe
   assert.ok(Math.abs(debe - haber) < 0.005, `el libro diario debe cuadrar: ${debe} vs ${haber}`);
 });
 
-test('ESTADO DE RESULTADOS y BALANCE GENERAL en Excel traen sus hojas de resumen y cuadre', async () => {
-  const { clinicId, userId } = await setup();
+/** Filas de la hoja como [código, cuenta, ...importes]. */
+const filasDe = (ws) => {
+  const out = [];
+  ws.eachRow((row) => out.push(row.values.slice(1)));
+  return out;
+};
+const cifrasDe = (filas, nombre) => filas.find((f) => f[1] === nombre)?.slice(2);
+
+/** Todas las cuentas del árbol de la pantalla con su total. */
+const cuentasDe = (nodes) => (nodes || []).flatMap((n) => [n, ...cuentasDe(n.children)]);
+
+test('ESTADO DE RESULTADOS y BALANCE GENERAL en Excel: una sola hoja con todo lo de la pantalla', async () => {
+  const { clinicId, userId, gasto } = await setup();
   const serv = await H.makeProduct(clinicId, { category: 'servicio', salePrice: 300, unlimited: true, taxCategory: 'IVA_0' });
   await H.runController(sale.createSale, H.mockReq(clinicId, userId, {
     items: [{ product: serv._id, quantity: 1 }], paymentMethod: 'efectivo', date: H.docDate(0),
   }));
-  const query = { startDate: H.docDate(-5).toISOString().slice(0, 10), endDate: H.docDate(1).toISOString().slice(0, 10) };
+  const sup = await H.makeSupplier(clinicId);
+  await H.runController(purchase.create, H.mockReq(clinicId, userId, {
+    supplier: sup._id, fechaEmision: H.docDate(0), serie: '001-001-000000304',
+    items: [{ description: 'Servicio', lineType: 'GASTO', quantity: 1, unitPrice: 100, ivaRate: 0, subtotal: 100, account: gasto._id }],
+  }));
+  const rango = { startDate: H.docDate(-1).toISOString().slice(0, 10), endDate: H.docDate(1).toISOString().slice(0, 10) };
 
-  const pyg = await runExcel(reports.incomeStatementExcel, H.mockReq(clinicId, userId, {}, { query }));
-  assert.ok(pyg.wb, JSON.stringify(pyg.state.json));
-  assert.ok(pyg.wb.getWorksheet('Estado de Resultados'), 'hoja del detalle');
-  const resumen = sheetText(pyg.wb.getWorksheet('Resumen'));
-  assert.ok(resumen.includes('(=) UTILIDAD NETA'), 'incluye la cascada tributaria');
-  assert.ok(resumen.some((t) => Math.abs(Number(t) - 300) < 0.005), 'el ingreso de 300 está en el resumen');
+  for (const breakdown of ['none', 'costCenter']) {
+    const extra = { query: { ...rango, date: rango.endDate, breakdown } };
+    const req = () => H.mockReq(clinicId, userId, {}, extra);
 
-  const bg = await runExcel(reports.balanceSheetExcel, H.mockReq(clinicId, userId, {}, { query: { date: query.endDate } }));
-  assert.ok(bg.wb, JSON.stringify(bg.state.json));
-  for (const hoja of ['Activos', 'Pasivos', 'Patrimonio', 'Cuadre']) {
-    assert.ok(bg.wb.getWorksheet(hoja), `falta la hoja ${hoja}`);
+    const p = (await H.runController(reports.incomeStatement, req())).payload;
+    const pyg = await runExcel(reports.incomeStatementExcel, req());
+    assert.ok(pyg.wb, JSON.stringify(pyg.state.json));
+    assert.deepEqual(pyg.wb.worksheets.map((w) => w.name), ['Estado de Resultados']);
+    let filas = filasDe(pyg.wb.worksheets[0]);
+    for (const n of cuentasDe(p.tree)) {
+      assert.ok(filas.some((f) => f[0] === n.code && f[1] === n.name && f.at(-1) === n.total), `falta ${n.code} ${n.name}`);
+    }
+    assert.equal(p.utilidadOperacional, 200);
+    for (const [nombre, valor] of [
+      ['Total Ingresos', p.totalIngresos], ['Total Costo de ventas', p.totalCostos], ['Utilidad bruta', p.utilidadBruta],
+      ['Total Gastos operativos', p.totalGastos], ['Utilidad operacional', p.utilidadOperacional],
+      ['Utilidad antes de participación e impuestos', 200], ['(−) 15% participación trabajadores (estimado)', -30],
+      ['Utilidad antes de impuesto a la renta', 170], ['(−) Impuesto a la renta 25% (estimado)', -42.5],
+      ['Utilidad neta del ejercicio', 127.5],
+    ]) assert.equal(cifrasDe(filas, nombre)?.at(-1), valor, nombre);
+
+    const b = (await H.runController(reports.balanceSheet, req())).payload;
+    const bg = await runExcel(reports.balanceSheetExcel, req());
+    assert.ok(bg.wb, JSON.stringify(bg.state.json));
+    assert.deepEqual(bg.wb.worksheets.map((w) => w.name), ['Balance General']);
+    filas = filasDe(bg.wb.worksheets[0]);
+    for (const n of cuentasDe([...b.tree.activos, ...b.tree.pasivos, ...b.tree.patrimonio])) {
+      assert.ok(filas.some((f) => f[0] === n.code && f[1] === n.name && f.at(-1) === n.total), `falta ${n.code} ${n.name}`);
+    }
+    for (const [nombre, valor] of [
+      ['Total Activos', b.totalActivos], ['Total Pasivos', b.totalPasivos], ['Resultado del ejercicio', 200],
+      ['Total Patrimonio', b.totalPatrimonio], ['Total Pasivo + Patrimonio', b.totalPasivoPatrimonio],
+    ]) {
+      const cifras = cifrasDe(filas, nombre);
+      assert.equal(cifras?.at(-1), valor, nombre);
+      // Con desglose, las columnas suman el total de su fila.
+      assert.equal(cifras.length, b.columns.length + 1, nombre);
+      if (b.columns.length) assert.equal(+cifras.slice(0, -1).reduce((s, v) => s + v, 0).toFixed(2), valor, nombre);
+    }
+    assert.equal(b.columns.length > 0, breakdown !== 'none');
   }
-  const cuadre = sheetText(bg.wb.getWorksheet('Cuadre'));
-  assert.ok(cuadre.includes('DESCUADRE (debe ser 0)'), 'el Excel comprueba la ecuación contable');
 });
 
 test('un reporte que falla NO se descarga como Excel corrupto: responde el mensaje del error', async () => {

@@ -233,6 +233,66 @@ function addKeyValueSheet(wb, { title, meta = [], sections = [], notes = [] }) {
   return ws;
 }
 
+/**
+ * ESTADO FINANCIERO en UNA sola hoja, en el mismo orden que la pantalla (30-12-2026: el
+ * usuario no encontraba la utilidad ni el resultado del ejercicio, que iban en otras hojas).
+ *
+ * `columns`: las del desglose [{ key, label }] (vacío = una sola cifra por cuenta).
+ * `blocks`, de arriba abajo:
+ *   { section, rows: [{ code, name, level, group, value, values }], extra: [{ label, value, values }], total: { value, values } }
+ *   { band, value, values, prominent }   franja de utilidad o total
+ *   { line, value, values, percent }     fila suelta
+ * `values` = { [column.key]: importe }; sin él, solo se llena la columna del total.
+ */
+function addStatementSheet(wb, { title, meta = [], columns = [], blocks = [], notes = [] }) {
+  const ws = wb.addWorksheet(String(title).slice(0, 31));
+  const ultima = columns.length + 3;
+  ws.columns = [{ width: 16 }, { width: 54 }, ...columns.map(() => ({ width: 18 })), { width: 20 }];
+  const fondo = (row, argb) => {
+    for (let c = 1; c <= ultima; c += 1) row.getCell(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb } };
+  };
+  const fila = (code, name, { value, values }, { bold = false, percent = false } = {}) => {
+    const row = ws.addRow([code, name, ...columns.map((c) => (values ? Number(values[c.key]) || 0 : null)), Number(value) || 0]);
+    for (let c = 3; c <= ultima; c += 1) row.getCell(c).numFmt = percent ? '0.00"%"' : MONEY_FORMAT;
+    if (bold) row.font = { bold: true };
+    return row;
+  };
+
+  for (const [label, value] of meta) ws.addRow([label, value == null ? '' : value]).getCell(1).font = { bold: true };
+  if (meta.length) ws.addRow([]);
+
+  blocks.forEach((b, i) => {
+    if (b.section) {
+      if (i) ws.addRow([]);
+      ws.addRow([b.section]).font = { bold: true, size: 12, color: { argb: 'FF047857' } };
+      const cab = ws.addRow(['Código', 'Cuenta', ...columns.map((c) => c.label), columns.length ? 'Total' : 'Saldo']);
+      cab.font = { bold: true };
+      fondo(cab, HEADER_FILL);
+      for (let c = 3; c <= ultima; c += 1) cab.getCell(c).alignment = { horizontal: 'right', vertical: 'middle', wrapText: true };
+      for (const r of b.rows) {
+        const row = fila(r.code, r.name, r, { bold: r.group });
+        row.getCell(2).alignment = { indent: Math.min(r.level || 0, 15) };
+      }
+      for (const e of b.extra || []) fila('', e.label, e, { bold: true });
+      if (!b.rows.length && !b.extra?.length) ws.addRow(['', 'Sin cuentas con saldo en el rango.']);
+      fondo(fila('', `Total ${b.section}`, b.total, { bold: true }), TOTAL_FILL);
+    } else if (b.band) {
+      ws.addRow([]);
+      const row = fila('', b.band, b, { bold: true });
+      if (b.prominent) row.font = { bold: true, size: 12 };
+      fondo(row, b.prominent ? HEADER_FILL : TOTAL_FILL);
+    } else fila('', b.line, b, { percent: b.percent });
+  });
+
+  if (notes.length) ws.addRow([]);
+  for (const n of notes) ws.addRow([n]).getCell(1).font = { size: 9, italic: true, color: { argb: 'FF64748B' } };
+
+  if (columns.length) ws.views = [{ state: 'frozen', xSplit: 2 }];
+  // Al imprimir, todo el ancho en una página.
+  ws.pageSetup = { fitToPage: true, fitToWidth: 1, fitToHeight: 0, orientation: columns.length > 2 ? 'landscape' : 'portrait' };
+  return ws;
+}
+
 /** Envía el libro como descarga .xlsx. */
 async function sendWorkbook(res, wb, filename) {
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
@@ -269,6 +329,7 @@ module.exports = {
   newWorkbook,
   addSheet,
   addKeyValueSheet,
+  addStatementSheet,
   agregarFilaTotales,
   sendWorkbook,
   captureJson,
