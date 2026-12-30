@@ -91,6 +91,9 @@ function Precio({ linea, pedido, onCambio }) {
  * NOTA DE CRÉDITO A UN CLIENTE (dic-2026): se elige la factura y todo se llena solo. No se
  * escribe ningún número: lo pone el sistema al enviarla al SRI. El precio, el descuento y el
  * IVA vienen de la factura y se pueden cambiar en cada línea.
+ *
+ * Con varias líneas, ninguna viene elegida (30-12-2026): al venir todas, se emitieron notas por
+ * la factura entera cuando solo se quería acreditar un producto.
  */
 export default function NotaCreditoCliente({ isOpen, onClose, onDone }) {
   const [datos, setDatos] = useState(null);
@@ -107,8 +110,9 @@ export default function NotaCreditoCliente({ isOpen, onClose, onDone }) {
     try {
       const { data } = await api.get(`/credit-debit-notes/facturas/${factura._id}`);
       setDatos(data);
+      const unica = data.lineas.filter((l) => l.disponible > 0).length === 1;
       setPedido(Object.fromEntries(data.lineas.map((l) => [l.index, {
-        cantidad: l.disponible, precio: l.precio, descuento: l.descuento, tarifa: l.taxRate,
+        cantidad: unica ? l.disponible : '', precio: l.precio, descuento: l.descuento, tarifa: l.taxRate,
         alInventario: l.inventario.porDefecto, conserva: null,
       }])));
     } catch (e) {
@@ -117,6 +121,11 @@ export default function NotaCreditoCliente({ isOpen, onClose, onDone }) {
   };
 
   const cambiar = (index, cambio) => setPedido((p) => ({ ...p, [index]: { ...p[index], ...cambio } }));
+  /** Cambiar el precio, el descuento o el IVA de una línea sin cantidad también la elige. */
+  const cambiarValor = (linea, cambio) => cambiar(linea.index, {
+    ...cambio, ...(!Number(pedido[linea.index].cantidad) && { cantidad: linea.disponible }),
+  });
+  const elegirTodo = () => setPedido((p) => Object.fromEntries(datos.lineas.map((l) => [l.index, { ...p[l.index], cantidad: l.disponible }])));
   const lineas = (datos?.lineas || []).map((l) => ({ ...l, ...valores(l, pedido[l.index]) }));
   const subtotal = r2(lineas.reduce((s, l) => s + l.base, 0));
   const iva = r2(lineas.reduce((s, l) => s + l.iva, 0));
@@ -125,11 +134,15 @@ export default function NotaCreditoCliente({ isOpen, onClose, onDone }) {
   const excede = !!datos && r2(total - datos.disponible) > 0.009;
   const aLaDeuda = Math.min(total, datos?.saldoPendiente || 0);
   const aFavor = r2(total - aLaDeuda);
+  const acreditables = lineas.filter((l) => l.disponible > 0);
+  const elegidas = acreditables.filter((l) => Number(pedido[l.index].cantidad) > 0);
 
   const emitir = async (e) => {
     e.preventDefault();
     const { invoice, comprador } = datos;
-    if (!window.confirm(`Se enviará al SRI una nota de crédito de $${fmt(total)} a nombre de ${comprador.nombre}, por la factura ${invoice.numero}. ¿Continuar?`)) return;
+    const detalle = elegidas.map((l) => `• ${pedido[l.index].cantidad} × ${l.name}: $${fmt(r2(l.base + l.iva))}`).join('\n');
+    const alcance = r2(total - invoice.total) === 0 ? 'por TODA la factura' : 'por una parte de la factura';
+    if (!window.confirm(`Se enviará al SRI una nota de crédito de $${fmt(total)} a nombre de ${comprador.nombre}, ${alcance} ${invoice.numero} ($${fmt(invoice.total)}):\n\n${detalle}\n\n¿Continuar?`)) return;
     setEnviando(true);
     try {
       const { data } = await api.post(`/credit-debit-notes/facturas/${invoice._id}`, {
@@ -194,6 +207,12 @@ export default function NotaCreditoCliente({ isOpen, onClose, onDone }) {
             <p className="flex items-center gap-2 text-sm text-rose-700"><HiOutlineExclamationTriangle className="w-5 h-5 shrink-0" /> {datos.bloqueo}</p>
           ) : (
             <>
+              {acreditables.length > 1 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-slate-600">
+                  <p>Escriba la cantidad solo en lo que se va a acreditar. Elegidos: {elegidas.length} de {acreditables.length}.</p>
+                  <button type="button" onClick={elegirTodo} disabled={enviando} className="text-emerald-700 hover:underline">Acreditar toda la factura</button>
+                </div>
+              )}
               <div className="overflow-x-auto">
                 <table className="tbl">
                   <thead className="bg-slate-100 text-xs"><tr>
@@ -220,6 +239,7 @@ export default function NotaCreditoCliente({ isOpen, onClose, onDone }) {
                           {l.disponible > 0 ? (
                             <NumericInput
                               aria-label={`Cantidad de ${l.name}`}
+                              placeholder="0"
                               value={pedido[l.index]?.cantidad ?? ''}
                               onChange={(e) => cambiar(l.index, { cantidad: e.target.value === '' ? '' : Math.min(Number(e.target.value), l.disponible) })}
                               className="w-20 border border-slate-200 rounded-lg px-2 py-1.5 text-right"
@@ -229,13 +249,13 @@ export default function NotaCreditoCliente({ isOpen, onClose, onDone }) {
                         {l.disponible > 0 ? (
                           <>
                             <td className="px-2 sm:px-3 py-2 text-right whitespace-nowrap">
-                              <Precio linea={l} pedido={pedido[l.index]} onCambio={(c) => cambiar(l.index, c)} />
+                              <Precio linea={l} pedido={pedido[l.index]} onCambio={(c) => cambiarValor(l, c)} />
                             </td>
                             <td className="px-2 sm:px-3 py-2 text-right">
                               <NumericInput
                                 aria-label={`Descuento en porcentaje de ${l.name}`}
                                 value={pedido[l.index].descuento}
-                                onChange={(e) => cambiar(l.index, { descuento: Number(e.target.value) > 100 ? 100 : e.target.value })}
+                                onChange={(e) => cambiarValor(l, { descuento: Number(e.target.value) > 100 ? 100 : e.target.value })}
                                 className={`${CAMPO} w-16`}
                               />
                             </td>
@@ -244,7 +264,7 @@ export default function NotaCreditoCliente({ isOpen, onClose, onDone }) {
                               <select
                                 aria-label={`IVA de ${l.name}`}
                                 value={pedido[l.index].tarifa}
-                                onChange={(e) => cambiar(l.index, { tarifa: Number(e.target.value) })}
+                                onChange={(e) => cambiarValor(l, { tarifa: Number(e.target.value) })}
                                 className={`${CAMPO} w-20`}
                               >
                                 {vatRateOptions(l.taxRate).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}

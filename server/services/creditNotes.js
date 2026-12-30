@@ -658,9 +658,10 @@ async function deshacer(note, { userId, date, session }) {
   for (const s of note.stockReturns || []) {
     for (const c of s.consumption) {
       const layer = await InventoryLayer.findById(c.layer).session(session);
-      if (!layer || layer.qtyRemaining + EPS < c.qty) {
-        throw err(409, `No se puede anular: «${s.name}» que volvió al inventario con esta nota ya salió otra vez.`);
-      }
+      if (!layer) throw err(409, `No se puede anular: ya no existe la entrada de inventario de «${s.name}» a la que volvió con esta nota.`);
+      // Puede quedar en negativo, y no es un error: si se vendió sin stock la capa ya estaba en
+      // negativo antes de la nota, y si lo devuelto volvió a salir falta de verdad en la bodega.
+      // La nota ya está anulada en el SRI: el stock nunca impide anularla aquí (30-12-2026).
       layer.qtyRemaining = r6(layer.qtyRemaining - c.qty);
       layer.exhausted = layer.qtyRemaining <= EPS;
       await layer.save({ session });

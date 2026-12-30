@@ -170,6 +170,45 @@ test('producto a crédito, en dos notas: baja la deuda, vuelve al inventario y e
   assert.ok((await H.assertLedgerBalanced(s.clinicId)).balanced);
 });
 
+test('vendido sin stock, o lo devuelto ya salió otra vez: la nota igual se puede anular', async () => {
+  const s = await preparar();
+  const capas = async (p) => (await M('InventoryLayer').find({ product: p._id }).sort({ createdAt: 1 })).map((l) => l.qtyRemaining);
+  const vende = (p) => s.vender([{ product: String(p._id), quantity: 1 }], { warehouse: String(s.warehouse._id) });
+  const devuelve = async (invoice) => {
+    const r = await s.acreditar(invoice, [{ index: 0, cantidad: 1, alInventario: true }]);
+    assert.equal(r.statusCode, 201, JSON.stringify(r.payload));
+    return r.payload.note._id;
+  };
+  const anula = async (id) => {
+    const r = await s.anular(id, { anuladaEnSri: true, motivo: 'Se hizo por error' });
+    assert.equal(r.statusCode, 200, JSON.stringify(r.payload));
+  };
+
+  // El caso del usuario: la venta dejó la capa en -1, la nota la llevó a 0 y no había «1» que quitar.
+  const p = await conStock(s, 1, 4);
+  await vende(p);
+  const { invoice } = await vende(p);
+  assert.deepEqual(await capas(p), [0, -1]);
+  const costo = await s.cuenta('5.1.01');
+  const nota = await devuelve(invoice);
+  assert.deepEqual(await capas(p), [0, 0]);
+  await anula(nota);
+  assert.deepEqual(await capas(p), [0, -1], 'queda como antes de la nota');
+  assert.equal(await stock(p), -1);
+  assert.equal(await s.cuenta('5.1.01'), costo);
+  assert.equal(await saldo.saldoDisponible(s.clinicId, s.patient._id), 0);
+
+  // Lo devuelto se vendió a otra persona: al anular falta de verdad en la bodega.
+  const q = await conStock(s, 1, 4);
+  const primera = await vende(q);
+  const notaQ = await devuelve(primera.invoice);
+  await vende(q);
+  assert.equal(await stock(q), 0);
+  await anula(notaQ);
+  assert.equal(await stock(q), -1);
+  assert.ok((await H.assertLedgerBalanced(s.clinicId)).balanced);
+});
+
 test('con descuento y dos tarifas de IVA en la misma nota', async () => {
   const s = await preparar();
   const p = await conStock(s, 5, 2);
