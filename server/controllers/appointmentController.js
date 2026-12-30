@@ -2281,6 +2281,8 @@ exports.clearFirstVisit = async (req, res) => {
     appointment.firstVisitCorrectedBy = req.user._id;
     appointment.firstVisitCorrectedByName = req.user.name || '';
     await appointment.save();
+    // No era nuevo: tampoco en sus otras citas (a las que faltó, las pendientes).
+    await Appointment.updateMany({ patient: appointment.patient, isFirstVisit: true }, { $set: { isFirstVisit: false } });
 
     const populated = await Appointment.findById(appointment._id)
       .populate('patient', POPULATE_PATIENT)

@@ -6158,8 +6158,8 @@ async function crearCitasDesdeChat(req, res) {
      * Nuevo es quien no tiene NINGÚN rastro previo, no solo quien no tiene citas:
      * los que se atendían en papel llevan años viniendo (ver utils/firstVisit.js).
      *
-     * Se resuelve una vez POR PERSONA y se apaga en cuanto se le crea la primera
-     * cita: en una tanda mixta —una para la madre, otra para el niño— la madre
+     * Se resuelve una vez POR PERSONA y vale para todas sus citas de la tanda (sigue
+     * siendo nuevo hasta que asista a una): en una tanda mixta —una para la madre, otra para el niño— la madre
      * puede ser antigua y el niño nuevo, y con una sola bandera compartida el
      * segundo heredaba la respuesta del primero.
      */
@@ -6399,8 +6399,6 @@ async function crearCitasDesdeChat(req, res) {
           return cita;
         })
         : await advances.createAppointment(appointmentData, req);
-      // Solo la primera de cada persona puede ser "primera visita".
-      primerasVisitas.set(String(patientId), false);
       created.push(appointment);
       emitToClinic(targetClinic, 'appointment:created', { id: appointment._id });
       // Evento de DOMINIO: sin esto, las citas creadas desde el chat jamás

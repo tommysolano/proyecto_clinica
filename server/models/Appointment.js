@@ -668,4 +668,32 @@ appointmentSchema.post('find', function (docs) {
 appointmentSchema.post('findOne', function (doc) { normalizeStatus(doc); });
 appointmentSchema.post('findOneAndUpdate', function (doc) { normalizeStatus(doc); });
 
+/**
+ * «PACIENTE NUEVO» DURA HASTA QUE ASISTE (30-12-2026). Va en el modelo porque una cita pasa a
+ * asistida o completada por muchas puertas (mostrador, doctor, enfermería, atención sin cita).
+ * Si falla no tumba la atención: la marca es informativa y se rehace en el siguiente cambio.
+ */
+async function alCambiarEstado(doc, session) {
+  const patient = doc?.patient?._id || doc?.patient;
+  if (!patient) return;
+  try {
+    await require('../utils/firstVisit').sincronizarPacienteNuevo(patient, { session });
+  } catch (e) {
+    console.error('[pacienteNuevo] no se pudo actualizar la marca:', e.message);
+  }
+}
+appointmentSchema.pre('save', function () {
+  this.$locals.cambioDeEstado = this.isNew
+    ? ['asistida', 'completada'].includes(this.status) : this.isModified('status');
+});
+appointmentSchema.post('save', async function (doc) {
+  if (!doc.$locals.cambioDeEstado) return;
+  doc.$locals.cambioDeEstado = false;
+  await alCambiarEstado(doc, doc.$session());
+});
+appointmentSchema.post('findOneAndUpdate', async function (doc) {
+  const cambio = this.getUpdate() || {};
+  if (cambio.status || cambio.$set?.status) await alCambiarEstado(doc, this.getOptions().session || null);
+});
+
 module.exports = mongoose.model('Appointment', appointmentSchema);

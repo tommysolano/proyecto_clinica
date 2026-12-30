@@ -268,6 +268,27 @@ test('si faltó a la primera y se le creó OTRA cita, cuenta como nuevo cuando a
   assert.equal(lista2.patients.filter((p) => p.patient === 'FALTO Y VOLVIO').length, 1, 'se cuenta una sola vez');
 });
 
+test('con dos citas a la vez, se paga una: la que asiste primero, aunque se agendara después', async () => {
+  const { clinicId, userId, activa, hoy } = await seed();
+  const pac = await Patient.create({ clinic: clinicId, firstName: 'DOBLE' });
+  const cita = (date) => Appointment.create({
+    clinic: clinicId, patient: pac._id, date, startTime: '09:00', status: 'pendiente',
+    createdBy: activa._id, createdByRole: 'call_center', isFirstVisit: true,
+  });
+  const manana = new Date(hoy.getTime() + 86400000);
+  const lejana = await cita(manana);
+  const cercana = await cita(hoy);
+  for (const c of [cercana, lejana]) {
+    c.status = 'asistida';
+    await c.save();
+  }
+  const lista = ok(await H.runController(commissions.callCenterNewPatients, H.mockReq(clinicId, userId, {}, {
+    role: 'marketing', query: { start: ymd(hoy), end: ymd(manana), clinic: 'all' },
+  })));
+  assert.deepEqual(lista.patients.filter((x) => x.patient === 'DOBLE').map((x) => x.appointmentId), [String(cercana._id)]);
+  assert.equal((await Appointment.findById(lejana._id)).isFirstVisit, false);
+});
+
 test('el paciente que nunca fue nuevo no se vuelve nuevo por asistir', async () => {
   const { clinicId, userId, activa, hoy } = await seed();
   const pac = await Patient.create({ clinic: clinicId, firstName: 'DE CONTIFICO' });

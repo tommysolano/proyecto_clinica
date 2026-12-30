@@ -76,4 +76,37 @@ async function resolverAgendadoPor(req, bookedById) {
   };
 }
 
-module.exports = { resolverAgendadoPor, ROLES_QUE_AGENDAN };
+/**
+ * EL PACIENTE NUEVO ES DE QUIEN LO CONSIGUIÓ (30-12-2026, a pedido del usuario).
+ *
+ * Si faltó a la cita que le agendó el call center y otra persona le crea la siguiente, la
+ * comisión se le iba a esa otra persona. Esto dice quién fue el PRIMER call center que lo
+ * agendó, para que el formulario lo proponga en «Agendada por». Es solo una propuesta: quien
+ * agenda puede cambiarla, y por eso `resolverAgendadoPor` no la impone al guardar.
+ *
+ * null = no hay nada que proponer: ya asistió a alguna cita (o tenía historia), nunca lo
+ * agendó un call center, o esa persona ya no está activa.
+ *
+ * @returns {Promise<{_id, name} | null>}
+ */
+async function primerCallCenter(patientId) {
+  const Appointment = require('../models/Appointment');
+  const { esPrimeraVisita } = require('./firstVisit');
+  const [primera] = await Appointment.find({ patient: patientId, createdByRole: 'call_center', createdBy: { $ne: null } })
+    .select('createdBy').sort({ createdAt: 1 }).limit(1).lean();
+  if (!primera || !(await esPrimeraVisita(patientId))) return null;
+  return User.findOne({ _id: primera.createdBy, active: true }).select('name').lean();
+}
+
+/**
+ * Lo mismo para una TANDA (el chat agenda a varias personas con un solo «Agendada por»):
+ * solo se propone a alguien si es el mismo para todas.
+ */
+async function primerCallCenterDe(patientIds) {
+  const ids = [...new Set(patientIds.map(String))];
+  if (!ids.length) return null;
+  const todos = await Promise.all(ids.map(primerCallCenter));
+  return todos.every((u) => u && String(u._id) === String(todos[0]?._id)) ? todos[0] : null;
+}
+
+module.exports = { resolverAgendadoPor, primerCallCenter, primerCallCenterDe, ROLES_QUE_AGENDAN };

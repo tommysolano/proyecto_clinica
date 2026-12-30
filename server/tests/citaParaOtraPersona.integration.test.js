@@ -192,7 +192,7 @@ test('«paciente nuevo» se resuelve por persona, no una vez para la tanda', asy
   assert.equal(citas[1].isFirstVisit, true, 'él sí es nuevo: no hereda la respuesta de ella');
 });
 
-test('la primera de cada persona es la única «nueva» de esa persona', async () => {
+test('en una tanda, cada persona nueva lo es en todas sus citas hasta que asista a una', async () => {
   const { clinicId, userId, contacto, esposo, conv } = await seed();
 
   ok(await H.runController(chats.createAppointmentFromChat, pedir(clinicId, userId, conv, {
@@ -209,7 +209,7 @@ test('la primera de cada persona es la única «nueva» de esa persona', async (
     const suyas = await porPaciente(id);
     assert.equal(suyas.length, 2);
     assert.equal(suyas[0].isFirstVisit, true);
-    assert.equal(suyas[1].isFirstVisit, false, 'la segunda de esa persona ya no es la primera');
+    assert.equal(suyas[1].isFirstVisit, true, 'todavía no asistió a ninguna');
   }
 });
 

@@ -20,6 +20,7 @@
  *     tampoco.
  *  5. Una cita en OTRA sucursal cuenta: nuevo se es para la clínica, no para
  *     la sede.
+ *  6. Faltar o cancelar no quita lo de nuevo: lo es hasta que asiste a una cita.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -124,20 +125,96 @@ test('una cita en otra sucursal también cuenta: nuevo se es para la clínica', 
   assert.equal(cita.isFirstVisit, false, 'ya lo atendieron en la otra sede');
 });
 
-test('la segunda cita del mismo paciente nunca es la primera', async () => {
-  const { clinicId, userId, patient } = await seed();
-  const primera = await agendar(clinicId, userId, patient._id);
-  const segunda = await agendar(clinicId, userId, patient._id, '11:00');
+/** Cambia el estado por la misma puerta que el mostrador: el documento y su `save`. */
+const estado = async (cita, status) => {
+  const doc = await Appointment.findById(cita._id);
+  doc.status = status;
+  await doc.save();
+};
+const marcas = async (...citas) => Promise.all(citas.map(async (c) => (await Appointment.findById(c._id)).isFirstVisit));
 
-  assert.equal(primera.isFirstVisit, true);
-  assert.equal(segunda.isFirstVisit, false);
+test('si faltó o canceló, la siguiente cita SIGUE siendo de paciente nuevo hasta que asista', async () => {
+  const { clinicId, userId, patient } = await seed();
+  const falto = await agendar(clinicId, userId, patient._id, '09:00');
+  await estado(falto, 'no_asistio');
+  const cancelo = await agendar(clinicId, userId, patient._id, '10:00');
+  assert.equal(cancelo.isFirstVisit, true, 'faltó: no se le ha hecho nada todavía');
+  await estado(cancelo, 'cancelada');
+
+  const tercera = await agendar(clinicId, userId, patient._id, '11:00');
+  const cuarta = await agendar(clinicId, userId, patient._id, '12:00');
+  assert.deepEqual(await marcas(tercera, cuarta), [true, true], 'sigue sin asistir a ninguna');
+
+  await estado(tercera, 'asistida');
+  assert.deepEqual(await marcas(falto, cancelo, tercera, cuarta), [true, true, true, false], 'su primera visita fue la tercera');
+  assert.equal((await agendar(clinicId, userId, patient._id, '13:00')).isFirstVisit, false, 'ya asistió');
+
+  // Se marcó asistida por error: vuelve a ser nuevo en lo que tiene pendiente.
+  await estado(tercera, 'pendiente');
+  assert.deepEqual(await marcas(tercera, cuarta), [true, true]);
+  // También por `findOneAndUpdate` (así lo reclama enfermería).
+  await Appointment.findOneAndUpdate({ _id: cuarta._id }, { $set: { status: 'asistida' } }, { new: true });
+  assert.equal((await agendar(clinicId, userId, patient._id, '14:00')).isFirstVisit, false);
+});
+
+test('el abono de una cita a la que faltó no lo vuelve recurrente; una compra anterior sí', async () => {
+  const { clinicId, userId, patient } = await seed();
+  const producto = await H.makeProduct(clinicId, { name: 'Consulta', salePrice: 20 });
+  const vender = (extra) => Sale.create({
+    clinic: clinicId, patient: patient._id, createdBy: userId,
+    items: [{ product: producto._id, name: 'Consulta', quantity: 1, unitPrice: 20, subtotal: 20 }],
+    subtotal: 20, taxAmount: 0, total: 20, ...extra,
+  });
+  const falto = await agendar(clinicId, userId, patient._id, '09:00');
+  await vender({ appointment: falto._id });
+  await estado(falto, 'no_asistio');
+  assert.equal((await agendar(clinicId, userId, patient._id, '10:00')).isFirstVisit, true);
+
+  const antigua = await vender();
+  await Sale.collection.updateOne({ _id: antigua._id }, { $set: { createdAt: new Date('2025-03-01') } });
+  assert.equal((await agendar(clinicId, userId, patient._id, '11:00')).isFirstVisit, false, 'era cliente desde 2025');
+});
+
+test('si alguien corrigió que no era nuevo, no se le vuelve a marcar', async () => {
+  const { clinicId, userId, patient } = await seed();
+  const falto = await agendar(clinicId, userId, patient._id, '09:00');
+  await estado(falto, 'no_asistio');
+  const segunda = await agendar(clinicId, userId, patient._id, '10:00');
+  const r = await H.runController(
+    appt.clearFirstVisit,
+    H.mockReq(clinicId, userId, {}, { role: 'admin', params: { id: String(segunda._id) } }),
+  );
+  assert.equal(r.statusCode, 200, JSON.stringify(r.payload));
+  const tercera = await agendar(clinicId, userId, patient._id, '11:00');
+  await estado(tercera, 'asistida');
+  assert.deepEqual(await marcas(falto, segunda, tercera), [false, false, false]);
+});
+
+test('el script pone al día las citas de antes de la regla, y solo con --commit', async () => {
+  const { clinicId, userId, patient } = await seed();
+  const falto = await agendar(clinicId, userId, patient._id, '09:00');
+  const vino = await agendar(clinicId, userId, patient._id, '10:00');
+  const luego = await agendar(clinicId, userId, patient._id, '11:00');
+  // Como quedaban antes: la marca solo en la primera, a la que faltó.
+  const poner = (c, datos) => Appointment.collection.updateOne({ _id: c._id }, { $set: datos });
+  await poner(falto, { status: 'no_asistio', isFirstVisit: true });
+  await poner(vino, { status: 'completada', isFirstVisit: false });
+  await poner(luego, { status: 'pendiente', isFirstVisit: false });
+
+  const { recalcular } = require('../scripts/recalcularPacienteNuevo');
+  assert.equal((await recalcular({ log: () => {} })).ponerAtendidas, 1);
+  assert.deepEqual(await marcas(falto, vino, luego), [true, false, false], 'sin --commit no toca nada');
+  await recalcular({ commit: true, log: () => {} });
+  assert.deepEqual(await marcas(falto, vino, luego), [true, true, false]);
+  assert.equal((await recalcular({ commit: true, log: () => {} })).pacientes, 0, 'repetirlo no cambia nada');
 });
 
 test('solo administración y marketing pueden quitar una marca errónea de paciente nuevo', async () => {
   const { clinicId, userId, patient } = await seed();
-  const crearCitaNueva = (hora) => Appointment.create({
+  const crearCitaNueva = async (hora) => Appointment.create({
     clinic: clinicId,
-    patient: patient._id,
+    // Una persona por cita: la corrección vale para todas las del paciente.
+    patient: hora === '09:00' ? patient._id : (await Patient.create({ clinic: clinicId, firstName: 'Ana', lastName: hora }))._id,
     date: H.docDate(1),
     startTime: hora,
     status: 'completada',

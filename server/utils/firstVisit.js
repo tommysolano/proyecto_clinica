@@ -14,11 +14,16 @@
  * primera cita que se les agendaba los estrenaba como pacientes nuevos.
  *
  * Ahora se busca CUALQUIER rastro de que ya se le hubiera atendido:
- *   1. una cita anterior —de cualquier sucursal: nuevo se es para la clínica,
- *      no para la sede—;
+ *   1. una cita anterior a la que ASISTIÓ —de cualquier sucursal: nuevo se es para
+ *      la clínica, no para la sede—. Una a la que faltó, cancelada o todavía
+ *      pendiente no cuenta (30-12-2026): sigue siendo nuevo hasta que una quede
+ *      asistida o completada, y ahí las demás dejan de serlo
+ *      (`sincronizarPacienteNuevo`, que llama el modelo al cambiar el estado);
  *   2. una consulta en su historia clínica (ahí caen las fichas escaneadas y las
  *      historias subidas por Excel);
- *   3. una venta a su nombre (los que vinieron de Contífico);
+ *   3. una venta a su nombre (los que vinieron de Contífico). Si ya tiene citas,
+ *      solo las de antes de agendar la primera: el abono de una cita a la que
+ *      después faltó no es haberse atendido;
  *   4. la marca del archivo físico (`scanImport`), que vale aunque la ficha
  *      escaneada todavía no haya llegado a convertirse en seguimiento.
  *
@@ -27,6 +32,38 @@
  * una atención sin cita—. Que cada una contara las citas por su cuenta es como
  * acabaron dando respuestas distintas a la misma pregunta.
  */
+
+const ESTADOS_ATENDIDA = ['asistida', 'completada'];
+const esAtendida = (c) => ESTADOS_ATENDIDA.includes(c?.status);
+/** Orden cronológico de las citas: día, hora y, si empatan, cuál se creó antes. */
+const ordenCitas = (a, b) => (new Date(a.date) - new Date(b.date))
+  || String(a.startTime || '').localeCompare(String(b.startTime || ''))
+  || (new Date(a.createdAt) - new Date(b.createdAt))
+  || String(a._id).localeCompare(String(b._id));
+
+const CAMPOS_CITA = 'patient date startTime createdAt status isFirstVisit firstVisitCorrectedAt turns.followUp turns.serumFollowUp turns.extraSerums.serumFollowUp autoSerumFollowUp';
+
+/** Los seguimientos que escribió la propia cita (la consulta y sus sueros): no son pasado. */
+const seguimientosDeLaCita = (cita) => [
+  cita.autoSerumFollowUp,
+  ...(cita.turns || []).flatMap((t) => [
+    t.followUp,
+    t.serumFollowUp,
+    // Los sueros adicionales del paso (oct-2026) también son de la cita.
+    ...(t.extraSerums || []).map((x) => x?.serumFollowUp),
+  ]),
+].filter(Boolean).map(String);
+
+/** ¿Compró algo antes de agendar su primera cita? Sin citas, vale cualquier venta. */
+function ventaPrevia(patientId, citas, session = null) {
+  const Sale = require('../models/Sale');
+  const query = { patient: patientId };
+  if (citas.length) {
+    // `createdAt` es la fecha real de la venta también en las que vinieron de Contífico.
+    query.createdAt = { $lt: new Date(Math.min(...citas.map((c) => +new Date(c.createdAt)))) };
+  }
+  return Sale.exists(query).session(session);
+}
 
 /**
  * ¿Hay constancia de que a este paciente ya se le atendió antes?
@@ -46,24 +83,23 @@ async function tieneHistorialPrevio(patientId, { ignoraSeguimientos = 0 } = {}) 
   // utilidades del proyecto: evitar ciclos de require entre modelos y utils.
   const Appointment = require('../models/Appointment');
   const ClinicalRecord = require('../models/ClinicalRecord');
-  const Sale = require('../models/Sale');
   const Patient = require('../models/Patient');
 
-  // El índice del arreglo va dentro del NOMBRE del campo, así que se sanea a un
-  // entero: cualquier otra cosa construiría una ruta que Mongo no entiende.
-  const desde = Math.max(0, Math.trunc(Number(ignoraSeguimientos) || 0));
-
-  const [cita, historia, venta, paciente] = await Promise.all([
-    Appointment.exists({ patient: patientId }),
-    ClinicalRecord.exists({
-      patient: patientId,
-      [`followUps.${desde}`]: { $exists: true },
-    }),
-    Sale.exists({ patient: patientId }),
+  const [citas, historias, paciente] = await Promise.all([
+    Appointment.find({ patient: patientId }).select(CAMPOS_CITA).lean(),
+    ClinicalRecord.find({ patient: patientId, 'followUps.0': { $exists: true } }).select('followUps._id').lean(),
     Patient.findById(patientId).select('scanImport.importadoAt').lean(),
   ]);
 
-  return Boolean(cita || historia || venta || paciente?.scanImport?.importadoAt);
+  // Si alguien corrigió a mano que no era nuevo, no se le vuelve a marcar.
+  if (citas.some((c) => esAtendida(c) || c.firstVisitCorrectedAt)) return true;
+  if (paciente?.scanImport?.importadoAt) return true;
+
+  const deSusCitas = new Set(citas.flatMap(seguimientosDeLaCita));
+  const consultas = historias.flatMap((h) => h.followUps).filter((f) => !deSusCitas.has(String(f._id)));
+  if (consultas.length > Math.max(0, Math.trunc(Number(ignoraSeguimientos) || 0))) return true;
+
+  return Boolean(await ventaPrevia(patientId, citas));
 }
 
 /**
@@ -138,20 +174,7 @@ async function citasConHistoriaPrevia(citas, { ignorar = new Map() } = {}) {
     const pid = idPac(cita);
     if (!pid) continue;
     if (conArchivoFisico.has(pid)) { out.add(String(cita._id)); continue; }
-    const propios = new Set([
-      ...[
-        cita.autoSerumFollowUp,
-        ...(cita.turns || []).flatMap((t) => [
-          t.followUp,
-          t.serumFollowUp,
-          // Los sueros adicionales del paso (oct-2026) también son de la cita.
-          ...(t.extraSerums || []).map((x) => x?.serumFollowUp),
-        ]),
-      ]
-        .filter(Boolean)
-        .map(String),
-      ...(ignorar.get(pid) || []),
-    ]);
+    const propios = new Set([...seguimientosDeLaCita(cita), ...(ignorar.get(pid) || [])]);
     const diaCita = dia(cita.date);
     const previo = (seguimientos.get(pid) || []).some((fu) => {
       if (propios.has(String(fu._id))) return false;
@@ -163,4 +186,52 @@ async function citasConHistoriaPrevia(citas, { ignorar = new Map() } = {}) {
   return out;
 }
 
-module.exports = { tieneHistorialPrevio, esPrimeraVisita, citasConHistoriaPrevia };
+/**
+ * Qué marcas sobran y cuáles faltan entre las citas de UN paciente. Solo la primera
+ * atendida es su primera visita; lo que venga después ya no, y mientras no asista a
+ * ninguna lo son todas las abiertas. Las faltas anteriores conservan la suya.
+ */
+function planPacienteNuevo(citas) {
+  // Quien nunca se marcó como nuevo tenía historia: no hay nada que recalcular.
+  if (!citas.some((c) => c.isFirstVisit) || citas.some((c) => c.firstVisitCorrectedAt)) return { quitar: [], poner: [] };
+  const primera = citas.filter(esAtendida).sort(ordenCitas)[0];
+  if (!primera) {
+    return { quitar: [], poner: citas.filter((c) => !c.isFirstVisit && ['pendiente', 'confirmada'].includes(c.status)) };
+  }
+  return {
+    quitar: citas.filter((c) => c.isFirstVisit && ordenCitas(c, primera) > 0),
+    poner: primera.isFirstVisit ? [] : [primera],
+  };
+}
+
+/**
+ * Pone al día la marca de «paciente nuevo» en todas las citas de un paciente. La llama el
+ * modelo cada vez que una cita cambia de estado. Con `commit: false` solo dice qué haría.
+ * @returns {Promise<{ quitar: string[], poner: string[] }>} ids de las citas
+ */
+async function sincronizarPacienteNuevo(patientId, { session = null, commit = true } = {}) {
+  const Appointment = require('../models/Appointment');
+  const citas = await Appointment.find({ patient: patientId }).select(CAMPOS_CITA).session(session).lean();
+  const plan = planPacienteNuevo(citas);
+  let { poner } = plan;
+  if (poner.length) {
+    // Antes de marcar a alguien se vuelve a mirar que no tuviera ya historia.
+    const ignorar = new Map([[String(patientId), new Set(citas.flatMap(seguimientosDeLaCita))]]);
+    const conHistoria = await citasConHistoriaPrevia(poner, { ignorar });
+    poner = poner.filter((c) => !conHistoria.has(String(c._id)));
+    if (poner.length && await ventaPrevia(patientId, citas, session)) poner = [];
+  }
+  const ids = { quitar: plan.quitar.map((c) => String(c._id)), poner: poner.map((c) => String(c._id)) };
+  if (commit) {
+    for (const [lista, valor] of [[ids.quitar, false], [ids.poner, true]]) {
+      // eslint-disable-next-line no-await-in-loop
+      if (lista.length) await Appointment.updateMany({ _id: { $in: lista } }, { $set: { isFirstVisit: valor } }, { session });
+    }
+  }
+  return ids;
+}
+
+module.exports = {
+  tieneHistorialPrevio, esPrimeraVisita, citasConHistoriaPrevia, planPacienteNuevo, sincronizarPacienteNuevo,
+  ordenCitas, CAMPOS_CITA,
+};

@@ -21,7 +21,7 @@ const Referral = require('../models/Referral');
 const Conversation = require('../models/Conversation');
 const Patient = require('../models/Patient');
 const { normalizePhone } = require('../utils/phoneNormalize');
-const { citasConHistoriaPrevia } = require('../utils/firstVisit');
+const { citasConHistoriaPrevia, ordenCitas } = require('../utils/firstVisit');
 const { tipoSinCobroDelServicio } = require('../utils/appointmentValue');
 const { anotarFacturado, valorDeCita, valorDeCitaSinIva } = require('../utils/valorFacturado');
 const reconcileAppointmentSales = require('../services/reconcileAppointmentSales');
@@ -2873,11 +2873,10 @@ async function agendamientosCallCenter(req, { select, extra = {} }) {
  *
  * Lo que cuenta es la PRIMERA CITA ATENDIDA del paciente. Es nuevo cuando:
  *   · era nuevo al agendarse por primera vez: su cita más antigua (por fecha de
- *     creación) quedó marcada `isFirstVisit`;
+ *     creación) quedó marcada `isFirstVisit`, o lo está la primera atendida (al
+ *     asistir, las posteriores pierden la marca aunque se crearan antes);
  *   · ESTA cita quedó ASISTIDA o COMPLETADA y es la primera suya que se atendió
- *     (de cualquier sucursal). Si faltó a la primera y en vez de reagendarla se
- *     le creó otra, esa otra lleva `isFirstVisit: false` —ya existía una cita—,
- *     pero es la que cuenta en cuanto asiste;
+ *     (de cualquier sucursal), aunque antes hubiera faltado a otra;
  *   · en su historia no había ya una consulta ANTERIOR ni ficha física escaneada.
  *     La marca se tomó al agendar y la ficha de papel puede haberse subido
  *     después: se vuelve a mirar aquí (ver `citasConHistoriaPrevia`).
@@ -2890,11 +2889,6 @@ async function agendamientosCallCenter(req, { select, extra = {} }) {
 const CAMPOS_CLASIFICACION = 'patient date status arrivedAt completedAt';
 const CAMPOS_CITA_PACIENTE = 'patient date startTime createdAt status isFirstVisit turns.followUp turns.serumFollowUp turns.extraSerums.serumFollowUp autoSerumFollowUp';
 const idPaciente = (a) => String(a.patient?._id || a.patient || '');
-/** Orden cronológico de las citas: día, hora y, si empatan, cuál se creó antes. */
-const ordenCitas = (a, b) => (new Date(a.date) - new Date(b.date))
-  || String(a.startTime || '').localeCompare(String(b.startTime || ''))
-  || (new Date(a.createdAt) - new Date(b.createdAt))
-  || String(a._id).localeCompare(String(b._id));
 
 async function clasificarAgendamientos(appts) {
   const pacienteIds = [...new Set(appts.map(idPaciente).filter(Boolean))];
@@ -2921,9 +2915,10 @@ async function clasificarAgendamientos(appts) {
       (m, c) => (!m || new Date(c.createdAt) < new Date(m.createdAt) ? c : m),
       null
     );
+    const primeraAtendida = citas.filter(esAtendida).sort(ordenCitas)[0] || null;
     info.set(k, {
-      nuevoAlAgendar: Boolean(primeraCreada?.isFirstVisit),
-      primeraAtendida: citas.filter(esAtendida).sort(ordenCitas)[0] || null,
+      nuevoAlAgendar: Boolean(primeraCreada?.isFirstVisit || primeraAtendida?.isFirstVisit),
+      primeraAtendida,
     });
     // Lo que escribieron sus propias citas (la consulta, los sueros de serie)
     // no es historia previa: si faltó a la primera, su suero de serie ya está

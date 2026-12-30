@@ -71,6 +71,18 @@ router.get(
     } catch (e) { res.status(500).json({ message: e.message }); }
   }
 );
+/**
+ * A quién proponer en «Agendada por»: el call center que consiguió a este paciente nuevo
+ * (ver utils/appointmentBooker). Los mismos roles que ven ese campo. Va ANTES de '/:id'.
+ */
+router.get('/agendado-por-sugerido', requireRole('admin', 'cajero', 'call_center', 'marketing'), async (req, res) => {
+  try {
+    const { isValidObjectId } = require('mongoose');
+    const ids = String(req.query.patients || '').split(',').filter((id) => isValidObjectId(id)).slice(0, 20);
+    const { primerCallCenterDe } = require('../utils/appointmentBooker');
+    res.json({ user: await primerCallCenterDe(ids) });
+  } catch (e) { res.status(500).json({ message: e.message }); }
+});
 router.get('/:id', requireRole('admin', 'cajero', 'doctor', 'call_center', 'enfermero', 'marketing'), getAppointment);
 router.get(
   '/:id/pdf',

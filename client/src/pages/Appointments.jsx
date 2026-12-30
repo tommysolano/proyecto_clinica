@@ -4469,6 +4469,7 @@ export default function Appointments() {
             <AgendadoPorSelect
               value={form.bookedBy}
               onChange={(v) => setForm((f) => ({ ...f, bookedBy: v }))}
+              pacientes={pacienteNuevo ? [] : [form.patient]}
             />
           )}
 

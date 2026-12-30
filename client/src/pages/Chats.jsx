@@ -8356,7 +8356,7 @@ function AgregarYAgendarModal({ conv, onClose, onDone }) {
                 tanda puede repartirse entre dos sedes, y preguntándola una sola
                 vez la segunda cita se iba a la sede de la primera sin que nadie
                 lo viera). Aquí solo queda lo que sí es de la tanda entera. */}
-            <AgendadoPorSelect value={agendadoPor} onChange={setAgendadoPor} />
+            <AgendadoPorSelect value={agendadoPor} onChange={setAgendadoPor} pacientes={items.map(pacienteDeCita)} />
 
             <div className="space-y-3">
               {items.map((it, idx) => (

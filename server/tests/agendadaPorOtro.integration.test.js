@@ -216,3 +216,60 @@ test('una forma de pago inventada no se guarda', async () => {
   assert.equal(r.statusCode < 400, true, JSON.stringify(r.payload));
   assert.equal((await Appointment.findById(r.payload._id)).advanceMethod, '');
 });
+
+/* ── PACIENTE NUEVO QUE FALTÓ: se propone al call center que lo consiguió (30-12-2026) ── */
+const { primerCallCenter, primerCallCenterDe } = require('../utils/appointmentBooker');
+const citaDe = (clinicId, patient, quien, role, extra = {}) => Appointment.create({
+  clinic: clinicId, patient: patient._id, date: H.docDate(), startTime: '10:00', status: 'no_asistio',
+  createdBy: quien._id, createdByName: quien.name, createdByRole: role, isFirstVisit: true, ...extra,
+});
+const nombre = (u) => u?.name || null;
+
+test('se propone al PRIMER call center mientras el paciente no asista a ninguna cita', async () => {
+  const { clinicId, patient, sofia, jaime, caja } = await seed();
+  assert.equal(await primerCallCenter(patient._id), null, 'sin citas no hay a quién proponer');
+  await citaDe(clinicId, patient, caja, 'cajero', { startTime: '08:00' });
+  assert.equal(await primerCallCenter(patient._id), null, 'solo lo agendó caja');
+  await citaDe(clinicId, patient, sofia, 'call_center', { startTime: '09:00' });
+  const otra = await citaDe(clinicId, patient, jaime, 'call_center', { status: 'pendiente' });
+  assert.equal(nombre(await primerCallCenter(patient._id)), 'Sofia');
+
+  otra.status = 'asistida';
+  await otra.save();
+  assert.equal(await primerCallCenter(patient._id), null, 'ya asistió: vuelve a ser de quien la escribe');
+});
+
+test('no se propone a quien ya está inactivo, y en una tanda solo si es el mismo para todos', async () => {
+  const { clinicId, patient, sofia, jaime } = await seed();
+  const hijo = await Patient.create({ clinic: clinicId, firstName: 'Hijo', lastName: 'Pérez' });
+  await citaDe(clinicId, patient, sofia, 'call_center');
+  assert.equal(await primerCallCenterDe([patient._id, hijo._id]), null, 'el hijo no lo ha agendado nadie');
+  await citaDe(clinicId, hijo, sofia, 'call_center');
+  assert.equal(nombre(await primerCallCenterDe([patient._id, hijo._id])), 'Sofia');
+  const tercero = await Patient.create({ clinic: clinicId, firstName: 'Tía', lastName: 'Pérez' });
+  await citaDe(clinicId, tercero, jaime, 'call_center');
+  assert.equal(await primerCallCenterDe([patient._id, tercero._id]), null, 'son de asesores distintos');
+  assert.equal(await primerCallCenterDe([]), null);
+
+  await User.updateOne({ _id: sofia._id }, { $set: { active: false } });
+  assert.equal(await primerCallCenter(patient._id), null);
+});
+
+test('la corrección de diciembre cambia el dueño, guarda quién la escribió y no pisa cambios ajenos', async () => {
+  const { clinicId, patient, sofia, jaime, caja } = await seed();
+  await citaDe(clinicId, patient, sofia, 'call_center', { startTime: '09:00' });
+  const vino = await citaDe(clinicId, patient, caja, 'cajero', { status: 'completada', isFirstVisit: false });
+  const ajena = await citaDe(clinicId, patient, jaime, 'call_center', { startTime: '11:00' });
+  const casos = [[String(vino._id), String(caja._id), String(sofia._id)], [String(ajena._id), String(caja._id), String(sofia._id)]];
+  const { corregir } = require('../scripts/corregirAgendadoPorDiciembre');
+  const log = () => {};
+  await corregir({ casos, log });
+  assert.equal((await Appointment.findById(vino._id)).createdByName, 'Caja', 'sin --commit no toca nada');
+
+  assert.deepEqual(await corregir({ casos, log, commit: true }), { corregidas: 1, yaEstaban: 0, saltadas: 1 });
+  const c = await Appointment.findById(vino._id);
+  assert.deepEqual([c.createdByName, c.createdByRole, c.registeredByName, c.isFirstVisit], ['Sofia', 'call_center', 'Caja', true]);
+  const [rastro] = await require('../models/AuditLog').find({ entityId: String(vino._id) });
+  assert.equal(rastro.before.createdByName, 'Caja');
+  assert.deepEqual(await corregir({ casos, log, commit: true }), { corregidas: 0, yaEstaban: 1, saltadas: 1 }, 'se puede repetir');
+});
