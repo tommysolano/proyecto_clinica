@@ -16,6 +16,10 @@ const { paymentCorrectionHelpers: helpers } = require('./cashClosingController')
 const fail = (message, status = 400) => { throw Object.assign(new Error(message), { status }); };
 const money = (value) => +Number(value || 0).toFixed(2);
 const immediate = ['efectivo', 'tarjeta', 'transferencia'];
+const MAX_COBROS = 20;
+const campos = ['method', 'bankAccount', 'reference', 'creditCard', 'cardTypeSnapshot', 'cardPos', 'cardLote', 'cardVoucher', 'cardDeferredType', 'cardDeferredMonths'];
+const firma = (p) => JSON.stringify([money(p.amount), ...campos.map((key) => String(p[key] || ''))]);
+const suma = (list) => money(list.reduce((total, p) => total + Number(p.amount || 0), 0));
 const snapshotClosing = (box) => ({ expectedCash: box.expectedCash, countedCash: box.countedCash,
   difference: box.difference, byMethod: box.byMethod.toObject(), journalEntry: box.journalEntry });
 
@@ -52,9 +56,9 @@ exports.options = async (req, res) => {
   } catch (error) { res.status(error.status || 400).json({ message: error.message }); }
 };
 
-async function newPayment(sale, old, body, session) {
+async function newPayment(sale, date, body, session) {
   if (!immediate.includes(body.method)) fail('Escoge efectivo, tarjeta o transferencia');
-  const next = { method: body.method, amount: old.amount, date: old.date || sale.createdAt };
+  const next = { method: body.method, amount: money(body.amount), date };
   let account;
   let bank = null;
   if (next.method === 'efectivo') account = await getAccount(sale.clinic, 'caja', { session });
@@ -91,17 +95,62 @@ async function newPayment(sale, old, body, session) {
   return { next: sale.payments.create(next).toObject(), account, bank };
 }
 
-async function assertUnsettled(sale, old, next, session) {
-  if ([old.method, next.method].includes('efectivo') && sale.cashDeposit
+/**
+ * Los renglones que pide la corrección. Cada uno es `{ keepIndex }` (el cobro de esa posición queda
+ * como está) o un cobro completo con su importe. Las pantallas en caché todavía mandan un solo
+ * cobro (`paymentIndex` + método, mismo importe): se traduce al mismo formato.
+ */
+function renglonesPedidos(sale, body, editables) {
+  if (Array.isArray(body.payments)) return body.payments;
+  if (!Number.isInteger(body.paymentIndex) || body.paymentIndex < 0 || body.paymentIndex >= sale.payments.length) fail('Escoge el cobro que deseas corregir');
+  if (!editables.includes(body.paymentIndex)) fail('Los créditos y anticipos se corrigen desde sus documentos de origen');
+  return editables.map((i) => (i === body.paymentIndex ? { ...body, amount: sale.payments[i].amount } : { keepIndex: i }));
+}
+
+/** Cuenta contable en la que está HOY cada cobro: la del asiento de venta más las correcciones. */
+function cuentasActuales(sale, original) {
+  let cuentas = sale.payments.map((p, i) => {
+    const linea = original.lines[i];
+    return linea && money(linea.debit) === money(p.amount) && !linea.credit ? linea.account : null;
+  });
+  for (const c of sale.paymentCorrections) {
+    if (c.afterPayments) cuentas = c.afterPayments.map((p) => p.account || null);
+    else cuentas[c.paymentIndex] = c.afterAccount; // correcciones de un solo cobro (antes del 30-12-2026)
+  }
+  return cuentas;
+}
+
+async function assertUnsettled(sale, antes, despues, session) {
+  const efectivo = (list) => suma(list.filter((p) => p.method === 'efectivo'));
+  if (efectivo(antes) !== efectivo(despues) && sale.cashDeposit
     && await require('../models/CashDeposit').exists({ _id: sale.cashDeposit, status: 'REGISTRADO' }).session(session)) {
     fail('Anula primero el depósito de efectivo vinculado a esta venta', 409);
   }
-  if ([old.method, next.method].includes('tarjeta')) {
+  // Las liquidaciones reconocen cada voucher por su POSICIÓN en `payments`: tampoco puede moverse.
+  const tarjetas = (list) => list.map((p, i) => (p.method === 'tarjeta' ? `${i}:${firma(p)}` : '')).filter(Boolean).join('|');
+  if (tarjetas(antes) !== tarjetas(despues)) {
     const settlement = await require('../models/CardSettlement').exists({ clinic: sale.clinic, status: 'CONTABILIZADO',
       $or: [{ 'sourceSales.sale': sale._id }, ...(sale.cardSettlement ? [{ _id: sale.cardSettlement }] : [])] }).session(session);
     const batch = await require('../models/CreditCardBatch').exists({ clinic: sale.clinic, status: { $ne: 'ANULADO' }, 'vouchers.sale': sale._id }).session(session);
     if (settlement || batch) fail('Anula primero el lote o la liquidación de tarjeta de esta venta', 409);
   }
+}
+
+/** El movimiento bancario vigente de cada transferencia que se retira. */
+async function movimientosDe(sale, retiradas, session) {
+  const referencia = (p) => p.reference || sale.saleNumber;
+  const elegidos = [];
+  for (const old of retiradas) {
+    const iguales = sale.payments.filter((p) => p.method === 'transferencia' && String(p.bankAccount) === String(old.bankAccount)
+      && money(p.amount) === money(old.amount) && referencia(p) === referencia(old)).length;
+    const matches = await BankTransaction.find({ sourceModel: 'Sale', sourceRef: sale._id, bankAccount: old.bankAccount,
+      type: 'COBRO', voided: false, amount: old.amount, reference: referencia(old) }).session(session);
+    if (matches.length !== iguales) fail('No se pudo identificar un movimiento bancario único para este cobro', 409);
+    const libre = matches.find((m) => !m.reconciled && !m.reconciliation && !elegidos.some((e) => e._id.equals(m._id)));
+    if (!libre) fail('Deshaz primero la conciliación bancaria de este cobro', 409);
+    elegidos.push(libre);
+  }
+  return elegidos;
 }
 
 exports.correct = async (req, res) => {
@@ -112,7 +161,7 @@ exports.correct = async (req, res) => {
       const operationId = String(body.operationId || '');
       if (!/^[\w-]{12,100}$/.test(operationId)) fail('Identificador de corrección inválido');
       const requestFingerprint = fingerprint(Object.fromEntries(['expectedRevision', 'paymentIndex', 'method', 'bankAccount',
-        'reference', 'creditCard', 'cardType', 'cardPos', 'cardLote', 'cardVoucher', 'cardDeferredType', 'cardDeferredMonths', 'reason']
+        'reference', 'creditCard', 'cardType', 'cardPos', 'cardLote', 'cardVoucher', 'cardDeferredType', 'cardDeferredMonths', 'reason', 'payments']
         .map((key) => [key, body[key]])));
       const previous = sale.paymentCorrections.find((c) => c.operationId === operationId);
       if (previous) {
@@ -122,29 +171,56 @@ exports.correct = async (req, res) => {
       const reason = String(body.reason || '').trim();
       if (reason.length < 5 || reason.length > 1000) fail('Indica el motivo de la corrección (5 a 1000 caracteres)');
       if (!Number.isInteger(body.expectedRevision) || body.expectedRevision !== (sale.paymentRevision || 0)) fail('El cobro cambió. Vuelve a abrir la corrección para revisar los datos actuales', 409);
-      const index = body.paymentIndex;
-      if (!Number.isInteger(index) || index < 0 || index >= sale.payments.length) fail('Escoge el cobro que deseas corregir');
-      const old = sale.payments[index].toObject();
-      if (!immediate.includes(old.method) || !(old.amount > 0)) fail('Los créditos y anticipos se corrigen desde sus documentos de origen');
+      const antes = sale.payments.map((p) => p.toObject());
+      const editables = antes.map((p, i) => i).filter((i) => immediate.includes(antes[i].method) && antes[i].amount > 0);
+      if (!editables.length) fail('Los créditos y anticipos se corrigen desde sus documentos de origen');
+      const pedidos = renglonesPedidos(sale, body, editables);
+      if (!pedidos.length || pedidos.length > MAX_COBROS) fail(`Indica entre 1 y ${MAX_COBROS} cobros`);
       const original = sale.journalEntry && await JournalEntry.findOne({ _id: sale.journalEntry, clinic: sale.clinic, status: 'CONTABILIZADO', isReversed: false }).session(session);
       if (!original) fail('No se encontró un asiento de venta vigente para corregir el cobro', 409);
       await assertPeriodOpen(sale.clinic, original.date, { session });
-      const { next, account, bank } = await newPayment(sale, old, body, session);
-      await assertUnsettled(sale, old, next, session);
-      const last = [...sale.paymentCorrections].reverse().find((c) => c.paymentIndex === index);
-      const debit = original.lines[index];
-      const oldAccount = last?.afterAccount || (debit && money(debit.debit) === money(old.amount) && !debit.credit ? debit.account : null);
-      if (!oldAccount) fail('No se pudo identificar la cuenta del cobro original. Solicita una revisión contable', 409);
-      const fields = ['method', 'bankAccount', 'reference', 'creditCard', 'cardTypeSnapshot', 'cardPos', 'cardLote', 'cardVoucher', 'cardDeferredType', 'cardDeferredMonths'];
-      if (fields.every((key) => String(old[key] || '') === String(next[key] || ''))) fail('El cobro no tiene cambios');
-      let oldBankTransaction = null;
-      if (old.method === 'transferencia') {
-        const matches = await BankTransaction.find({ sourceModel: 'Sale', sourceRef: sale._id, bankAccount: old.bankAccount,
-          type: 'COBRO', voided: false, amount: old.amount, reference: old.reference || sale.saleNumber }).session(session);
-        if (matches.length !== 1) fail('No se pudo identificar un movimiento bancario único para este cobro', 409);
-        oldBankTransaction = matches[0];
-        if (oldBankTransaction.reconciled || oldBankTransaction.reconciliation) fail('Deshaz primero la conciliación bancaria de este cobro', 409);
+      const cuentas = cuentasActuales(sale, original);
+      const conservados = new Set();
+      const renglones = [];
+      for (const pedido of pedidos) {
+        if (!pedido || typeof pedido !== 'object') fail('Los datos del cobro no son válidos');
+        const keep = pedido.keepIndex;
+        if (keep !== undefined && keep !== null) {
+          if (!editables.includes(keep) || conservados.has(keep)) fail('Escoge el cobro que deseas corregir');
+          conservados.add(keep);
+          renglones.push({ next: antes[keep], account: cuentas[keep], keep: true });
+        } else {
+          if (!(money(pedido.amount) > 0)) fail('Cada cobro debe tener un importe mayor que cero');
+          renglones.push(await newPayment(sale, antes[editables[0]].date || sale.createdAt, pedido, session));
+        }
       }
+      // El total cobrado no se toca: solo se reparte de otra forma entre los métodos.
+      const cobrado = suma(editables.map((i) => antes[i]));
+      const repartido = suma(renglones.map((r) => r.next));
+      if (repartido !== cobrado) fail(`Los cobros suman $${repartido.toFixed(2)} y deben sumar $${cobrado.toFixed(2)}, que es lo que se cobró`);
+      // Un renglón reenviado sin cambios es el mismo cobro: conserva su movimiento bancario.
+      for (const r of renglones) {
+        if (r.keep) continue;
+        const igual = editables.find((i) => !conservados.has(i) && firma(antes[i]) === firma(r.next));
+        if (igual === undefined) continue;
+        conservados.add(igual);
+        Object.assign(r, { next: antes[igual], account: cuentas[igual], bank: null, keep: true });
+      }
+      const retirados = editables.filter((i) => !conservados.has(i));
+      const nuevos = renglones.filter((r) => !r.keep);
+      if (!retirados.length && !nuevos.length) fail('El cobro no tiene cambios');
+      if (retirados.some((i) => !cuentas[i])) fail('No se pudo identificar la cuenta del cobro original. Solicita una revisión contable', 409);
+      // Créditos y anticipos conservan su posición; los cobros van en los demás huecos, en orden.
+      const cola = [...renglones];
+      const final = [];
+      antes.forEach((p, i) => {
+        if (!editables.includes(i)) final.push({ next: p, account: cuentas[i] });
+        else if (cola.length) final.push(cola.shift());
+      });
+      final.push(...cola);
+      const despues = final.map((r) => r.next);
+      await assertUnsettled(sale, antes, despues, session);
+      const bancarios = await movimientosDe(sale, retirados.map((i) => antes[i]).filter((p) => p.method === 'transferencia'), session);
       const revision = (sale.paymentRevision || 0) + 1;
       const closingBefore = snapshotClosing(box);
       // Revertir el ajuste anterior permite recalcular el esperado sin su faltante/sobrante.
@@ -153,27 +229,33 @@ exports.correct = async (req, res) => {
           reason: `Corrección de cobro ${sale.saleNumber}`, date: box.closedAt || box.date, session });
         box.journalEntry = null;
       }
+      // Reclasificación por el NETO de cada cuenta: lo que entra a una sale de las otras.
+      const neto = new Map();
+      const mover = (account, value) => neto.set(String(account), money((neto.get(String(account)) || 0) + value));
+      nuevos.forEach((r) => mover(r.account._id, r.next.amount));
+      retirados.forEach((i) => mover(cuentas[i], -antes[i].amount));
+      const lines = [...neto].filter(([, value]) => value).sort((a, b) => b[1] - a[1]).map(([account, value]) => ({
+        account, debit: value > 0 ? value : 0, credit: value < 0 ? -value : 0, costCenter: original.costCenter }));
       let entry = null;
-      if (String(oldAccount) !== String(account._id)) {
+      if (lines.length) {
         entry = await createEntry({ clinicId: sale.clinic, date: original.date,
           description: `Corrección de cobro ${sale.saleNumber}: ${reason}`, source: 'VENTA', sourceModel: 'Sale',
           sourceRef: sale._id, sourceAction: `PAYMENT_CORRECTION:${revision}`, userId: req.user._id,
-          cashOwner: original.createdBy || box.openedBy, costCenter: original.costCenter,
-          lines: [{ account: account._id, debit: old.amount, credit: 0, costCenter: original.costCenter },
-            { account: oldAccount, debit: 0, credit: old.amount, costCenter: original.costCenter }], session });
+          cashOwner: original.createdBy || box.openedBy, costCenter: original.costCenter, lines, session });
       }
-      if (oldBankTransaction) {
-        Object.assign(oldBankTransaction, { voided: true, voidedAt: new Date(), voidedBy: req.user._id, voidReason: reason });
-        await oldBankTransaction.save({ session });
-        await BankAccount.updateOne({ _id: oldBankTransaction.bankAccount }, { $inc: { bookBalance: -oldBankTransaction.amount } }).session(session);
+      for (const tx of bancarios) {
+        Object.assign(tx, { voided: true, voidedAt: new Date(), voidedBy: req.user._id, voidReason: reason });
+        await tx.save({ session });
+        await BankAccount.updateOne({ _id: tx.bankAccount }, { $inc: { bookBalance: -tx.amount } }).session(session);
       }
-      if (bank) {
+      for (const { next, bank } of nuevos) {
+        if (!bank) continue;
         await BankTransaction.create([{ clinic: bank.clinic, bankAccount: bank._id, date: original.date,
-          type: 'COBRO', amount: old.amount, direction: 1, description: `Corrección cobro ${sale.saleNumber}`,
+          type: 'COBRO', amount: next.amount, direction: 1, description: `Corrección cobro ${sale.saleNumber}`,
           reference: next.reference, sourceModel: 'Sale', sourceRef: sale._id, journalEntry: entry?._id || original._id,
           costCenter: original.costCenter, createdBy: req.user._id }], { session });
       }
-      sale.payments[index] = next;
+      sale.payments = despues;
       sale.paymentRevision = revision;
       const methods = [...new Set(sale.payments.map((p) => p.method))];
       sale.paymentMethod = methods.length === 1 ? methods[0] : 'mixto';
@@ -199,13 +281,16 @@ exports.correct = async (req, res) => {
       box.paymentRevision = (box.paymentRevision || 0) + 1;
       await box.save({ session }); // serializa también correcciones simultáneas en ventas distintas de la caja
       const correction = { at: new Date(), by: req.user._id, byName: req.user.name || '', reason, operationId, requestFingerprint,
-        paymentIndex: index, before: old, after: sale.payments[index].toObject(), beforeAccount: oldAccount,
-        afterAccount: account._id, journalEntry: entry?._id || null, cashClosing: box._id,
+        // before/after (un solo cobro) los sigue leyendo el historial de las pantallas en caché.
+        before: antes[retirados[0]], after: nuevos[0].next,
+        beforePayments: antes.map((p, i) => ({ ...p, account: cuentas[i] })),
+        afterPayments: final.map((r) => ({ ...r.next, account: r.account?._id || r.account || null })),
+        journalEntry: entry?._id || null, cashClosing: box._id,
         closingBefore, closingAfter: snapshotClosing(box) };
       sale.paymentCorrections.push(correction);
       await sale.save({ session });
       return { correction, revision };
     });
-    res.json({ message: 'Método de cobro corregido', ...result });
+    res.json({ message: 'Cobro corregido', ...result });
   } catch (error) { res.status(error.status || 400).json({ message: error.message }); }
 };

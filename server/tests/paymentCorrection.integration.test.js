@@ -229,3 +229,100 @@ test('rutas autorizan los cinco perfiles y rechazan marketing; asistentes no est
   }
   assert.equal(require('../middleware/asistenteContable').restrictedAssistantApi('/api/cash-closings/x/sales/y/payment-method', 'POST'), false);
 });
+
+test('intercambia los importes de efectivo y tarjeta de un cobro dividido y cuadra la caja cerrada', async () => {
+  const s = await seed([{ method: 'efectivo', amount: 30 }, { method: 'tarjeta', amount: 70 }]);
+  const closed = await H.runController(cash.close, H.mockReq(s.clinicId, s.userId, { countedCash: 70 }, { params: { id: String(s.box._id) } }));
+  assert.equal(closed.statusCode, 200, JSON.stringify(closed.payload));
+  assert.equal((await CashClosing.findById(s.box._id)).difference, 40);
+  const tarjeta = { method: 'tarjeta', amount: 30, creditCard: String(s.card._id), cardType: 'CREDITO', cardLote: '9' };
+  const result = await H.runController(correction.correct, s.req({ payments: [{ method: 'efectivo', amount: 70 }, tarjeta] }));
+  assert.equal(result.statusCode, 200, JSON.stringify(result.payload));
+  const saved = await Sale.findById(s.sale._id);
+  assert.deepEqual(saved.payments.map((p) => [p.method, p.amount]), [['efectivo', 70], ['tarjeta', 30]]);
+  assert.equal(saved.paymentMethod, 'mixto');
+  assert.equal(saved.total, s.sale.total);
+  assert.equal(saved.cardLote, '9');
+  assert.equal(await H.accountBalanceByCode(s.clinicId, '1.1.01.01'), 70);
+  assert.equal(await H.accountBalanceByCode(s.clinicId, '1.1.02.02'), 30);
+  const box = await CashClosing.findById(s.box._id);
+  assert.equal(box.expectedCash, 70);
+  assert.equal(box.difference, 0);
+  assert.equal(box.byMethod.efectivo, 70);
+  assert.equal(box.byMethod.tarjeta, 30);
+  assert.equal((await H.assertLedgerBalanced(s.clinicId)).balanced, true);
+});
+
+test('un cobro único se reparte en varios, se vuelve a unir y anular la venta deja todo en cero', async () => {
+  const s = await seed();
+  const bank = await BankAccount.create({ clinic: s.clinicId, name: 'Banco', bank: 'Banco', accountNumber: '123',
+    chartAccount: (await getAccount(s.clinicId, 'bancos'))._id });
+  const transfer = (amount, reference) => ({ method: 'transferencia', amount, bankAccount: String(bank._id), reference });
+  const first = await H.runController(correction.correct, s.req({ payments: [{ method: 'efectivo', amount: 20 },
+    { method: 'tarjeta', amount: 50, creditCard: String(s.card._id), cardType: 'DEBITO' }, transfer(30, 'A1')] }));
+  assert.equal(first.statusCode, 200, JSON.stringify(first.payload));
+  assert.equal(await H.accountBalanceByCode(s.clinicId, '1.1.01.01'), 20);
+  assert.equal(await H.accountBalanceByCode(s.clinicId, '1.1.02.02'), 50);
+  assert.equal(await H.accountBalanceByCode(s.clinicId, '1.1.01.03'), 30);
+  assert.equal((await BankAccount.findById(bank._id)).bookBalance, 30);
+
+  // La transferencia conciliada no estorba mientras no se toque (ni reenviándola igual).
+  const tx = await BankTransaction.findOne({ sourceRef: s.sale._id, voided: false });
+  await BankTransaction.updateOne({ _id: tx._id }, { reconciled: true });
+  const second = await H.runController(correction.correct, s.req({ expectedRevision: 1, payments: [{ method: 'efectivo', amount: 70 }, transfer(30, 'A1')] }));
+  assert.equal(second.statusCode, 200, JSON.stringify(second.payload));
+  assert.equal((await BankTransaction.findById(tx._id)).voided, false);
+  assert.equal(await BankTransaction.countDocuments({ sourceRef: s.sale._id }), 1);
+  assert.equal(await H.accountBalanceByCode(s.clinicId, '1.1.02.02'), 0);
+  const blocked = await H.runController(correction.correct, s.req({ expectedRevision: 2, payments: [{ method: 'efectivo', amount: 80 }, transfer(20, 'A1')] }));
+  assert.equal(blocked.statusCode, 409, JSON.stringify(blocked.payload));
+  await BankTransaction.updateOne({ _id: tx._id }, { reconciled: false });
+
+  // Partir la transferencia en dos del mismo banco no mueve el mayor, pero sí el libro de bancos.
+  const split = await H.runController(correction.correct, s.req({ expectedRevision: 2, payments: [{ keepIndex: 0 }, transfer(15, 'B'), transfer(15, 'B')] }));
+  assert.equal(split.statusCode, 200, JSON.stringify(split.payload));
+  assert.equal(split.payload.correction.journalEntry, null);
+  assert.equal((await BankAccount.findById(bank._id)).bookBalance, 30);
+  const joined = await H.runController(correction.correct, s.req({ expectedRevision: 3, payments: [{ method: 'efectivo', amount: 100 }] }));
+  assert.equal(joined.statusCode, 200, JSON.stringify(joined.payload));
+  assert.equal((await Sale.findById(s.sale._id)).paymentMethod, 'efectivo');
+  assert.equal((await BankAccount.findById(bank._id)).bookBalance, 0);
+  assert.equal(await BankTransaction.countDocuments({ sourceRef: s.sale._id, voided: false }), 0);
+  assert.equal(await H.accountBalanceByCode(s.clinicId, '1.1.01.01'), 100);
+  assert.equal(await H.accountBalanceByCode(s.clinicId, '1.1.01.03'), 0);
+
+  const canceled = await H.runController(saleController.cancelSale, H.mockReq(s.clinicId, s.userId, {}, { params: { id: String(s.sale._id) } }));
+  assert.equal(canceled.statusCode, 200, JSON.stringify(canceled.payload));
+  for (const code of ['1.1.01.01', '1.1.02.02', '1.1.01.03']) assert.equal(await H.accountBalanceByCode(s.clinicId, code), 0, code);
+});
+
+test('el reparto debe sumar lo cobrado, conserva el crédito y respeta la tarjeta ya liquidada', async () => {
+  const s = await seed([{ method: 'efectivo', amount: 20 }, { method: 'credito', amount: 40 }, { method: 'tarjeta', amount: 40 }]);
+  const efectivo = (amount) => ({ method: 'efectivo', amount });
+  for (const payments of [[], [efectivo(100)], [efectivo(59.99)], [efectivo(70), efectivo(-10)], [efectivo(0), efectivo(60)],
+    [{ keepIndex: 0 }, { keepIndex: 0 }], [{ keepIndex: 1 }], [{ keepIndex: 0 }, { keepIndex: 2 }], [null],
+    [{ method: 'credito', amount: 60 }]]) {
+    const bad = await H.runController(correction.correct, s.req({ payments }));
+    assert.equal(bad.statusCode, 400, `${JSON.stringify(payments)} ${JSON.stringify(bad.payload)}`);
+  }
+  const settlement = new H.mongoose.Types.ObjectId();
+  const CardSettlement = require('../models/CardSettlement');
+  await CardSettlement.collection.insertOne({ _id: settlement, clinic: s.clinicId, status: 'CONTABILIZADO', sourceSales: [{ sale: s.sale._id, paymentIndex: 2 }] });
+  const bank = await BankAccount.create({ clinic: s.clinicId, name: 'Banco', bank: 'Banco', accountNumber: '123',
+    chartAccount: (await getAccount(s.clinicId, 'bancos'))._id });
+  const transfer = { method: 'transferencia', amount: 5, bankAccount: String(bank._id), reference: 'X' };
+  const kept = await H.runController(correction.correct, s.req({ payments: [efectivo(15), { keepIndex: 2 }, transfer] }));
+  assert.equal(kept.statusCode, 200, JSON.stringify(kept.payload));
+  const saved = await Sale.findById(s.sale._id);
+  assert.deepEqual(saved.payments.map((p) => p.method), ['efectivo', 'credito', 'tarjeta', 'transferencia']);
+  assert.equal(saved.balance, 40);
+  const moved = await H.runController(correction.correct, s.req({ expectedRevision: 1, payments: [efectivo(25), { method: 'tarjeta', amount: 35, creditCard: String(s.card._id) }] }));
+  assert.equal(moved.statusCode, 409, JSON.stringify(moved.payload));
+  await CardSettlement.collection.updateOne({ _id: settlement }, { $set: { status: 'ANULADO' } });
+  // Una corrección con el formato anterior (pantalla en caché) sigue funcionando después de un reparto.
+  const legacy = await H.runController(correction.correct, s.req({ expectedRevision: 1, paymentIndex: 3, method: 'efectivo' }));
+  assert.equal(legacy.statusCode, 200, JSON.stringify(legacy.payload));
+  assert.equal(await H.accountBalanceByCode(s.clinicId, '1.1.01.01'), 20);
+  assert.equal(await H.accountBalanceByCode(s.clinicId, '1.1.02.02'), 40);
+  assert.equal(await H.accountBalanceByCode(s.clinicId, '1.1.02.01'), 40);
+});

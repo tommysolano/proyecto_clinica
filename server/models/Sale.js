@@ -212,6 +212,9 @@ const saleSchema = new mongoose.Schema(
       before: mongoose.Schema.Types.Mixed, after: mongoose.Schema.Types.Mixed,
       beforeAccount: { type: mongoose.Schema.Types.ObjectId, ref: 'ChartOfAccount' },
       afterAccount: { type: mongoose.Schema.Types.ObjectId, ref: 'ChartOfAccount' },
+      // El reparto completo antes y después, cada cobro con su cuenta contable (`account`). Las
+      // correcciones anteriores al 30-12-2026 eran de un solo cobro: paymentIndex/before/after.
+      beforePayments: mongoose.Schema.Types.Mixed, afterPayments: mongoose.Schema.Types.Mixed,
       journalEntry: { type: mongoose.Schema.Types.ObjectId, ref: 'JournalEntry', default: null },
       cashClosing: { type: mongoose.Schema.Types.ObjectId, ref: 'CashClosing' },
       closingBefore: mongoose.Schema.Types.Mixed, closingAfter: mongoose.Schema.Types.Mixed,
