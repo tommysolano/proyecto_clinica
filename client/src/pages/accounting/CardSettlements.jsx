@@ -12,7 +12,7 @@ import AccountSelect from '../../components/AccountSelect';
 import SourceDocLink from '../../components/SourceDocLink';
 import { newIdempotencyKey, withIdempotencyKey } from '../../utils/idempotency';
 import DateInput from '../../components/DateInput';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 
 // Las retenciones se derivan de las bases digitadas en las transacciones: una fila RENTA (si hay
 // base ret IR) y/o una fila IVA (si hay base ret IVA). El código SRI se escoge del catálogo de
@@ -37,6 +37,7 @@ const round = (n) => +(Number(n) || 0).toFixed(2);
 
 export default function CardSettlements() {
   const location = useLocation();
+  const navigate = useNavigate();
   const { items: list, pagination, loading, loadMore, reload: load } = useProgressiveList('/card-settlements');
   const [banks, setBanks] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
@@ -101,6 +102,26 @@ export default function CardSettlements() {
       setShow(true);
     }).catch((e) => { if (active) toast.error(e.response?.data?.message || 'No se pudo abrir el lote'); });
     return () => { active = false; };
+  }, [location.key]);
+
+  // Desde la página de Lotes («Liquidar»): llega el lote con sus vales pendientes ya elegidos.
+  useEffect(() => {
+    const recap = location.state?.recap;
+    if (!recap?.vouchers?.length) return;
+    // Se consume una sola vez: al recargar la página no debe reabrirse con vales viejos.
+    navigate(location.pathname, { replace: true, state: null });
+    const suma = (campo) => round(recap.vouchers.reduce((s, v) => s + (+v[campo] || 0), 0));
+    setEditId(null); setRetMeta(EMPTY_RET_META()); resetPicker(); setBatchInfo(null);
+    setIdemKey(newIdempotencyKey());
+    setForm({
+      ...EMPTY,
+      sourceSales: recap.vouchers.map((v) => ({
+        sale: v.sale, paymentIndex: v.paymentIndex, saleNumber: v.saleNumber, date: v.date,
+        lote: v.lote, voucher: v.voucher || '', amount: round(v.monto),
+      })),
+      transactions: [{ ...EMPTY_TXN, date: recap.hasta, recap: recap.recap, deposit: suma('monto'), baseConIva: suma('baseConIva'), baseSinIva: suma('baseSinIva') }],
+    });
+    setShow(true);
   }, [location.key]);
 
   // Reglas por tipo (para el dropdown) e indexadas por código (para resolver el %).

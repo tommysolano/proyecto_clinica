@@ -7,6 +7,76 @@ const Counter = require('../models/Counter');
 const { reverseEntry, runInTransaction, assertPeriodOpen } = require('../utils/accounting');
 const { readIdempotencyKey, fingerprint, assertSameFingerprint, normalize: N } = require('../utils/idempotency');
 const voucherIdentity = require('../utils/cardVoucherIdentity');
+const recaps = require('../services/cardRecaps');
+const { newWorkbook, addSheet, sendWorkbook, excelHandler } = require('../utils/excelReport');
+
+/**
+ * LOTES (RECAP) de la sucursal, armados desde los cobros con tarjeta (ver services/cardRecaps).
+ * Mismas columnas y filtros que «Consultar Lotes de Tarjetas de Crédito» de Contífico.
+ */
+async function consultarRecaps(req) {
+  const todos = await recaps.lotesDeTarjeta(req.clinicId, { importadas: req.query.importadas === '1' });
+  const lotes = await recaps.filtrarLotes(todos, req.query);
+  const suma = (campo) => +lotes.reduce((s, l) => s + l[campo], 0).toFixed(2);
+  return {
+    lotes,
+    stats: {
+      vales: lotes.reduce((s, l) => s + l.cobros.length, 0),
+      totalCobrado: suma('totalCobrado'),
+      totalLiquidado: suma('totalLiquidado'),
+      // Para los desplegables de la búsqueda: salen de lo que existe, sin filtrar.
+      redes: [...new Set(todos.map((l) => l.red).filter(Boolean))].sort(),
+      pos: [...new Set(todos.map((l) => l.pos).filter(Boolean))].sort(),
+    },
+  };
+}
+
+exports.recaps = async (req, res) => {
+  try {
+    const { listPage, pageResult } = require('../utils/listPage');
+    const paging = listPage({ ...req.query, paged: 1 });
+    const { lotes, stats } = await consultarRecaps(req);
+    const pagina = lotes.slice(paging.skip, paging.skip + paging.limit);
+    await recaps.ponerFacturas(pagina);
+    const items = pagina.map(({ cobros, lote, ...l }) => ({
+      ...l,
+      vales: cobros.length,
+      estadoLabel: recaps.ESTADOS[l.estado],
+      vouchers: cobros.map(({ fecha, ...c }) => ({ ...c, lote: l.recap, date: recaps.dia(fecha) })),
+    }));
+    res.json({ ...pageResult(items, lotes.length, paging), stats });
+  } catch (e) { res.status(500).json({ message: 'No se pudieron consultar los lotes de tarjeta', error: e.message }); }
+};
+
+exports.recapsExcel = excelHandler(async (req, res) => {
+  const { lotes } = await consultarRecaps(req);
+  await recaps.ponerFacturas(lotes);
+  const wb = newWorkbook();
+  addSheet(wb, {
+    title: 'Lotes',
+    columns: [
+      { header: 'RECAP', key: 'recap', width: 12 }, { header: 'POS', key: 'pos', width: 16 },
+      { header: 'Red', key: 'red', width: 16 }, { header: 'Desde', key: 'desde', width: 12, date: true },
+      { header: 'Hasta', key: 'hasta', width: 12, date: true }, { header: 'No. Vales', key: 'vales', width: 10, number: true, sum: true },
+      { header: 'Total Cobrado', key: 'totalCobrado', width: 16, money: true },
+      { header: 'Total Liquidado', key: 'totalLiquidado', width: 16, money: true },
+      { header: 'Diferencia', key: 'diferencia', width: 14, money: true }, { header: 'Estado', key: 'estado', width: 24 },
+    ],
+    rows: lotes.map((l) => ({ ...l, recap: l.recap || 'Sin lote', vales: l.cobros.length, estado: recaps.ESTADOS[l.estado] })),
+  });
+  addSheet(wb, {
+    title: 'Vales',
+    columns: [
+      { header: 'RECAP', key: 'recap', width: 12 }, { header: 'Fecha', key: 'dia', width: 12, date: true },
+      { header: 'Venta', key: 'saleNumber', width: 14 }, { header: 'Factura', key: 'factura', width: 20 },
+      { header: 'Cliente', key: 'clientName', width: 34 }, { header: 'Tipo', key: 'tipo', width: 12 },
+      { header: 'Voucher', key: 'voucher', width: 14 }, { header: 'Monto', key: 'monto', width: 14, money: true },
+      { header: 'Liquidación', key: 'liquidacion', width: 16 },
+    ],
+    rows: lotes.flatMap((l) => l.cobros.map((c) => ({ ...c, recap: l.recap || 'Sin lote', dia: recaps.dia(c.fecha) }))),
+  });
+  await sendWorkbook(res, wb, 'lotes-tarjetas.xlsx');
+});
 
 exports.list = async (req, res) => {
   const filter = { clinic: req.clinicId };
